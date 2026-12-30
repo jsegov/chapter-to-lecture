@@ -67,7 +67,7 @@ Inspect `04_scenes/<scene_id>/qa_contact_sheet.png` (plus `qa_contact_sheet_2.pn
 ### Stage 3 Per-Chunk 5-Point Audio QA (`03_audio/<scene_id>/<short_hash>.qa.json`)
 Automatic in `tts_align.py` (retries bad takes up to 3× before flagging):
 1. **Acoustics & Clipping:** Speech RMS `>= -45.0 dBFS`, no severe digital clipping, clean silence trim.
-2. **WPM Anomaly Bound:** Both `chunk_wpm` and `active_wpm` within `[125, 225]`.
+2. **WPM Anomaly Bound:** `chunk_wpm` within `[100, 225]` and `active_wpm` within `[120, 235]`.
 3. **Transcript Fidelity:** Normalized Levenshtein WER `<= 8.0%` via `gemini-transcribe-1`.
 4. **Hallucination / Trailing Repeat Guard:** Zero looped trailing phrases or hallucinated suffixes.
 5. **Spoken-Tag Leak Guard:** Zero vocal/anchor tags read aloud (`"short pause"`, `"anchor id"`).

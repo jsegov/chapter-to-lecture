@@ -193,7 +193,15 @@ _CONTRACTION_MAP: dict[str, str] = {
     "it'll": "it will",
 }
 
-_NUMBER_WORDS: dict[str, str] = {
+# 5-point Audio QA WPM anomaly bounds: reflective math narration ("wonder")
+# naturally runs ~115-155 chunk WPM with ~145-165 active WPM, while doubled
+# takes drop below 95 WPM and sped-up/truncated hallucinations exceed 225-235.
+CHUNK_WPM_MIN = 100.0
+CHUNK_WPM_MAX = 225.0
+ACTIVE_WPM_MIN = 120.0
+ACTIVE_WPM_MAX = 235.0
+
+_DIGIT_WORDS: dict[str, str] = {
     "0": "zero",
     "1": "one",
     "2": "two",
@@ -204,30 +212,60 @@ _NUMBER_WORDS: dict[str, str] = {
     "7": "seven",
     "8": "eight",
     "9": "nine",
-    "10": "ten",
-    "11": "eleven",
-    "12": "twelve",
-    "13": "thirteen",
-    "14": "fourteen",
-    "15": "fifteen",
-    "16": "sixteen",
-    "17": "seventeen",
-    "18": "eighteen",
-    "19": "nineteen",
-    "20": "twenty",
-    "23": "twenty three",
-    "30": "thirty",
-    "40": "forty",
-    "50": "fifty",
-    "60": "sixty",
-    "70": "seventy",
-    "75": "seventy five",
-    "80": "eighty",
-    "85": "eighty five",
-    "90": "ninety",
-    "95": "ninety five",
-    "100": "one hundred",
 }
+
+_ONES_WORDS: tuple[str, ...] = (
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+)
+
+_TENS_WORDS: tuple[str, ...] = (
+    "",
+    "",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+)
+
+_ORDINAL_WORDS: dict[str, str] = {
+    "1st": "first",
+    "2nd": "second",
+    "3rd": "third",
+    "4th": "fourth",
+    "5th": "fifth",
+    "6th": "sixth",
+    "7th": "seventh",
+    "8th": "eighth",
+    "9th": "ninth",
+    "10th": "tenth",
+}
+
+_COMMA_INT_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")
+_DECIMAL_RE = re.compile(r"\b(\d+)\.(\d+)\b")
+_LEADING_DECIMAL_RE = re.compile(r"(?<!\w)\.(\d+)\b")
 
 _SYMBOL_EQUIV: dict[str, str] = {
     "κ": "kappa",
@@ -1251,6 +1289,42 @@ def _basic_clean_phrase(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def _int_to_words(n: int) -> list[str]:
+    """Convert a non-negative integer into canonical spoken English words."""
+    if n < 0:
+        return ["minus", *_int_to_words(-n)]
+    if n < 20:
+        return [_ONES_WORDS[n]]
+    if n < 100:
+        tens = _TENS_WORDS[n // 10]
+        rem = n % 10
+        return [tens, _ONES_WORDS[rem]] if rem else [tens]
+    if n < 1000:
+        head = [_ONES_WORDS[n // 100], "hundred"]
+        rem = n % 100
+        return head + _int_to_words(rem) if rem else head
+    if n < 1_000_000:
+        head = _int_to_words(n // 1000) + ["thousand"]
+        rem = n % 1000
+        return head + _int_to_words(rem) if rem else head
+    if n < 1_000_000_000:
+        head = _int_to_words(n // 1_000_000) + ["million"]
+        rem = n % 1_000_000
+        return head + _int_to_words(rem) if rem else head
+    return [_DIGIT_WORDS[d] for d in str(n)]
+
+
+def _expand_decimal_match(match: re.Match[str]) -> str:
+    int_words = _int_to_words(int(match.group(1)))
+    frac_words = [_DIGIT_WORDS[d] for d in match.group(2)]
+    return " ".join([*int_words, "point", *frac_words])
+
+
+def _expand_leading_decimal_match(match: re.Match[str]) -> str:
+    frac_words = [_DIGIT_WORDS[d] for d in match.group(1)]
+    return " ".join(["point", *frac_words])
+
+
 def normalize_token_to_words(
     token: str,
     aliases: dict[str, str] | None = None,
@@ -1262,8 +1336,10 @@ def normalize_token_to_words(
     for sym, word in _SYMBOL_EQUIV.items():
         if sym in s:
             s = s.replace(sym, f" {word} ")
-    # Expand contractions before stripping punctuation
-    cleaned = re.sub(r"^[^a-z0-9]+|[^a-z0-9']+$", "", s)
+    # Collapse thousand-separator commas inside numerals ("1,250" -> "1250")
+    s = _COMMA_INT_RE.sub("", s)
+    # Expand contractions before stripping punctuation; preserve leading '.' for ".6"
+    cleaned = re.sub(r"^[^a-z0-9.]+|[^a-z0-9']+$", "", s)
     if cleaned in _CONTRACTION_MAP:
         s = _CONTRACTION_MAP[cleaned]
     elif cleaned.endswith("'s") and len(cleaned) > 2:
@@ -1272,12 +1348,18 @@ def normalize_token_to_words(
     else:
         s = cleaned
 
+    # Expand decimals before punctuation stripping ("0.85" -> "zero point eight five")
+    s = _DECIMAL_RE.sub(_expand_decimal_match, s)
+    s = _LEADING_DECIMAL_RE.sub(_expand_leading_decimal_match, s)
+
     s = s.replace("-", " ").replace("'", "")
     s = re.sub(r"[^a-z0-9\s]", " ", s)
     parts: list[str] = []
     for part in s.split():
-        if part in _NUMBER_WORDS:
-            parts.extend(_NUMBER_WORDS[part].split())
+        if part.isdigit():
+            parts.extend(_int_to_words(int(part)))
+        elif part in _ORDINAL_WORDS:
+            parts.extend(_ORDINAL_WORDS[part].split())
         else:
             parts.append(part)
 
@@ -1501,14 +1583,18 @@ def evaluate_audio_qa(
             f"Unprompted internal dead-air gap ({stats.max_internal_silence_s:.2f}s > 3.0s)."
         )
 
-    # Check 2: WPM Anomaly Bound ([125, 225] for both chunk_wpm and active_wpm)
+    # Check 2: WPM Anomaly Bound (chunk_wpm in [100, 225], active_wpm in [120, 235])
     expected_n = len(clean_words)
     chunk_wpm = expected_n / (stats.duration_s / 60.0) if stats.duration_s > 0 else 0.0
     active_wpm = expected_n / (stats.active_speech_s / 60.0) if stats.active_speech_s > 0 else 0.0
-    if not (125.0 <= chunk_wpm <= 225.0) or not (125.0 <= active_wpm <= 225.0):
+    if not (CHUNK_WPM_MIN <= chunk_wpm <= CHUNK_WPM_MAX) or not (
+        ACTIVE_WPM_MIN <= active_wpm <= ACTIVE_WPM_MAX
+    ):
         reasons.append("wpm_anomaly")
         details.append(
-            f"WPM out of [125, 225] bounds: chunk_wpm={chunk_wpm:.1f}, active_wpm={active_wpm:.1f}."
+            f"WPM out of bounds (chunk [{CHUNK_WPM_MIN:.0f}, {CHUNK_WPM_MAX:.0f}], "
+            f"active [{ACTIVE_WPM_MIN:.0f}, {ACTIVE_WPM_MAX:.0f}]): "
+            f"chunk_wpm={chunk_wpm:.1f}, active_wpm={active_wpm:.1f}."
         )
 
     # Check 3: Normalized WER (<= 8%)
@@ -1567,7 +1653,7 @@ def align_clean_words_to_asr(
     wav_duration_s: float,
     pronunciation_glossary: dict[str, str],
 ) -> list[schemas.WordTiming]:
-    """Align ``clean_words`` to ``asr_words`` via local token-level ``SequenceMatcher``."""
+    """Align ``clean_words`` to ``asr_words`` via flat normalized-part ``SequenceMatcher``."""
     if not clean_words:
         return []
     if not asr_words:
@@ -1582,29 +1668,41 @@ def align_clean_words_to_asr(
         ]
 
     aliases = build_glossary_alias_map(pronunciation_glossary)
-    norm_clean = [" ".join(normalize_token_to_words(w, aliases)) or w.lower() for w in clean_words]
-    norm_asr = [
-        " ".join(normalize_token_to_words(w.text, aliases)) or w.text.lower() for w in asr_words
-    ]
+    clean_flat: list[str] = []
+    clean_owner: list[int] = []
+    for idx, w in enumerate(clean_words):
+        parts = normalize_token_to_words(w, aliases) or [w.lower()]
+        for p in parts:
+            clean_flat.append(p)
+            clean_owner.append(idx)
 
-    opcodes = difflib.SequenceMatcher(a=norm_clean, b=norm_asr, autojunk=False).get_opcodes()
-    aligned: list[tuple[float, float] | None] = [None] * len(clean_words)
+    asr_flat: list[str] = []
+    asr_times: list[tuple[float, float]] = []
+    for aw in asr_words:
+        parts = normalize_token_to_words(aw.text, aliases) or [aw.text.lower()]
+        aw_end = max(aw.start_s, aw.end_s)
+        step = (aw_end - aw.start_s) / float(len(parts))
+        for k, p in enumerate(parts):
+            asr_flat.append(p)
+            asr_times.append((aw.start_s + k * step, aw.start_s + (k + 1) * step))
+
+    opcodes = difflib.SequenceMatcher(a=clean_flat, b=asr_flat, autojunk=False).get_opcodes()
+    part_times: list[tuple[float, float] | None] = [None] * len(clean_flat)
 
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
             for offset in range(i2 - i1):
-                aw = asr_words[j1 + offset]
-                aligned[i1 + offset] = (aw.start_s, max(aw.start_s, aw.end_s))
+                part_times[i1 + offset] = asr_times[j1 + offset]
         elif tag == "replace":
-            t_lo = asr_words[j1].start_s
-            t_hi = max(t_lo, asr_words[j2 - 1].end_s)
-            weights = [len(clean_words[k]) + 1 for k in range(i1, i2)]
+            t_lo = asr_times[j1][0]
+            t_hi = max(t_lo, asr_times[j2 - 1][1])
+            weights = [len(clean_flat[k]) + 1 for k in range(i1, i2)]
             total_w = float(sum(weights))
             cursor = t_lo
             span = t_hi - t_lo
             for k, weight in zip(range(i1, i2), weights, strict=True):
                 nxt = cursor + span * (weight / total_w)
-                aligned[k] = (cursor, max(cursor, nxt))
+                part_times[k] = (cursor, max(cursor, nxt))
                 cursor = nxt
         elif tag == "delete":
             # Fill in pass 2 using exact neighboring timestamps
@@ -1613,36 +1711,51 @@ def align_clean_words_to_asr(
             # Ignored for clean_words indexing (bounded by 8% WER gate)
             pass
 
-    # Pass 2: distribute deleted clean words monotonically inside [prev_end_s, next_start_s]
+    # Pass 2: distribute deleted normalized parts monotonically inside [prev_end_s, next_start_s]
     i = 0
-    n = len(clean_words)
-    while i < n:
-        if aligned[i] is None:
+    n_parts = len(clean_flat)
+    while i < n_parts:
+        if part_times[i] is None:
             gap_start = i
-            while i < n and aligned[i] is None:
+            while i < n_parts and part_times[i] is None:
                 i += 1
             gap_end = i
             prev_end = (
-                aligned[gap_start - 1][1] if gap_start > 0 and aligned[gap_start - 1] else 0.0
+                part_times[gap_start - 1][1] if gap_start > 0 and part_times[gap_start - 1] else 0.0
             )
-            next_start = aligned[gap_end][0] if gap_end < n and aligned[gap_end] else wav_duration_s
+            next_start = (
+                part_times[gap_end][0]
+                if gap_end < n_parts and part_times[gap_end]
+                else wav_duration_s
+            )
             next_start = max(next_start, prev_end)
             count = gap_end - gap_start
             step = (next_start - prev_end) / float(count)
             for idx_off in range(count):
                 s = prev_end + idx_off * step
                 e = prev_end + (idx_off + 1) * step
-                aligned[gap_start + idx_off] = (s, max(s, e))
+                part_times[gap_start + idx_off] = (s, max(s, e))
         else:
             i += 1
+
+    # Aggregate aligned part spans back onto clean_words indices
+    grouped: list[list[tuple[float, float]]] = [[] for _ in clean_words]
+    for owner_idx, pair in zip(clean_owner, part_times, strict=True):
+        if pair is not None:
+            grouped[owner_idx].append(pair)
 
     # Enforce monotonicity within [0, wav_duration_s]
     result: list[schemas.WordTiming] = []
     prev_t = 0.0
-    for w, pair in zip(clean_words, aligned, strict=True):
-        assert pair is not None
-        s = max(prev_t, min(wav_duration_s, pair[0]))
-        e = max(s, min(wav_duration_s, pair[1]))
+    for w, spans in zip(clean_words, grouped, strict=True):
+        if spans:
+            raw_s = min(p[0] for p in spans)
+            raw_e = max(p[1] for p in spans)
+        else:
+            raw_s = prev_t
+            raw_e = prev_t
+        s = max(prev_t, min(wav_duration_s, raw_s))
+        e = max(s, min(wav_duration_s, raw_e))
         result.append(schemas.WordTiming(word=w, start_s=round(s, 6), end_s=round(e, 6)))
         prev_t = e
     return result

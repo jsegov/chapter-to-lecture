@@ -836,3 +836,94 @@ def test_pt_rpd_budget_warning(tmp_path: Path) -> None:
     assert warn is not None and "--mode batch" in warn
     # Batch mode has separate quota pool -> no Tier-1 RPD warning
     assert tts_align.check_rpd_budget_warning(ws, 50, mode="batch", now=now_pt) is None
+
+
+# ---------------------------------------------------------------------------
+# 8. Live-ASR Numeral/Decimal Normalization & Reflective WPM QA Regression
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw_token", "expected"),
+    [
+        ("0.85", ["zero", "point", "eight", "five"]),
+        ("0.48.", ["zero", "point", "four", "eight"]),
+        ("0.05", ["zero", "point", "zero", "five"]),
+        (".6", ["point", "six"]),
+        ("85%", ["eighty", "five", "percent"]),
+        ("80%.", ["eighty", "percent"]),
+        ("100", ["one", "hundred"]),
+        ("1,250", ["one", "thousand", "two", "hundred", "fifty"]),
+        ("#23", ["twenty", "three"]),
+        ("3rd", ["third"]),
+        ("word0", ["word0"]),
+    ],
+)
+def test_normalize_token_handles_decimals_percentages_and_integers(
+    raw_token: str,
+    expected: list[str],
+) -> None:
+    assert tts_align.normalize_token_to_words(raw_token) == expected
+
+
+def test_audio_qa_accepts_live_transcribe_decimals_and_reflective_math_wpm() -> None:
+    """Regression from live gemini-3.8-flash-tts + gemini-transcribe-1 Chapter 4 run."""
+    expected_text = (
+        "Raw observed agreement, called P observed, adds the green diagonal: "
+        "eighty-five out of one hundred, or zero point eight five. That sounds "
+        "reassuring, until we check the marginal totals. Reviewer A passed "
+        "eighty-five percent and Reviewer B passed eighty percent, so random luck "
+        "alone already explains zero point seven one, our P expected. Cohen's "
+        "kappa asks what fraction of the remaining non-chance gap we actually "
+        "closed: zero point one four divided by zero point two nine gives zero "
+        "point four eight. On the Landis and Koch scale, that lands squarely in "
+        "moderate territory, well below the zero point six target."
+    )
+    asr_text = (
+        "Raw observed agreement, called P observed, adds the green diagonal, "
+        "85 out of 100 or 0.85. That sounds reassuring until we check the "
+        "marginal totals. Reviewer A passed 85% and reviewer B passed 80%. "
+        "So random luck alone already explains 0.71, our P expected. Cohen's "
+        "kappa asks what fraction of the remaining non-chance gap we actually "
+        "closed. 0.14 divided by 0.29 gives 0.48. On the Landis and Koch scale, "
+        "that lands squarely in moderate territory, well below the 0.6 target."
+    )
+    clean_words = tts_align.tokenize_spoken_words(expected_text)
+    asr_tokens = asr_text.split()
+    dur_s = 49.68
+    step = dur_s / len(asr_tokens)
+    asr_words = [
+        tts_align.AsrWord(text=w, start_s=i * step, end_s=(i + 0.85) * step)
+        for i, w in enumerate(asr_tokens)
+    ]
+    # Exact live acoustics: 100 words in 49.68s (chunk_wpm=120.8, active_wpm=153.0)
+    stats = tts_align.WavAcousticStats(
+        sample_rate=24_000,
+        channels=1,
+        sampwidth=2,
+        nframes=round(dur_s * 24_000),
+        duration_s=dur_s,
+        peak_abs=30_000,
+        peak_dbfs=-0.76,
+        rms_dbfs=-16.77,
+        active_speech_s=39.22,
+        active_speech_ratio=39.22 / dur_s,
+        max_consecutive_clipped=0,
+        max_internal_silence_s=1.24,
+    )
+    qa = tts_align.evaluate_audio_qa(stats, clean_words, [], asr_words, {})
+    assert qa.wer == 0.0, f"Expected 0.0 WER after numeral normalization, got {qa.wer}"
+    assert qa.passed, qa.details
+
+    # Verify flat numeral alignment maps multi-word decimal directly onto compact ASR token
+    aligned = tts_align.align_clean_words_to_asr(clean_words, asr_words, dur_s, {})
+    assert len(aligned) == len(clean_words)
+    # "zero point four eight." aligns tightly inside the "0.48." ASR token span
+    idx_four = next(
+        i
+        for i in range(len(clean_words) - 3)
+        if clean_words[i : i + 4] == ["zero", "point", "four", "eight."]
+    )
+    asr_048 = next(w for w in asr_words if w.text == "0.48.")
+    assert abs(aligned[idx_four].start_s - asr_048.start_s) <= 0.02
+    assert abs(aligned[idx_four + 3].end_s - asr_048.end_s) <= 0.02
