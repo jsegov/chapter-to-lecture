@@ -27,7 +27,7 @@ import re
 import sys
 import threading
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -1080,6 +1080,496 @@ def save_book_memory(memory: BookMemory, path: str | Path) -> Path:
     validated = memory if isinstance(memory, BookMemory) else BookMemory.model_validate(memory)
     target = _resolve_manifest_path(path, "book_memory.json")
     return save_json_atomic(target, validated)
+
+
+# ---------------------------------------------------------------------------
+# Content-Addressed SHA-256 DAG & Surgical Invalidation Helpers (Nodes N0-N5)
+# ---------------------------------------------------------------------------
+
+ANCHOR_TAG_RE = re.compile(r"""<anchor\s+id=["']([a-z0-9_]+)["']\s*/>""")
+
+
+def file_sha256_or_none(path: str | Path | None) -> str | None:
+    """Return ``file_sha256(path)`` if ``path`` exists as a file, else ``None``."""
+    if path is None:
+        return None
+    candidate = Path(path)
+    return file_sha256(candidate) if candidate.is_file() else None
+
+
+def strip_anchor_tags(text: str) -> str:
+    """Remove valid ``<anchor id="..."/>`` cues and collapse extra whitespace."""
+    cleaned = ANCHOR_TAG_RE.sub(" ", text)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+def compute_prep_input_hash(
+    raw_files: Sequence[tuple[str, str]],
+    *,
+    spread_ar: float = 1.20,
+    overlap_pct: float = 0.04,
+    pdf_dpi: int = 200,
+    split_mode: Literal["auto", "no_split", "force_split"] = "auto",
+) -> str:
+    """Node N0 (`prep`): canonical hash over staged raw inputs and prep arguments."""
+    ordered = sorted((str(rel), str(digest)) for rel, digest in raw_files)
+    return canonical_sha256(
+        {
+            "raw_files": ordered,
+            "prep_args": {
+                "spread_ar": round(float(spread_ar), 6),
+                "overlap_pct": round(float(overlap_pct), 6),
+                "pdf_dpi": int(pdf_dpi),
+                "split_mode": split_mode,
+            },
+        }
+    )
+
+
+def compute_ingestion_input_hash(prep_report_sha256: str) -> str:
+    """Node N1 (`ingestion`): canonical hash over normalized ``prep_report.json``."""
+    return canonical_sha256({"prep_report": prep_report_sha256})
+
+
+def compute_storyboard_input_hash(
+    *,
+    knowledge_sha256: str,
+    outline_sha256: str | None = None,
+    book_memory_sha256: str | None = None,
+) -> str:
+    """Node N2 (`storyboard`): canonical hash over knowledge, CP-1 outline, and book memory."""
+    return canonical_sha256(
+        {
+            "knowledge": knowledge_sha256,
+            "outline": outline_sha256,
+            "book_mem": book_memory_sha256,
+        }
+    )
+
+
+def compute_audio_manifest_input_hash(
+    chunk_hashes: Mapping[str, str],
+    beat_holds: Sequence[tuple[str, float, bool, str]],
+    *,
+    fps: int = 30,
+) -> str:
+    """Node N3b (`audio_manifest(s)`): canonical hash over chunk hashes & beat timing holds."""
+    return canonical_sha256(
+        {
+            "chunks": {k: chunk_hashes[k] for k in sorted(chunk_hashes)},
+            "beat_holds": [
+                [beat_id, round(float(hold_s), 6), bool(ponder), caption_text]
+                for beat_id, hold_s, ponder, caption_text in beat_holds
+            ],
+            "fps": int(fps),
+        }
+    )
+
+
+def compute_storyboard_scene_chunk_hashes(
+    scene: StoryboardScene,
+    *,
+    model: str,
+    voice_id: str,
+    language: str = "en-US",
+    style_map: Mapping[str, str] | None = None,
+    fps: int = 30,
+) -> tuple[dict[str, str], str]:
+    """Compute Node N3a per-chunk hashes and Node N3b ``audio_input_hash`` for a scene.
+
+    Anchor tags (``<anchor id="..."/>``) are stripped before hashing so timing tweaks
+    leave ``chunk_hashes`` identical ($0 TTS cache hit) while ``visual_hold_s`` or
+    ``caption_text`` edits invalidate only ``audio_input_hash`` (N3b).
+    """
+    resolved_styles = style_map if style_map is not None else STYLE_CUE_TO_GEMINI_STYLE
+    chunk_texts: dict[str, list[str]] = {}
+    chunk_style_cues: dict[str, str] = {}
+    beat_holds: list[tuple[str, float, bool, str]] = []
+
+    for beat in scene.beats:
+        cid = beat.tts_chunk_id
+        clean_text = strip_anchor_tags(beat.audio_track.spoken_text)
+        chunk_texts.setdefault(cid, []).append(clean_text)
+        chunk_style_cues.setdefault(cid, beat.audio_track.style_cue)
+        beat_holds.append(
+            (
+                beat.beat_id,
+                beat.audio_track.visual_hold_s,
+                beat.audio_track.pause_and_ponder,
+                beat.audio_track.caption_text,
+            )
+        )
+
+    chunk_hashes: dict[str, str] = {}
+    for cid, parts in chunk_texts.items():
+        joined = re.sub(r"\s{2,}", " ", " ".join(p for p in parts if p)).strip()
+        style_cue = chunk_style_cues[cid]
+        resolved_style = resolved_styles.get(style_cue, "")
+        chunk_hashes[cid] = compute_tts_chunk_hash(
+            model=model,
+            voice_id=voice_id,
+            language=language,
+            style=resolved_style,
+            tts_text_clean=joined,
+        )
+
+    audio_input_hash = compute_audio_manifest_input_hash(chunk_hashes, beat_holds, fps=fps)
+    return chunk_hashes, audio_input_hash
+
+
+def compute_asset_spec_hash(
+    asset: AssetSpec | Mapping[str, Any],
+    *,
+    template_sha256: str | None = None,
+    symbol_palette: Mapping[str, Any] | None = None,
+    fonts_sha256: str | None = None,
+) -> str:
+    """Node N3c (`asset(s, a)`): canonical hash over asset spec, template, palette & fonts."""
+    data = asset.model_dump(mode="json") if isinstance(asset, BaseModel) else dict(asset)
+    palette_payload = (
+        {
+            k: (v.model_dump(mode="json") if isinstance(v, BaseModel) else v)
+            for k, v in symbol_palette.items()
+        }
+        if symbol_palette
+        else {}
+    )
+    return canonical_sha256(
+        {
+            "producer": data["producer"],
+            "template": data.get("template"),
+            "template_sha": template_sha256,
+            "spec": data["spec"],
+            "palette": palette_payload,
+            "width_px": data.get("width_px", 1200),
+            "dpr": data.get("dpr", 3),
+            "fonts_sha": fonts_sha256,
+        }
+    )
+
+
+def compute_assets_bundle_hash(asset_spec_hashes: Mapping[str, str]) -> str:
+    """Canonical bundle hash over a scene's compiled asset spec hashes."""
+    return canonical_sha256({k: asset_spec_hashes[k] for k in sorted(asset_spec_hashes)})
+
+
+def compute_scene_code_hash(scene_py_sha256: str, lecture_kit_sha256: str) -> str:
+    """Canonical combined code hash over ``scene.py`` and ``lecture_kit.py``."""
+    return canonical_sha256({"scene_py": scene_py_sha256, "lecture_kit": lecture_kit_sha256})
+
+
+def compute_render_input_hash(
+    *,
+    code_sha256: str,
+    lecture_kit_sha256: str,
+    audio_manifest_sha256: str,
+    assets_bundle_sha256: str,
+    fps: int = 30,
+    resolution: tuple[int, int] = (1920, 1080),
+    math_engine: str = "typst",
+    saturation_boost: float = 1.30,
+    quality: Literal["draft_480p15", "final_1080p30"] = "final_1080p30",
+) -> str:
+    """Node N4 (`render(s)`): canonical hash over code, audio manifest, assets & render config."""
+    return canonical_sha256(
+        {
+            "code": code_sha256,
+            "kit": lecture_kit_sha256,
+            "audio_manifest": audio_manifest_sha256,
+            "assets_bundle": assets_bundle_sha256,
+            "render_cfg": {
+                "fps": int(fps),
+                "resolution": [int(resolution[0]), int(resolution[1])],
+                "math_engine": math_engine,
+                "saturation_boost": round(float(saturation_boost), 4),
+                "quality": quality,
+            },
+        }
+    )
+
+
+def compute_assembly_input_hash(
+    *,
+    scene_mp4_hashes: Sequence[tuple[str, str | None]],
+    audio_manifest_hashes: Sequence[tuple[str, str | None]],
+    beat_offset_hashes: Sequence[tuple[str, str | None]],
+    music_cfg_hash: str,
+    target_lufs: float = -14.0,
+    quality: Literal["draft", "final"] = "final",
+) -> str:
+    """Node N5 (`assemble_final`/`assemble_draft`): canonical hash over scene MP4s, audio & music."""
+    return canonical_sha256(
+        {
+            "scene_mp4s": [[sid, h] for sid, h in scene_mp4_hashes],
+            "manifests": [[sid, h] for sid, h in audio_manifest_hashes],
+            "offsets": [[sid, h] for sid, h in beat_offset_hashes],
+            "music": music_cfg_hash,
+            "target_lufs": round(float(target_lufs), 3),
+            "quality": quality,
+        }
+    )
+
+
+class SceneDagSnapshot(StrictModel):
+    """Current computed hashes for a single scene used to plan surgical rebuilds."""
+
+    scene_id: SceneIdStr
+    storyboard_scene_hash: Sha256Str | None = None
+    chunk_hashes: dict[str, Sha256Str] = Field(default_factory=dict)
+    audio_input_hash: Sha256Str | None = None
+    asset_spec_hashes: dict[str, Sha256Str] = Field(default_factory=dict)
+    assets_bundle_hash: Sha256Str | None = None
+    code_hash: Sha256Str | None = None
+    render_input_hash: Sha256Str | None = None
+
+
+class WorkspaceDagSnapshot(StrictModel):
+    """Current computed workspace hashes across DAG nodes N0-N5."""
+
+    prep_input_hash: Sha256Str | None = None
+    ingestion_input_hash: Sha256Str | None = None
+    storyboard_input_hash: Sha256Str | None = None
+    scenes: dict[SceneIdStr, SceneDagSnapshot] = Field(default_factory=dict)
+    assembly_draft_input_hash: Sha256Str | None = None
+    assembly_final_input_hash: Sha256Str | None = None
+
+
+class SceneInvalidation(StrictModel):
+    """Surgical invalidation verdict for a single scene."""
+
+    scene_id: SceneIdStr
+    stale_tts_chunks: list[str] = Field(default_factory=list)
+    audio_manifest_stale: bool = False
+    stale_assets: list[str] = Field(default_factory=list)
+    render_stale: bool = False
+
+    @property
+    def is_clean(self) -> bool:
+        return (
+            not self.stale_tts_chunks
+            and not self.audio_manifest_stale
+            and not self.stale_assets
+            and not self.render_stale
+        )
+
+
+class InvalidationPlan(StrictModel):
+    """Minimal downstream invalidation plan across all DAG nodes N0-N5."""
+
+    prep_stale: bool = False
+    ingestion_stale: bool = False
+    storyboard_stale: bool = False
+    scenes: dict[SceneIdStr, SceneInvalidation] = Field(default_factory=dict)
+    assembly_draft_stale: bool = False
+    assembly_final_stale: bool = False
+    stale_reasons: list[str] = Field(default_factory=list)
+
+    @property
+    def stale_scene_ids(self) -> list[str]:
+        return [sid for sid, inv in self.scenes.items() if not inv.is_clean]
+
+
+def plan_dag_invalidation(
+    manifest: ProjectManifest,
+    snapshot: WorkspaceDagSnapshot,
+) -> InvalidationPlan:
+    """Compare ``manifest`` against ``snapshot`` and return minimal invalidated nodes.
+
+    Follows the 6 surgical invalidation rules in ``plan_ingestion_ir.md`` §1.3:
+    - Editing 1 chunk invalidates ONLY that chunk, its scene audio manifest, its scene render,
+      and final assembly.
+    - Editing ``visual_hold_s`` only invalidates that scene's audio manifest & render (0 TTS calls).
+    - Editing 1 asset invalidates ONLY that asset, its scene render, and assembly (0 TTS calls).
+    - Editing ``scene.py`` invalidates ONLY that scene's render and assembly (0 TTS/assets).
+    - Toggling music / LUFS invalidates ONLY assembly (0 TTS/assets/renders).
+    - Changing raw photos invalidates ``prep -> ingestion -> storyboard``.
+    """
+    reasons: list[str] = []
+
+    prep_stale = False
+    if snapshot.prep_input_hash is not None and (
+        manifest.stages.prep.status != "done"
+        or manifest.stages.prep.input_hash != snapshot.prep_input_hash
+    ):
+        prep_stale = True
+        reasons.append("prep: input hash changed or stage incomplete")
+
+    ingestion_stale = prep_stale
+    if (
+        not ingestion_stale
+        and snapshot.ingestion_input_hash is not None
+        and (
+            manifest.stages.ingestion.status != "done"
+            or manifest.stages.ingestion.input_hash != snapshot.ingestion_input_hash
+        )
+    ):
+        ingestion_stale = True
+        reasons.append("ingestion: prep_report hash changed or stage incomplete")
+    elif prep_stale:
+        reasons.append("ingestion: invalidated by upstream prep change")
+
+    storyboard_stale = ingestion_stale
+    if (
+        not storyboard_stale
+        and snapshot.storyboard_input_hash is not None
+        and (
+            manifest.stages.storyboard.status != "done"
+            or manifest.stages.storyboard.input_hash != snapshot.storyboard_input_hash
+        )
+    ):
+        storyboard_stale = True
+        reasons.append("storyboard: knowledge/outline/book_memory hash changed")
+    elif ingestion_stale:
+        reasons.append("storyboard: invalidated by upstream ingestion change")
+
+    scene_plans: dict[str, SceneInvalidation] = {}
+    for scene_id, s_snap in snapshot.scenes.items():
+        entry = manifest.scenes.get(scene_id)
+
+        stale_chunks: list[str] = []
+        for chunk_id, chunk_hash in s_snap.chunk_hashes.items():
+            rec = entry.tts_chunks.get(chunk_id) if entry is not None else None
+            if rec is None or rec.chunk_hash != chunk_hash or not rec.qa_passed:
+                stale_chunks.append(chunk_id)
+                reasons.append(f"{scene_id}: tts_chunk {chunk_id} hash changed or QA incomplete")
+
+        removed_chunks = (
+            set(entry.tts_chunks) - set(s_snap.chunk_hashes)
+            if entry is not None and s_snap.chunk_hashes
+            else set()
+        )
+        audio_manifest_stale = bool(stale_chunks) or bool(removed_chunks)
+        if (
+            not audio_manifest_stale
+            and s_snap.audio_input_hash is not None
+            and (
+                entry is None
+                or entry.audio_input_hash != s_snap.audio_input_hash
+                or entry.audio_manifest_hash is None
+            )
+        ):
+            audio_manifest_stale = True
+            reasons.append(f"{scene_id}: audio_input_hash changed (timing/caption update)")
+
+        stale_assets: list[str] = []
+        for asset_id, spec_hash in s_snap.asset_spec_hashes.items():
+            arec = entry.assets.get(asset_id) if entry is not None else None
+            if arec is None or arec.spec_hash != spec_hash or arec.status != "done":
+                stale_assets.append(asset_id)
+                reasons.append(f"{scene_id}: asset {asset_id} spec_hash changed or incomplete")
+
+        removed_assets = (
+            set(entry.assets) - set(s_snap.asset_spec_hashes)
+            if entry is not None and s_snap.asset_spec_hashes
+            else set()
+        )
+        assets_bundle_changed = (
+            bool(stale_assets)
+            or bool(removed_assets)
+            or (
+                s_snap.assets_bundle_hash is not None
+                and (entry is None or entry.assets_bundle_hash != s_snap.assets_bundle_hash)
+            )
+        )
+
+        render_stale = audio_manifest_stale or assets_bundle_changed
+        if (
+            not render_stale
+            and s_snap.code_hash is not None
+            and (entry is None or entry.code_hash != s_snap.code_hash)
+        ):
+            render_stale = True
+            reasons.append(f"{scene_id}: scene.py / lecture_kit.py code_hash changed")
+        if (
+            not render_stale
+            and s_snap.render_input_hash is not None
+            and (
+                entry is None
+                or entry.render_input_hash != s_snap.render_input_hash
+                or entry.final_mp4_sha256 is None
+            )
+        ):
+            render_stale = True
+            reasons.append(f"{scene_id}: render_input_hash changed or render missing")
+
+        scene_plans[scene_id] = SceneInvalidation(
+            scene_id=scene_id,
+            stale_tts_chunks=sorted(stale_chunks),
+            audio_manifest_stale=audio_manifest_stale,
+            stale_assets=sorted(stale_assets),
+            render_stale=render_stale,
+        )
+
+    scene_set_changed = bool(snapshot.scenes) and (set(snapshot.scenes) != set(manifest.scenes))
+    any_render_stale = any(inv.render_stale for inv in scene_plans.values()) or scene_set_changed
+
+    assembly_final_stale = any_render_stale
+    if (
+        not assembly_final_stale
+        and snapshot.assembly_final_input_hash is not None
+        and (
+            manifest.stages.assembly_final.status != "done"
+            or manifest.stages.assembly_final.input_hash != snapshot.assembly_final_input_hash
+        )
+    ):
+        assembly_final_stale = True
+        reasons.append("assembly_final: music/LUFS/mp4/offset input hash changed")
+
+    assembly_draft_stale = any_render_stale
+    if (
+        not assembly_draft_stale
+        and snapshot.assembly_draft_input_hash is not None
+        and (
+            manifest.stages.assembly_draft.status != "done"
+            or manifest.stages.assembly_draft.input_hash != snapshot.assembly_draft_input_hash
+        )
+    ):
+        assembly_draft_stale = True
+        reasons.append("assembly_draft: input hash changed or incomplete")
+
+    return InvalidationPlan(
+        prep_stale=prep_stale,
+        ingestion_stale=ingestion_stale,
+        storyboard_stale=storyboard_stale,
+        scenes=scene_plans,
+        assembly_draft_stale=assembly_draft_stale,
+        assembly_final_stale=assembly_final_stale,
+        stale_reasons=reasons,
+    )
+
+
+def apply_invalidation_plan(
+    manifest: ProjectManifest,
+    plan: InvalidationPlan,
+) -> ProjectManifest:
+    """Return a copy of ``manifest`` with ONLY invalidated nodes marked ``stale``."""
+    updated = manifest.model_copy(deep=True)
+    if plan.prep_stale and updated.stages.prep.status == "done":
+        updated.stages.prep.status = "stale"
+    if plan.ingestion_stale and updated.stages.ingestion.status == "done":
+        updated.stages.ingestion.status = "stale"
+    if plan.storyboard_stale and updated.stages.storyboard.status == "done":
+        updated.stages.storyboard.status = "stale"
+    if plan.assembly_draft_stale and updated.stages.assembly_draft.status == "done":
+        updated.stages.assembly_draft.status = "stale"
+    if plan.assembly_final_stale and updated.stages.assembly_final.status == "done":
+        updated.stages.assembly_final.status = "stale"
+
+    for scene_id, inv in plan.scenes.items():
+        entry = updated.scenes.get(scene_id)
+        if entry is None or inv.is_clean:
+            continue
+        for chunk_id in inv.stale_tts_chunks:
+            if chunk_id in entry.tts_chunks:
+                entry.tts_chunks[chunk_id].qa_passed = False
+        for asset_id in inv.stale_assets:
+            if asset_id in entry.assets and entry.assets[asset_id].status == "done":
+                entry.assets[asset_id].status = "stale"
+        if inv.render_stale and entry.status not in ("pending", "stale"):
+            entry.status = "stale"
+            entry.geometry_passed = False
+            entry.vlm_qa_passed = False
+    return updated
 
 
 # ---------------------------------------------------------------------------
