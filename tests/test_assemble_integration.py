@@ -614,13 +614,13 @@ def test_assemble_end_to_end_10_5s_mastered_mp4(tmp_path: Path) -> None:
 
     assert s_stream["codec_name"] == "mov_text"
 
-    # 2 embedded chapters shifted accurately by Scene 1's 0.5s overrun (0..5500ms, 5500..10500ms)
+    # 2 embedded chapters shifted accurately by Scene 1's 0.5s overrun (0..5.5s, 5.5..10.5s)
     chapters = probe["chapters"]
     assert len(chapters) == 2
-    assert int(chapters[0]["start"]) == 0
-    assert int(chapters[0]["end"]) == 5500
-    assert int(chapters[1]["start"]) == 5500
-    assert int(chapters[1]["end"]) == 10500
+    assert abs(float(chapters[0]["start_time"]) - 0.0) <= 1e-3
+    assert abs(float(chapters[0]["end_time"]) - 5.5) <= 1e-3
+    assert abs(float(chapters[1]["start_time"]) - 5.5) <= 1e-3
+    assert abs(float(chapters[1]["end_time"]) - 10.5) <= 1e-3
     assert chapters[0]["tags"]["title"] == "Trace #23: Why Engineers Disagree"
     assert chapters[1]["tags"]["title"] == "The Skewed-Label Trap & Cohen's Kappa"
 
