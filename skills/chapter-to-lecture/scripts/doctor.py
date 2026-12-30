@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib
+import importlib.metadata
 import io
 import json
 import logging
@@ -574,12 +575,12 @@ def check_gemini_api_key(*, system: str, mode: Literal["preflight", "full"]) -> 
         id="gemini_api_key",
         status=status,
         detail=(
-            "GEMINI_API_KEY is unset (blocks Stage 3 TTS/alignment/music; "
+            "GEMINI_API_KEY is unset (blocks Stage 3 Voice Design/TTS/alignment/music; "
             "Stages 0-2 can still run because Stage 1 uses host native vision)"
         ),
         remediation=(
             "Set a Paid-tier Google AI Studio API key (no training on uploaded content, "
-            f"required for gemini-3.8-flash-tts production volume): {export_cmd}"
+            f"required for gemini-3.8-flash-tts and Gemini Voice Design production volume): {export_cmd}"
         ),
     )
 
@@ -705,6 +706,39 @@ def check_python_runtime_smoke(*, plugin_root: Path, venv_path: Path) -> CheckRe
                 verified.append("tex2typst")
         except Exception as exc:  # noqa: BLE001
             failures.append(f"tex2typst failed: {exc}")
+
+    if "google.genai" in loaded:
+        try:
+            genai_ver = importlib.metadata.version("google-genai")
+            parsed_genai = _parse_semver(str(genai_ver))
+            if not parsed_genai or parsed_genai[0] < 3:
+                failures.append(
+                    f"google-genai version {genai_ver!r} < 3.0 (required for Voice Design & Interactions API)"
+                )
+            else:
+                verified.append(f"google-genai {genai_ver}")
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"google-genai version check failed: {exc}")
+
+        genai_submods_ok = True
+        for submod_name in ("google.genai.voices", "google.genai._interactions_errors"):
+            try:
+                submod = importlib.import_module(submod_name)
+                if submod_name == "google.genai.voices" and not hasattr(submod, "Voice"):
+                    failures.append("google.genai.voices missing Voice model")
+                    genai_submods_ok = False
+                elif submod_name == "google.genai._interactions_errors" and not (
+                    hasattr(submod, "APITimeoutError") and hasattr(submod, "NotFoundError")
+                ):
+                    failures.append(
+                        "google.genai._interactions_errors missing APITimeoutError/NotFoundError"
+                    )
+                    genai_submods_ok = False
+            except Exception as exc:  # noqa: BLE001
+                failures.append(f"import {submod_name}: {exc}")
+                genai_submods_ok = False
+        if genai_submods_ok:
+            verified.append("google.genai.voices+_interactions_errors")
 
     if "d2lang" in loaded:
         d2_bin = _find_d2_binary()

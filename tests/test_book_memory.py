@@ -288,17 +288,23 @@ def test_completed_chapters_mastery_triage_and_persistence(tmp_path: Path) -> No
     )
 
 
-def test_cross_chapter_voice_config_ref_propagation(tmp_path: Path) -> None:
+def test_cross_chapter_voice_config_ref_propagation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     book_dir = tmp_path / "lectures" / "evals_for_ai_engineers"
     ch4_ws = book_dir / "ch04_collaborative_eval"
     ch5_ws = book_dir / "ch05_llm_as_judge"
+    ch6_ws = book_dir / "ch06_legacy_inherit"
     ch4_ws.mkdir(parents=True)
     ch5_ws.mkdir(parents=True)
+    ch6_ws.mkdir(parents=True)
 
     bm_path = book_dir / "book_memory.json"
     schemas.save_book_memory(_make_ch4_book_memory(), bm_path)
 
-    # Bootstrap voice in Chapter 4 -> records relative voice_config_ref in ../book_memory.json
+    # Bootstrap voice in Chapter 4 -> writes canonical <BOOK_DIR>/voice_config.json and
+    # records canonical voice_config_ref == "voice_config.json" in ../book_memory.json
     ch4_voice = tts_align.bootstrap_voice(
         ch4_ws,
         voice_preset="Aoede",
@@ -306,15 +312,47 @@ def test_cross_chapter_voice_config_ref_propagation(tmp_path: Path) -> None:
         language="en-US",
     )
     updated_bm = schemas.load_book_memory(bm_path)
-    assert updated_bm.voice_config_ref == "ch04_collaborative_eval/03_audio/voice_config.json"
+    assert updated_bm.voice_config_ref == "voice_config.json"
+    assert (book_dir / "voice_config.json").is_file()
 
-    # Chapter 5 has no local voice_config.json yet -> inherits Ch 4 narrator via book_memory.json
+    # Chapter 5 has no local voice_config.json yet -> inherits narrator via canonical book-root ref
     assert not (ch5_ws / "03_audio" / "voice_config.json").exists()
     ch5_voice = tts_align.resolve_voice_config(ch5_ws)
     assert ch5_voice.voice_id == ch4_voice.voice_id == "Aoede"
     assert ch5_voice.display_name == "Warm STEM Lecturer"
     assert ch5_voice.language == "en-US"
     assert (ch5_ws / "03_audio" / "voice_config.json").is_file()
+
+    # Backwards-compatibility: legacy v1 relative voice_config_ref pointing to a chapter-local file
+    # still inherits cleanly into subsequent chapters (including companion preview mirroring)
+    (book_dir / "voice_config.json").unlink()
+    legacy_preview = ch4_ws / "03_audio" / "voice_preview.wav"
+    legacy_preview.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+    legacy_v1_payload = {
+        "schema_version": "1.0",
+        "mode": "designed",
+        "model": "gemini-3.8-flash-tts",
+        "voice_id": "voices/voice_legacy123",
+        "display_name": "Legacy Designed Voice",
+        "language": "en-US",
+        "design_prompt": "A warm university professor.",
+        "sample_preview_path": "03_audio/voice_preview.wav",
+        "style_map": dict(tts_align._V1_DESIGNED_STYLE_MAP),
+    }
+    (ch4_ws / "03_audio" / "voice_config.json").write_text(
+        json.dumps(legacy_v1_payload, indent=2), encoding="utf-8"
+    )
+    updated_bm.voice_config_ref = "ch04_collaborative_eval/03_audio/voice_config.json"
+    schemas.save_book_memory(updated_bm, bm_path)
+
+    ch6_voice = tts_align.resolve_voice_config(ch6_ws)
+    assert ch6_voice.mode == "designed"
+    assert ch6_voice.voice_id == "voice_legacy123"
+    assert ch6_voice.schema_version == "2.0"
+    assert ch6_voice.style_map_version == 2
+    assert ch6_voice.sample_preview_path == "03_audio/voice_preview.wav"
+    assert (ch6_ws / "03_audio" / "voice_preview.wav").is_file()
+    assert (ch6_ws / "03_audio" / "voice_config.json").is_file()
 
 
 def test_storyboard_dag_hash_reacts_to_book_memory_change(tmp_path: Path) -> None:

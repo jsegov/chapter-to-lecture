@@ -1,21 +1,29 @@
-"""Stage 3a: Audio-first Gemini 3.8 TTS synthesis, 5-point Audio QA & word alignment.
+"""Stage 3a: Audio-first Gemini 3.8 TTS synthesis, Audio QA (Checks #1-#5 + #4b) & alignment.
 
-Implements the locked v1 audio-first narration pipeline for ``chapter-to-lecture``:
+Implements the locked v2 audio-first narration pipeline for ``chapter-to-lecture``:
   - Pins ``google-genai >= 3.0`` with ``HttpOptions(api_version="v1beta")``.
-  - Single warm narrator (``03_audio/voice_config.json``, inheriting
-    ``../book_memory.json.voice_config_ref`` when present).
+  - Default narrator: ``Whiteboard Peer Educator`` (``whiteboard-peer`` Gemini Voice Design
+    preset, provisioned once per book into canonical ``<BOOK_DIR>/voice_config.json`` and
+    mirrored to ``03_audio/voice_config.json``; clean offline/dry-run fallback to prebuilt
+    ``Sadaltager``). Supports ``--adopt-voice-id``, ``--voice``, ``--voice-design-preset``,
+    ``--design-voice``, ``--remix-from``, ``--list-voices``, ``--delete-voice``, ``--audition-text``.
   - Strict inline tag allowlist (``<short pause>``, ``<breath>``, ``<chuckle>`` by
     default; bans ``<long pause>``, SSML, ``[brackets]``, and raw LaTeX/math glyphs).
-  - Direct RIFF WAV write (magic-byte verified; zero double-WAV wrapping).
+  - Direct RIFF WAV write (magic-byte verified; zero double-WAV wrapping; parses
+    ``audio/l16`` PCM parameters when headerless).
   - Goldilocks 75-150 word chunking, content-addressed SHA-256 caching
     (``sha256:<64hex>`` in ``project.json``, ``<16hex>.{wav,qa.json}`` on disk,
     cache key excludes ``<anchor id="..."/>`` tags for $0 anchor re-timing).
   - Execution modes: ``standard`` | ``flex`` | ``batch`` (idempotent
     ``03_audio/batch_state.json``) + PT-timezone RPD guard (``03_audio/.rpd_usage.json``).
-  - 5-point ``gemini-transcribe-1`` Audio QA gate with 3-attempt auto-regeneration
-    and optional local ``[local-align]`` (``faster-whisper`` / ``mms-fa``) fallback.
+  - Automated Audio QA gate (Checks #1-#5 + Check #4b untranscribed boundary-speech detector)
+    with 3-attempt auto-regeneration and brisk-cadence retry escalation.
   - Local token-level ``SequenceMatcher`` fuzzy alignment mapping ``<anchor/>`` cues
     and ``caption_words[]`` into frame-quantized (``fps=30``) ``SceneAudioManifest``.
+    Note on dual ``active_wpm`` metrics: ``QaReport.active_wpm`` excludes ``>160ms`` internal
+    pauses (~220 WPM on a ~184 WPM clip; Gate C bound ``[150, 255]``), whereas
+    ``SceneAudioManifest.pacing_summary.active_wpm`` divides by ``speech_end_s - speech_start_s``
+    (~165-195 WPM across the full spoken span).
 """
 
 from __future__ import annotations
@@ -36,13 +44,14 @@ import re
 import sys
 import time
 import wave
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -66,12 +75,46 @@ TARGET_SAMPLE_RATE = 24_000
 INLINE_AUDIO_MAX_BYTES = 10 * 1024 * 1024  # 10 MB inline threshold for transcribe-1
 PT_TIMEZONE = ZoneInfo("America/Los_Angeles")
 TIER1_RPD_WARNING_THRESHOLD = 90
-VOICE_STALE_DAYS = 30
+VOICE_PREFLIGHT_CHECK_DAYS = 30
+VOICE_STALE_DAYS = VOICE_PREFLIGHT_CHECK_DAYS  # backwards-compatible alias
+STORED_VOICE_QUOTA_LIMIT = 200
+
+DEFAULT_VOICE_DESIGN_PRESET = "whiteboard-peer"
+DEFAULT_PREBUILT_VOICE = "Sadaltager"
+VALID_VOICE_GENDERS: tuple[str, ...] = ("male", "female", "neutral")
+
+VOICE_DESIGN_PRESETS: dict[str, dict[str, str]] = {
+    "whiteboard-peer": {
+        "display_name": "Whiteboard Peer Educator",
+        "gender": "male",
+        "language_code": "en-US",
+        "prompt": (
+            "An approachable, curious computer science educator in his early 30s with a clean "
+            "General American accent and a clear, warm medium-register voice. He speaks at a "
+            "brisk, natural conversational pace with lively upward inflection and crisp "
+            "studio-mic diction, as if eagerly sketching an aha-moment at a whiteboard for a "
+            "smart friend."
+        ),
+        "description": "Default brisk ~180 WPM male STEM whiteboard peer educator.",
+    },
+    "crisp-seminar": {
+        "display_name": "Crisp Seminar Mentor",
+        "gender": "female",
+        "language_code": "en-US",
+        "prompt": (
+            "A sharp, warm university lecturer in her mid-30s with a neutral American accent "
+            "and a bright, clear mezzo voice. She delivers explanations at an energetic, brisk "
+            "conversational cadence with crisp articulation, buoyant curiosity, and intimate "
+            "podcast-studio clarity."
+        ),
+        "description": "Crisp ~178 WPM female university seminar lecturer.",
+    },
+}
 
 CURATED_PREBUILT_VOICES: dict[str, str] = {
-    "Charon": "Charon (Informative Narrator)",
-    "Sadaltager": "Sadaltager (Knowledgeable Narrator)",
+    "Sadaltager": "Sadaltager (Educational Tutor)",
     "Sulafat": "Sulafat (Warm Narrator)",
+    "Charon": "Charon (Informative Narrator)",
     "Erinome": "Erinome (Clear Narrator)",
     "Iapetus": "Iapetus (Clear Narrator)",
     "Schedar": "Schedar (Even Narrator)",
@@ -79,12 +122,26 @@ CURATED_PREBUILT_VOICES: dict[str, str] = {
     "Vindemiatrix": "Vindemiatrix (Gentle Narrator)",
 }
 
+# Retained strictly for v1 -> v2 style_map auto-migration detection on load
+_V1_PREBUILT_STYLE_MAP: dict[str, str] = {
+    "exposition": "calm, clear, curious educational narration",
+    "puzzle": "engaged, conversational, lightly inquisitive",
+    "wonder": "warm, slightly slower, thoughtful wonder",
+    "recap": "steady, grounded, reassuring",
+}
+_V1_DESIGNED_STYLE_MAP: dict[str, str] = {
+    "exposition": "",
+    "puzzle": "engaged, conversational, lightly inquisitive",
+    "wonder": "warm, slightly slower, thoughtful wonder",
+    "recap": "steady, grounded, reassuring",
+}
+
 PREBUILT_STYLE_MAP: dict[str, str] = dict(schemas.STYLE_CUE_TO_GEMINI_STYLE)
 DESIGNED_STYLE_MAP: dict[str, str] = {
     "exposition": "",
-    "wonder": schemas.STYLE_CUE_TO_GEMINI_STYLE["wonder"],
-    "puzzle": schemas.STYLE_CUE_TO_GEMINI_STYLE["puzzle"],
-    "recap": schemas.STYLE_CUE_TO_GEMINI_STYLE["recap"],
+    "puzzle": "engaged, lightly inquisitive",
+    "wonder": "warm, bright realization",
+    "recap": "crisp, confident, grounded",
 }
 
 # Strict v1 lecture-safe tag set (matches lint_storyboard.py Rule L03).
@@ -193,13 +250,24 @@ _CONTRACTION_MAP: dict[str, str] = {
     "it'll": "it will",
 }
 
-# 5-point Audio QA WPM anomaly bounds: reflective math narration ("wonder")
-# naturally runs ~115-155 chunk WPM with ~145-165 active WPM, while doubled
-# takes drop below 95 WPM and sped-up/truncated hallucinations exceed 225-235.
-CHUNK_WPM_MIN = 100.0
+# Automated Audio QA WPM anomaly bounds:
+# Note on dual active_wpm metrics: QaReport.active_wpm excludes >160ms internal
+# pauses (~220 WPM on a brisk ~184 WPM clip; bound [150, 255] or [140, 255] in
+# dense math mode), whereas SceneAudioManifest.pacing_summary.active_wpm divides
+# by the full speech span (speech_end_s - speech_start_s, ~165-195 WPM).
+CHUNK_WPM_MIN = 135.0
+CHUNK_WPM_MIN_DENSE_MATH = 125.0
 CHUNK_WPM_MAX = 225.0
-ACTIVE_WPM_MIN = 120.0
-ACTIVE_WPM_MAX = 235.0
+ACTIVE_WPM_MIN = 150.0
+ACTIVE_WPM_MIN_DENSE_MATH = 140.0
+ACTIVE_WPM_MAX = 255.0
+
+BRISK_CADENCE_RETRY_HINT = "brisk, lively conversational pace"
+
+# Check #4b: Acoustic untranscribed boundary-speech detector constants
+BOUNDARY_SPEECH_THRESHOLD_DBFS = -40.0
+BOUNDARY_SPEECH_GUARD_S = 0.35
+BOUNDARY_SPEECH_MAX_S = 0.60
 
 _DIGIT_WORDS: dict[str, str] = {
     "0": "zero",
@@ -308,20 +376,76 @@ class AudioQaExhaustedError(RuntimeError):
 
 
 class VoiceConfig(schemas.StrictModel):
-    """Locked schema for ``03_audio/voice_config.json``."""
+    """Locked schema for ``<BOOK_DIR>/voice_config.json`` and ``03_audio/voice_config.json``."""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0"] = "2.0"
     mode: Literal["prebuilt", "designed"] = "prebuilt"
     model: Literal["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] = "gemini-3.8-flash-tts"
-    voice_id: str = "Charon"
-    display_name: str = "Charon (Informative Narrator)"
+    voice_id: str = DEFAULT_PREBUILT_VOICE
+    display_name: str = CURATED_PREBUILT_VOICES[DEFAULT_PREBUILT_VOICE]
     language: str = "en-US"
     design_prompt: str | None = None
+    voice_source_preset: str | None = None
+    base_voice: str | None = None
+    design_model: str | None = None
+    expire_time: datetime | None = None
+    omit_language_on_synth: bool = False
     sample_preview_path: str | None = None
+    style_map_version: int = 2
     style_map: dict[str, str] = Field(default_factory=lambda: dict(PREBUILT_STYLE_MAP))
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     last_used_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     synthid_watermarked: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_v1_voice_config(cls, raw: Any) -> Any:
+        if not isinstance(raw, dict):
+            return raw
+        data = dict(raw)
+        mode = data.get("mode", "prebuilt")
+
+        # Bare-ID normalization (strip optional "voices/" prefix on designed voices)
+        if mode == "designed" and isinstance(data.get("voice_id"), str):
+            data["voice_id"] = data["voice_id"].strip().removeprefix("voices/")
+        if isinstance(data.get("base_voice"), str):
+            norm_base = data["base_voice"].strip().removeprefix("voices/")
+            data["base_voice"] = norm_base or None
+
+        # Mode-aware default style_map when omitted
+        if "style_map" not in data and mode == "designed":
+            data["style_map"] = dict(DESIGNED_STYLE_MAP)
+
+        # Auto-migrate unmodified v1 style_map entries to v2 while preserving custom overrides
+        raw_sm_ver = data.get("style_map_version")
+        is_v1_sm = False
+        if raw_sm_ver is not None:
+            try:
+                is_v1_sm = int(raw_sm_ver) < 2
+            except (TypeError, ValueError):
+                is_v1_sm = False
+        elif data.get("schema_version") == "1.0" and isinstance(data.get("style_map"), dict):
+            is_v1_sm = True
+
+        if is_v1_sm and isinstance(data.get("style_map"), dict):
+            v1_defaults = _V1_DESIGNED_STYLE_MAP if mode == "designed" else _V1_PREBUILT_STYLE_MAP
+            v2_defaults = DESIGNED_STYLE_MAP if mode == "designed" else PREBUILT_STYLE_MAP
+            migrated: dict[str, str] = {}
+            for cue, val in data["style_map"].items():
+                if cue in v1_defaults and val == v1_defaults[cue]:
+                    migrated[cue] = v2_defaults[cue]
+                else:
+                    migrated[cue] = val
+            for cue, val in v2_defaults.items():
+                migrated.setdefault(cue, val)
+            data["style_map"] = migrated
+            data["style_map_version"] = 2
+            data["schema_version"] = "2.0"
+        elif raw_sm_ver is None and data.get("schema_version") == "1.0":
+            data["style_map_version"] = 2
+            data["schema_version"] = "2.0"
+
+        return data
 
     def resolve_style(self, style_cue: str) -> str:
         default_map = DESIGNED_STYLE_MAP if self.mode == "designed" else PREBUILT_STYLE_MAP
@@ -385,6 +509,8 @@ class WavAcousticStats:
     active_speech_ratio: float
     max_consecutive_clipped: int
     max_internal_silence_s: float
+    frame_rms_dbfs: tuple[float, ...] = ()
+    frame_step_s: float = 0.02
 
 
 @dataclass(frozen=True)
@@ -411,6 +537,8 @@ class QaReport:
     chunk_wpm: float = 0.0
     active_wpm: float = 0.0
     wer: float = 0.0
+    tail_active_speech_s: float = 0.0
+    head_active_speech_s: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -429,6 +557,8 @@ class QaReport:
             "chunk_wpm": round(self.chunk_wpm, 2),
             "active_wpm": round(self.active_wpm, 2),
             "wer": round(self.wer, 6),
+            "tail_active_speech_s": round(self.tail_active_speech_s, 6),
+            "head_active_speech_s": round(self.head_active_speech_s, 6),
         }
 
 
@@ -479,7 +609,7 @@ def make_gemini_client(*, timeout_ms: int = 120_000) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Voice Bootstrap & Book-Memory Inheritance (`03_audio/voice_config.json`)
+# Voice Bootstrap, Adoption, Inheritance & Management (`voice_config.json`)
 # ---------------------------------------------------------------------------
 
 
@@ -523,123 +653,563 @@ def _extract_attr_or_key(obj: Any, key: str, default: Any = None) -> Any:
     return getattr(obj, key, default)
 
 
+def _normalize_bare_voice_id(voice_id: str) -> str:
+    return voice_id.strip().removeprefix("voices/")
+
+
+def _parse_optional_datetime(val: Any) -> datetime | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val if val.tzinfo is not None else val.replace(tzinfo=UTC)
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(s)
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        except ValueError:
+            return None
+    return None
+
+
+def _infer_voice_source_preset(
+    design_prompt: str | None,
+    display_name: str | None,
+) -> str | None:
+    norm_prompt = " ".join(design_prompt.split()) if design_prompt else ""
+    norm_name = display_name.strip().lower() if display_name else ""
+    for key, spec in VOICE_DESIGN_PRESETS.items():
+        if norm_prompt and norm_prompt == " ".join(spec["prompt"].split()):
+            return key
+    for key, spec in VOICE_DESIGN_PRESETS.items():
+        if norm_name and norm_name == spec["display_name"].strip().lower():
+            return key
+    return None
+
+
+def _load_and_maybe_upgrade_voice_config(path: Path) -> tuple[VoiceConfig, bool]:
+    raw_text = path.read_text(encoding="utf-8")
+    raw_data = json.loads(raw_text)
+    needs_upgrade = False
+    if isinstance(raw_data, dict):
+        raw_sm_ver = raw_data.get("style_map_version")
+        if raw_data.get("schema_version") == "1.0" or (
+            raw_sm_ver is not None and isinstance(raw_sm_ver, int) and raw_sm_ver < 2
+        ):
+            needs_upgrade = True
+        if (
+            raw_data.get("mode") == "designed"
+            and isinstance(raw_data.get("voice_id"), str)
+            and raw_data["voice_id"].strip().startswith("voices/")
+        ):
+            needs_upgrade = True
+    cfg = VoiceConfig.model_validate(raw_data)
+    return cfg, needs_upgrade
+
+
+def _find_existing_voice_config(workspace: Path) -> tuple[VoiceConfig | None, Path | None]:
+    """Check ONLY `<CH>/03_audio/voice_config.json` and canonical `<BOOK_DIR>/voice_config.json`.
+
+    Deliberately ignores legacy `book_memory.voice_config_ref` pointing to sibling chapters so
+    adopting/bootstrapping a v2 sibling chapter never collides with an untouched v1 chapter.
+    """
+    local_cfg_path = workspace / "03_audio" / "voice_config.json"
+    if local_cfg_path.is_file():
+        cfg, _ = _load_and_maybe_upgrade_voice_config(local_cfg_path)
+        return cfg, local_cfg_path
+
+    bm_path = _resolve_book_memory_path(workspace)
+    if bm_path.is_file():
+        book_cfg_path = bm_path.parent / "voice_config.json"
+        if book_cfg_path.is_file():
+            cfg, _ = _load_and_maybe_upgrade_voice_config(book_cfg_path)
+            return cfg, book_cfg_path
+    return None, None
+
+
+def _locate_preview_bytes(config_path: Path, cfg: VoiceConfig) -> bytes | None:
+    """Locate a companion voice_preview.wav alongside canonical or legacy v1 configs."""
+    candidates: list[Path] = [config_path.parent / "voice_preview.wav"]
+    if cfg.sample_preview_path:
+        candidates.append(config_path.parent / cfg.sample_preview_path)
+        candidates.append(config_path.parent.parent / cfg.sample_preview_path)
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            continue
+        if resolved.is_file():
+            return resolved.read_bytes()
+    return None
+
+
+def _persist_voice_config_and_preview(
+    workspace: Path,
+    cfg: VoiceConfig,
+    *,
+    preview_bytes: bytes | None = None,
+    overwrite_book_ref: bool = True,
+) -> tuple[VoiceConfig, Path | None]:
+    """Persist voice_config.json + optional preview to `<CH>/03_audio/` and canonical `<BOOK_DIR>/`."""
+    audio_dir = workspace / "03_audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    local_cfg_path = audio_dir / "voice_config.json"
+    local_preview_path = audio_dir / "voice_preview.wav"
+
+    if preview_bytes is not None:
+        _save_bytes_atomic(local_preview_path, preview_bytes)
+        has_local_preview = True
+    else:
+        has_local_preview = (
+            cfg.mode == "designed"
+            and bool(cfg.sample_preview_path)
+            and local_preview_path.is_file()
+        )
+
+    local_cfg = cfg.model_copy(
+        update={"sample_preview_path": "03_audio/voice_preview.wav" if has_local_preview else None}
+    )
+    schemas.save_json_atomic(local_cfg_path, local_cfg)
+
+    book_cfg_path: Path | None = None
+    bm_path = _resolve_book_memory_path(workspace)
+    if bm_path.is_file():
+        book_dir = bm_path.parent
+        book_cfg_path = book_dir / "voice_config.json"
+        book_preview_path = book_dir / "voice_preview.wav"
+        if preview_bytes is not None:
+            _save_bytes_atomic(book_preview_path, preview_bytes)
+            has_book_preview = True
+        else:
+            has_book_preview = (
+                cfg.mode == "designed"
+                and bool(cfg.sample_preview_path)
+                and book_preview_path.is_file()
+            )
+        book_cfg = cfg.model_copy(
+            update={"sample_preview_path": "voice_preview.wav" if has_book_preview else None}
+        )
+        schemas.save_json_atomic(book_cfg_path, book_cfg)
+        _record_voice_ref_in_book_memory(workspace, book_cfg_path, overwrite=overwrite_book_ref)
+
+    return local_cfg, book_cfg_path
+
+
+def _persist_voice_config_update(workspace: Path, cfg: VoiceConfig) -> VoiceConfig:
+    """Atomically update existing local and canonical book-root voice configs (e.g. TTL/last_used_at)."""
+    audio_dir = workspace / "03_audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    local_cfg_path = audio_dir / "voice_config.json"
+    local_preview_path = audio_dir / "voice_preview.wav"
+    has_local_preview = cfg.mode == "designed" and local_preview_path.is_file()
+    local_cfg = cfg.model_copy(
+        update={"sample_preview_path": "03_audio/voice_preview.wav" if has_local_preview else None}
+    )
+    schemas.save_json_atomic(local_cfg_path, local_cfg)
+
+    bm_path = _resolve_book_memory_path(workspace)
+    if bm_path.is_file():
+        book_cfg_path = bm_path.parent / "voice_config.json"
+        if book_cfg_path.is_file():
+            book_preview_path = bm_path.parent / "voice_preview.wav"
+            has_book_preview = cfg.mode == "designed" and book_preview_path.is_file()
+            book_cfg = cfg.model_copy(
+                update={"sample_preview_path": "voice_preview.wav" if has_book_preview else None}
+            )
+            schemas.save_json_atomic(book_cfg_path, book_cfg)
+
+    return local_cfg
+
+
+def _mirror_inherited_voice(
+    workspace: Path,
+    inherited_path: Path,
+    cfg: VoiceConfig,
+    *,
+    dry_run: bool = False,
+) -> VoiceConfig:
+    preview_bytes = _locate_preview_bytes(inherited_path, cfg) if cfg.mode == "designed" else None
+    has_preview = preview_bytes is not None
+    local_cfg = cfg.model_copy(
+        update={"sample_preview_path": "03_audio/voice_preview.wav" if has_preview else None}
+    )
+    if dry_run:
+        return local_cfg
+    audio_dir = workspace / "03_audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    if preview_bytes is not None:
+        _save_bytes_atomic(audio_dir / "voice_preview.wav", preview_bytes)
+    schemas.save_json_atomic(audio_dir / "voice_config.json", local_cfg)
+    return local_cfg
+
+
 def bootstrap_voice(
     workspace: Path,
     *,
-    voice_preset: str = "Charon",
+    voice_preset: str | None = None,
+    voice_design_preset: str | None = None,
     design_voice_prompt: str | None = None,
-    voice_gender: str | None = None,
+    base_voice: str | None = None,
+    voice_gender: Literal["male", "female", "neutral"] | None = None,
     display_name: str | None = None,
     language: str = "en-US",
     model: Literal["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] = "gemini-3.8-flash-tts",
+    omit_language_on_synth: bool = False,
     force: bool = False,
     client: Any | None = None,
+    sleep_fn: Any = time.sleep,
 ) -> VoiceConfig:
-    """Bootstrap ``03_audio/voice_config.json`` (prebuilt or persistent Voice Design)."""
-    audio_dir = workspace / "03_audio"
-    audio_dir.mkdir(parents=True, exist_ok=True)
-    voice_cfg_path = audio_dir / "voice_config.json"
+    """Bootstrap canonical book-root & local ``voice_config.json`` (Voice Design or prebuilt)."""
+    if voice_gender is not None and voice_gender not in VALID_VOICE_GENDERS:
+        raise PreFlightValidationError(
+            f"Invalid --voice-gender {voice_gender!r}; expected one of {VALID_VOICE_GENDERS}."
+        )
+    if base_voice and not design_voice_prompt:
+        raise PreFlightValidationError(
+            "--remix-from requires --design-voice with edit instructions."
+        )
+    if voice_preset and (voice_design_preset or design_voice_prompt or base_voice):
+        raise PreFlightValidationError(
+            "Cannot combine --voice/--voice-preset with Voice Design options "
+            "(--voice-design-preset, --design-voice, --remix-from)."
+        )
 
-    if voice_cfg_path.is_file() and not force and design_voice_prompt:
-        existing = VoiceConfig.model_validate_json(voice_cfg_path.read_text(encoding="utf-8"))
-        if existing.mode == "designed" and existing.voice_id.startswith("voice_"):
-            logger.info(
-                "Reusing existing Voice Design resource %s (pass --force to recreate).",
-                existing.voice_id,
+    is_prebuilt = voice_preset is not None
+    resolved_prompt: str | None = None
+    resolved_gender: str | None = voice_gender
+    resolved_display: str | None = display_name
+    resolved_language: str = language
+    resolved_description: str | None = None
+    resolved_source_preset: str | None = voice_design_preset
+    norm_base: str | None = _normalize_bare_voice_id(base_voice) if base_voice else None
+
+    if not is_prebuilt:
+        if voice_design_preset is None and design_voice_prompt is None:
+            resolved_source_preset = DEFAULT_VOICE_DESIGN_PRESET
+        if resolved_source_preset is not None:
+            if resolved_source_preset not in VOICE_DESIGN_PRESETS:
+                raise PreFlightValidationError(
+                    f"Unknown --voice-design-preset {resolved_source_preset!r}; "
+                    f"choose from {sorted(VOICE_DESIGN_PRESETS)}."
+                )
+            preset_spec = VOICE_DESIGN_PRESETS[resolved_source_preset]
+            resolved_prompt = design_voice_prompt or preset_spec["prompt"]
+            resolved_gender = voice_gender or preset_spec["gender"]
+            resolved_display = display_name or preset_spec["display_name"]
+            resolved_language = language or preset_spec["language_code"]
+            resolved_description = preset_spec.get("description")
+        else:
+            assert design_voice_prompt is not None
+            resolved_prompt = design_voice_prompt
+            resolved_display = display_name or "Warm STEM Lecturer"
+            resolved_source_preset = _infer_voice_source_preset(resolved_prompt, resolved_display)
+
+    existing, existing_path = _find_existing_voice_config(workspace)
+    if existing is not None and not force:
+        if not is_prebuilt:
+            assert resolved_prompt is not None
+            if (
+                existing.mode == "designed"
+                and existing.voice_id.startswith("voice_")
+                and (existing.design_prompt or "").strip() == resolved_prompt.strip()
+                and existing.base_voice == norm_base
+            ):
+                logger.info(
+                    "Reusing existing Voice Design resource %s (pass --force to recreate).",
+                    existing.voice_id,
+                )
+                local_cfg_path = workspace / "03_audio" / "voice_config.json"
+                if (
+                    existing_path is not None
+                    and existing_path.resolve() != local_cfg_path.resolve()
+                ):
+                    return _mirror_inherited_voice(workspace, existing_path, existing)
+                return existing
+            raise PreFlightValidationError(
+                f"Existing voice configuration ({existing.mode}: {existing.voice_id}) differs "
+                "from requested Voice Design settings. Pass --force to replace it."
             )
-            return existing
+        # Target is prebuilt
+        if existing.mode == "designed" or existing.voice_id != voice_preset:
+            raise PreFlightValidationError(
+                f"Existing voice configuration is locked to {existing.voice_id!r} ({existing.mode}); "
+                f"pass --force to switch to prebuilt voice {voice_preset!r}."
+            )
+        local_cfg_path = workspace / "03_audio" / "voice_config.json"
+        if existing_path is not None and existing_path.resolve() != local_cfg_path.resolve():
+            return _mirror_inherited_voice(workspace, existing_path, existing)
+        return existing
 
     now = datetime.now(UTC)
-    if design_voice_prompt:
+    if not is_prebuilt:
+        assert resolved_prompt is not None
         api_client = client or make_gemini_client(timeout_ms=120_000)
+        prompted_spec: dict[str, Any] = {"input": resolved_prompt}
+        if norm_base:
+            prompted_spec["base_voice"] = norm_base
+        # Deliberately omit "model" from voice_spec for Vertex v1beta1 compatibility;
+        # Developer API v1beta defaults to models/gemini-3.8-flash-tts identically.
         voice_spec: dict[str, Any] = {
-            "model": model,
             "type": "prompted",
-            "display_name": display_name or "Warm STEM Lecturer",
-            "language_code": language,
-            "prompted": {"input": design_voice_prompt},
+            "display_name": resolved_display or "Warm STEM Lecturer",
+            "language_code": resolved_language,
+            "prompted": prompted_spec,
         }
-        if voice_gender:
-            voice_spec["gender"] = voice_gender
-        created = api_client.voices.create(store=True, voice=voice_spec)
-        created_id = _extract_attr_or_key(created, "id")
-        if not created_id:
-            raise RuntimeError("Gemini voices.create() returned no voice id.")
+        if resolved_gender:
+            voice_spec["gender"] = resolved_gender
+        if resolved_description:
+            voice_spec["description"] = resolved_description
 
-        preview_rel: str | None = None
+        created = _call_with_transport_retry(
+            lambda: api_client.voices.create(store=True, voice=voice_spec, timeout=60),
+            sleep_fn=sleep_fn,
+        )
+        raw_created_id = _extract_attr_or_key(created, "id")
+        if not raw_created_id:
+            raise RuntimeError("Gemini voices.create() returned no voice id.")
+        created_id = _normalize_bare_voice_id(str(raw_created_id))
+        expire_time = _parse_optional_datetime(_extract_attr_or_key(created, "expire_time"))
+        raw_design_model = _extract_attr_or_key(created, "model")
+        design_model = str(raw_design_model) if raw_design_model else None
+
+        # Decode preview without Check #1 clipping QA (server-normalized previews peak at 0 dBFS).
+        preview_bytes: bytes | None = None
         sample_audio = _extract_attr_or_key(created, "sample_audio")
         sample_data = _extract_attr_or_key(sample_audio, "data")
+        sample_mime = _extract_attr_or_key(sample_audio, "mime_type")
         if sample_data:
-            preview_bytes, _ = decode_and_normalize_wav(sample_data)
-            preview_path = audio_dir / "voice_preview.wav"
-            _save_bytes_atomic(preview_path, preview_bytes)
-            preview_rel = "03_audio/voice_preview.wav"
+            preview_bytes, _ = decode_and_normalize_wav(sample_data, mime_type=sample_mime)
 
+        final_display = (
+            display_name
+            or str(_extract_attr_or_key(created, "display_name") or "")
+            or resolved_display
+            or created_id
+        )
         cfg = VoiceConfig(
+            schema_version="2.0",
             mode="designed",
             model=model,
-            voice_id=str(created_id),
-            display_name=display_name or str(_extract_attr_or_key(created, "display_name") or ""),
-            language=language,
-            design_prompt=design_voice_prompt,
-            sample_preview_path=preview_rel,
+            voice_id=created_id,
+            display_name=final_display,
+            language=resolved_language,
+            design_prompt=resolved_prompt,
+            voice_source_preset=resolved_source_preset,
+            base_voice=norm_base,
+            design_model=design_model,
+            expire_time=expire_time,
+            omit_language_on_synth=omit_language_on_synth,
+            sample_preview_path=None,
+            style_map_version=2,
             style_map=dict(DESIGNED_STYLE_MAP),
             created_at=now,
             last_used_at=now,
             synthid_watermarked=True,
         )
-    else:
-        resolved_display = display_name or CURATED_PREBUILT_VOICES.get(
-            voice_preset, f"{voice_preset} (Narrator)"
+        local_cfg, _ = _persist_voice_config_and_preview(
+            workspace, cfg, preview_bytes=preview_bytes, overwrite_book_ref=True
         )
-        cfg = VoiceConfig(
-            mode="prebuilt",
-            model=model,
-            voice_id=voice_preset,
-            display_name=resolved_display,
-            language=language,
-            design_prompt=None,
-            sample_preview_path=None,
-            style_map=dict(PREBUILT_STYLE_MAP),
-            created_at=now,
-            last_used_at=now,
-            synthid_watermarked=True,
+        return local_cfg
+
+    assert voice_preset is not None
+    prebuilt_display = display_name or CURATED_PREBUILT_VOICES.get(
+        voice_preset, f"{voice_preset} (Narrator)"
+    )
+    cfg = VoiceConfig(
+        schema_version="2.0",
+        mode="prebuilt",
+        model=model,
+        voice_id=voice_preset,
+        display_name=prebuilt_display,
+        language=language,
+        design_prompt=None,
+        voice_source_preset=None,
+        base_voice=None,
+        design_model=None,
+        expire_time=None,
+        omit_language_on_synth=omit_language_on_synth,
+        sample_preview_path=None,
+        style_map_version=2,
+        style_map=dict(PREBUILT_STYLE_MAP),
+        created_at=now,
+        last_used_at=now,
+        synthid_watermarked=True,
+    )
+    local_cfg, _ = _persist_voice_config_and_preview(
+        workspace, cfg, preview_bytes=None, overwrite_book_ref=True
+    )
+    return local_cfg
+
+
+def adopt_voice(
+    workspace: Path,
+    *,
+    voice_id: str,
+    model: Literal["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] = "gemini-3.8-flash-tts",
+    language: str = "en-US",
+    display_name: str | None = None,
+    omit_language_on_synth: bool = False,
+    force: bool = False,
+    client: Any | None = None,
+    sleep_fn: Any = time.sleep,
+) -> VoiceConfig:
+    """Adopt an already-stored Gemini Voice Design ID via ``voices.get()`` ($0 creation cost)."""
+    bare_id = _normalize_bare_voice_id(voice_id)
+    if not bare_id.startswith("voice_"):
+        raise PreFlightValidationError(
+            f"--adopt-voice-id requires a stored voice ID starting with 'voice_', got {voice_id!r}."
         )
 
-    schemas.save_json_atomic(voice_cfg_path, cfg)
-    _record_voice_ref_in_book_memory(workspace, voice_cfg_path, overwrite=True)
-    return cfg
+    existing, _ = _find_existing_voice_config(workspace)
+    if existing is not None and not force and existing.voice_id != bare_id:
+        raise PreFlightValidationError(
+            f"Existing voice configuration is locked to {existing.voice_id!r}; "
+            f"pass --force to adopt {bare_id!r}."
+        )
+
+    api_client = client or make_gemini_client(timeout_ms=120_000)
+    try:
+        remote = _call_with_transport_retry(
+            lambda: api_client.voices.get(id=bare_id),
+            sleep_fn=sleep_fn,
+        )
+    except Exception as exc:
+        if _is_not_found_error(exc):
+            raise ConfigError(
+                f"Stored voice {bare_id!r} not found (404). "
+                "Run --list-voices to inspect available voices."
+            ) from exc
+        raise
+
+    remote_display = _extract_attr_or_key(remote, "display_name")
+    resolved_display = display_name or (str(remote_display) if remote_display else bare_id)
+
+    prompted = _extract_attr_or_key(remote, "prompted")
+    raw_prompt = _extract_attr_or_key(prompted, "input")
+    design_prompt = str(raw_prompt) if raw_prompt else None
+    raw_base = _extract_attr_or_key(prompted, "base_voice")
+    base_voice = _normalize_bare_voice_id(str(raw_base)) if raw_base else None
+
+    expire_time = _parse_optional_datetime(_extract_attr_or_key(remote, "expire_time"))
+    raw_design_model = _extract_attr_or_key(remote, "model")
+    design_model = str(raw_design_model) if raw_design_model else None
+    remote_lang = _extract_attr_or_key(remote, "language_code")
+    resolved_language = str(remote_lang) if remote_lang else language
+    source_preset = _infer_voice_source_preset(design_prompt, resolved_display)
+
+    preview_bytes: bytes | None = None
+    sample_audio = _extract_attr_or_key(remote, "sample_audio")
+    sample_data = _extract_attr_or_key(sample_audio, "data")
+    sample_mime = _extract_attr_or_key(sample_audio, "mime_type")
+    if sample_data:
+        preview_bytes, _ = decode_and_normalize_wav(sample_data, mime_type=sample_mime)
+
+    now = datetime.now(UTC)
+    cfg = VoiceConfig(
+        schema_version="2.0",
+        mode="designed",
+        model=model,
+        voice_id=bare_id,
+        display_name=resolved_display,
+        language=resolved_language,
+        design_prompt=design_prompt,
+        voice_source_preset=source_preset,
+        base_voice=base_voice,
+        design_model=design_model,
+        expire_time=expire_time,
+        omit_language_on_synth=omit_language_on_synth,
+        sample_preview_path=None,
+        style_map_version=2,
+        style_map=dict(DESIGNED_STYLE_MAP),
+        created_at=now,
+        last_used_at=now,
+        synthid_watermarked=True,
+    )
+    local_cfg, _ = _persist_voice_config_and_preview(
+        workspace, cfg, preview_bytes=preview_bytes, overwrite_book_ref=True
+    )
+    return local_cfg
 
 
 def resolve_voice_config(
     workspace: Path,
     *,
     model_override: Literal["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] | None = None,
+    voice_preset_override: str | None = None,
+    dry_run: bool = False,
+    auto_design_default: bool = True,
+    force: bool = False,
     client: Any | None = None,
 ) -> VoiceConfig:
-    """Resolve ``03_audio/voice_config.json`` with ``../book_memory.json`` inheritance."""
-    audio_dir = workspace / "03_audio"
-    audio_dir.mkdir(parents=True, exist_ok=True)
-    local_cfg_path = audio_dir / "voice_config.json"
+    """Resolve voice config with book-root inheritance & automatic Whiteboard Peer default."""
+    local_cfg_path = workspace / "03_audio" / "voice_config.json"
 
     cfg: VoiceConfig | None = None
     if local_cfg_path.is_file():
-        cfg = VoiceConfig.model_validate_json(local_cfg_path.read_text(encoding="utf-8"))
+        loaded, needs_upgrade = _load_and_maybe_upgrade_voice_config(local_cfg_path)
+        if voice_preset_override and loaded.voice_id != voice_preset_override:
+            if not force:
+                raise PreFlightValidationError(
+                    f"Workspace is locked to voice {loaded.voice_id!r} ({loaded.mode}); "
+                    f"pass --force to override with --voice {voice_preset_override!r}."
+                )
+            cfg = None
+        else:
+            cfg = loaded
+            if needs_upgrade and not dry_run:
+                schemas.save_json_atomic(local_cfg_path, cfg)
     else:
         bm_path = _resolve_book_memory_path(workspace)
         if bm_path.is_file():
+            inherited_path: Path | None = None
+            backfill_ref = False
             try:
                 bm = schemas.load_book_memory(bm_path)
                 if bm.voice_config_ref:
-                    inherited_path = (bm_path.parent / bm.voice_config_ref).resolve()
-                    if inherited_path.is_file():
-                        cfg = VoiceConfig.model_validate_json(
-                            inherited_path.read_text(encoding="utf-8")
-                        )
-                        schemas.save_json_atomic(local_cfg_path, cfg)
-                        logger.info("Inherited voice_config.json from %s", inherited_path)
+                    cand = (bm_path.parent / bm.voice_config_ref).resolve()
+                    if cand.is_file():
+                        inherited_path = cand
+                if inherited_path is None:
+                    direct_book_cfg = (bm_path.parent / "voice_config.json").resolve()
+                    if direct_book_cfg.is_file():
+                        inherited_path = direct_book_cfg
+                        backfill_ref = True
             except (OSError, ValueError, ValidationError) as exc:
                 logger.warning("Could not inherit voice_config_ref from book_memory: %s", exc)
+
+            if inherited_path is not None:
+                try:
+                    loaded, needs_upgrade = _load_and_maybe_upgrade_voice_config(inherited_path)
+                    if voice_preset_override and loaded.voice_id != voice_preset_override:
+                        if not force:
+                            raise PreFlightValidationError(
+                                f"Book voice is locked to {loaded.voice_id!r} ({loaded.mode}); "
+                                f"pass --force to override with --voice {voice_preset_override!r}."
+                            )
+                        cfg = None
+                    else:
+                        if (
+                            needs_upgrade
+                            and not dry_run
+                            and inherited_path == (bm_path.parent / "voice_config.json").resolve()
+                        ):
+                            schemas.save_json_atomic(inherited_path, loaded)
+                        cfg = _mirror_inherited_voice(
+                            workspace, inherited_path, loaded, dry_run=dry_run
+                        )
+                        if backfill_ref and not dry_run:
+                            _record_voice_ref_in_book_memory(
+                                workspace, inherited_path, overwrite=False
+                            )
+                        logger.info("Inherited voice_config.json from %s", inherited_path)
+                except PreFlightValidationError:
+                    raise
+                except (OSError, ValueError, ValidationError) as exc:
+                    logger.warning("Could not load inherited voice_config.json: %s", exc)
 
     if cfg is None:
         default_model: Literal["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] = (
@@ -652,22 +1222,188 @@ def resolve_voice_config(
                 default_model = proj.config.tts_model
             except (OSError, ValueError, ValidationError) as exc:
                 logger.debug("Using default TTS model (project.json unreadable): %s", exc)
-        cfg = bootstrap_voice(workspace, voice_preset="Charon", model=default_model)
+
+        if voice_preset_override is not None:
+            if dry_run:
+                cfg = VoiceConfig(
+                    schema_version="2.0",
+                    mode="prebuilt",
+                    model=default_model,
+                    voice_id=voice_preset_override,
+                    display_name=CURATED_PREBUILT_VOICES.get(
+                        voice_preset_override, f"{voice_preset_override} (Narrator)"
+                    ),
+                    style_map_version=2,
+                    style_map=dict(PREBUILT_STYLE_MAP),
+                )
+            else:
+                cfg = bootstrap_voice(
+                    workspace,
+                    voice_preset=voice_preset_override,
+                    model=default_model,
+                    force=force,
+                )
+        elif dry_run:
+            # Never call voices.create() AND never lock a fallback config to disk during --dry-run.
+            cfg = VoiceConfig(
+                schema_version="2.0",
+                mode="prebuilt",
+                model=default_model,
+                voice_id=DEFAULT_PREBUILT_VOICE,
+                display_name=CURATED_PREBUILT_VOICES[DEFAULT_PREBUILT_VOICE],
+                style_map_version=2,
+                style_map=dict(PREBUILT_STYLE_MAP),
+            )
+        elif auto_design_default:
+            can_auto_design = (
+                hasattr(client, "voices")
+                if client is not None
+                else bool(os.environ.get("GEMINI_API_KEY", "").strip())
+            )
+            if can_auto_design:
+                cfg = bootstrap_voice(
+                    workspace,
+                    voice_design_preset=DEFAULT_VOICE_DESIGN_PRESET,
+                    model=default_model,
+                    client=client,
+                )
+            else:
+                logger.info(
+                    "No GEMINI_API_KEY or Voices client available; falling back to prebuilt %s.",
+                    DEFAULT_PREBUILT_VOICE,
+                )
+                cfg = bootstrap_voice(
+                    workspace,
+                    voice_preset=DEFAULT_PREBUILT_VOICE,
+                    model=default_model,
+                )
+        else:
+            cfg = bootstrap_voice(
+                workspace,
+                voice_preset=DEFAULT_PREBUILT_VOICE,
+                model=default_model,
+            )
 
     if model_override is not None and cfg.model != model_override:
         cfg = cfg.model_copy(update={"model": model_override})
 
-    # Refresh stale Voice Design resources (>30d) once if client available
-    if (
-        cfg.mode == "designed"
-        and client is not None
-        and (datetime.now(UTC) - cfg.last_used_at) > timedelta(days=VOICE_STALE_DAYS)
-    ):
-        client.voices.get(id=cfg.voice_id)
-        cfg = cfg.model_copy(update={"last_used_at": datetime.now(UTC)})
-        schemas.save_json_atomic(local_cfg_path, cfg)
-
     return cfg
+
+
+def list_stored_voices(
+    *,
+    client: Any | None = None,
+    sleep_fn: Any = time.sleep,
+) -> dict[str, Any]:
+    """Paginate stored Gemini Voice Design resources and report 200-voice quota usage."""
+    api_client = client or make_gemini_client(timeout_ms=120_000)
+    stored: list[dict[str, Any]] = []
+    page_token: str | None = None
+
+    for _ in range(20):
+        list_kwargs: dict[str, Any] = {
+            "type_": ["prompted", "replicated"],
+            "page_size": 100,
+        }
+        if page_token:
+            list_kwargs["page_token"] = page_token
+        resp = _call_with_transport_retry(
+            lambda kw=list_kwargs: api_client.voices.list(**kw),
+            sleep_fn=sleep_fn,
+        )
+        for v in _extract_attr_or_key(resp, "voices") or []:
+            raw_id = str(_extract_attr_or_key(v, "id") or "")
+            prompted = _extract_attr_or_key(v, "prompted")
+            raw_base = _extract_attr_or_key(prompted, "base_voice")
+            exp_dt = _parse_optional_datetime(_extract_attr_or_key(v, "expire_time"))
+            stored.append(
+                {
+                    "id": _normalize_bare_voice_id(raw_id),
+                    "display_name": _extract_attr_or_key(v, "display_name"),
+                    "type": _extract_attr_or_key(v, "type"),
+                    "expire_time": exp_dt.isoformat() if exp_dt else None,
+                    "base_voice": _normalize_bare_voice_id(str(raw_base)) if raw_base else None,
+                }
+            )
+        next_token = _extract_attr_or_key(resp, "next_page_token")
+        if not next_token:
+            break
+        page_token = str(next_token)
+
+    return {
+        "status": "ok",
+        "stored_count": len(stored),
+        "quota_limit": STORED_VOICE_QUOTA_LIMIT,
+        "quota_usage": f"{len(stored)}/{STORED_VOICE_QUOTA_LIMIT}",
+        "stored_voices": stored,
+        "voice_design_presets": {
+            k: {
+                "display_name": v["display_name"],
+                "gender": v["gender"],
+                "language_code": v["language_code"],
+                "description": v["description"],
+            }
+            for k, v in VOICE_DESIGN_PRESETS.items()
+        },
+        "curated_prebuilt_voices": dict(CURATED_PREBUILT_VOICES),
+    }
+
+
+def delete_stored_voice(
+    voice_id: str,
+    *,
+    client: Any | None = None,
+    sleep_fn: Any = time.sleep,
+) -> dict[str, Any]:
+    """Delete a stored Gemini Voice Design resource by bare ID (strips ``voices/`` prefix)."""
+    bare_id = _normalize_bare_voice_id(voice_id)
+    if not bare_id:
+        raise PreFlightValidationError("--delete-voice requires a non-empty voice ID.")
+    api_client = client or make_gemini_client(timeout_ms=120_000)
+    _call_with_transport_retry(
+        lambda: api_client.voices.delete(id=bare_id),
+        sleep_fn=sleep_fn,
+    )
+    return {
+        "status": "ok",
+        "deleted_voice_id": bare_id,
+    }
+
+
+def audition_voice(
+    workspace: Path,
+    voice_cfg: VoiceConfig,
+    audition_text: str,
+    *,
+    client: Any | None = None,
+    sleep_fn: Any = time.sleep,
+) -> dict[str, Any]:
+    """Synthesize a single audition clip to ``03_audio/voice_audition.wav`` and report WPM."""
+    tts_clean, clean_words, _, _ = extract_anchors_and_validate_text(
+        audition_text, "voice_audition"
+    )
+    api_client = client or make_gemini_client(timeout_ms=120_000)
+    wav_bytes, stats = synthesize_tts_unary(
+        api_client,
+        voice_cfg=voice_cfg,
+        tts_text_clean=tts_clean,
+        resolved_style=voice_cfg.resolve_style("exposition"),
+        mode="standard",
+        sleep_fn=sleep_fn,
+    )
+    out_path = workspace / "03_audio" / "voice_audition.wav"
+    _save_bytes_atomic(out_path, wav_bytes)
+    word_count = len(clean_words)
+    chunk_wpm = round(word_count / (stats.duration_s / 60.0), 2) if stats.duration_s > 0 else 0.0
+    active_wpm = (
+        round(word_count / (stats.active_speech_s / 60.0), 2) if stats.active_speech_s > 0 else 0.0
+    )
+    return {
+        "audition_wav_path": "03_audio/voice_audition.wav",
+        "duration_s": round(stats.duration_s, 3),
+        "chunk_wpm": chunk_wpm,
+        "active_wpm": active_wpm,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -909,7 +1645,7 @@ def _finalize_prepared_chunk(
     full_hash = schemas.compute_tts_chunk_hash(
         model=voice_cfg.model,
         voice_id=voice_cfg.voice_id,
-        language=voice_cfg.language,
+        language="" if voice_cfg.omit_language_on_synth else voice_cfg.language,
         style=resolved_style,
         tts_text_clean=joined_clean_text,
     )
@@ -1078,7 +1814,9 @@ def inspect_wav_acoustics(wav_bytes: bytes) -> WavAcousticStats:
 
     # 20 ms frame energy analysis (480 samples @ 24 kHz)
     frame_len = max(1, int(sample_rate * 0.02))
+    frame_step_s = frame_len / float(sample_rate)
     frame_active: list[bool] = []
+    frame_rms_dbfs_list: list[float] = []
     active_sq_sum = 0.0
     active_sample_count = 0
     total_sq_sum = 0.0
@@ -1093,6 +1831,8 @@ def inspect_wav_acoustics(wav_bytes: bytes) -> WavAcousticStats:
         sq = sum(float(x) * float(x) for x in chunk)
         total_sq_sum += sq
         frame_rms = math.sqrt(sq / len(chunk))
+        frame_dbfs = 20.0 * math.log10(frame_rms / 32768.0) if frame_rms > 0.0 else -120.0
+        frame_rms_dbfs_list.append(frame_dbfs)
         is_act = frame_rms >= active_rms_linear
         frame_active.append(is_act)
         if is_act:
@@ -1117,7 +1857,7 @@ def inspect_wav_acoustics(wav_bytes: bytes) -> WavAcousticStats:
             idx += 1
 
     active_frame_count = sum(1 for a in bridged if a)
-    active_speech_s = min(duration_s, active_frame_count * (frame_len / float(sample_rate)))
+    active_speech_s = min(duration_s, active_frame_count * frame_step_s)
     active_speech_ratio = active_speech_s / duration_s if duration_s > 0 else 0.0
 
     # Measure longest unprompted internal silence between first and last active frames
@@ -1132,7 +1872,7 @@ def inspect_wav_acoustics(wav_bytes: bytes) -> WavAcousticStats:
                 max_internal_silence_frames = max(max_internal_silence_frames, run)
             else:
                 run = 0
-    max_internal_silence_s = max_internal_silence_frames * (frame_len / float(sample_rate))
+    max_internal_silence_s = max_internal_silence_frames * frame_step_s
 
     if active_sample_count > 0:
         rms_linear = math.sqrt(active_sq_sum / active_sample_count)
@@ -1153,23 +1893,89 @@ def inspect_wav_acoustics(wav_bytes: bytes) -> WavAcousticStats:
         active_speech_ratio=active_speech_ratio,
         max_consecutive_clipped=max_consec_clip,
         max_internal_silence_s=max_internal_silence_s,
+        frame_rms_dbfs=tuple(frame_rms_dbfs_list),
+        frame_step_s=frame_step_s,
     )
 
 
-def decode_and_normalize_wav(payload: bytes | str) -> tuple[bytes, WavAcousticStats]:
-    """Decode TTS audio payload directly without double-wrapping existing RIFF WAVs."""
+def _parse_pcm_mime_params(mime_type: str | None) -> tuple[int, int, bool]:
+    """Parse ``(sample_rate, channels, big_endian)`` from e.g. ``audio/l16; rate=24000; channels=1``."""
+    sr = TARGET_SAMPLE_RATE
+    ch = 1
+    big_endian = False
+    if mime_type:
+        m_rate = re.search(r"rate\s*=\s*(\d+)", mime_type, re.IGNORECASE)
+        if m_rate:
+            sr = max(8_000, int(m_rate.group(1)))
+        m_ch = re.search(r"channels\s*=\s*(\d+)", mime_type, re.IGNORECASE)
+        if m_ch:
+            ch = max(1, min(2, int(m_ch.group(1))))
+        if re.search(r"endian(?:ness)?\s*=\s*big", mime_type, re.IGNORECASE):
+            big_endian = True
+    return sr, ch, big_endian
+
+
+def decode_and_normalize_wav(
+    payload: bytes | str,
+    *,
+    mime_type: str | None = None,
+) -> tuple[bytes, WavAcousticStats]:
+    """Decode TTS/preview audio directly without double-wrapping existing RIFF WAVs."""
     raw = base64.b64decode(payload) if isinstance(payload, str) else bytes(payload)
     if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
         wav_bytes = raw
     else:
+        sr, ch, big_endian = _parse_pcm_mime_params(mime_type)
+        frame_bytes = 2 * ch
+        usable_len = (len(raw) // frame_bytes) * frame_bytes
+        pcm_bytes = raw[:usable_len]
+
+        samples = array.array("h")
+        samples.frombytes(pcm_bytes)
+        need_swap = (big_endian and sys.byteorder == "little") or (
+            not big_endian and sys.byteorder == "big"
+        )
+        if need_swap:
+            samples.byteswap()
+
+        if ch == 2:
+            samples = array.array(
+                "h",
+                ((samples[i] + samples[i + 1]) // 2 for i in range(0, len(samples) - 1, 2)),
+            )
+
+        if sr != TARGET_SAMPLE_RATE and len(samples) > 0:
+            src_len = len(samples)
+            dst_len = max(1, round(src_len * TARGET_SAMPLE_RATE / float(sr)))
+            resampled = array.array("h")
+            scale = sr / float(TARGET_SAMPLE_RATE)
+            for i in range(dst_len):
+                src_pos = i * scale
+                lo = int(src_pos)
+                if lo >= src_len - 1:
+                    resampled.append(samples[src_len - 1])
+                else:
+                    frac = src_pos - lo
+                    val = round(samples[lo] * (1.0 - frac) + samples[lo + 1] * frac)
+                    resampled.append(max(-32768, min(32767, val)))
+            samples = resampled
+
+        if sys.byteorder == "big":
+            samples.byteswap()
+
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
             wf.setframerate(TARGET_SAMPLE_RATE)
-            wf.writeframes(raw)
+            wf.writeframes(samples.tobytes())
         wav_bytes = buf.getvalue()
-        logger.warning("Received headerless PCM; wrapped once as 24kHz mono s16le WAV.")
+        logger.warning(
+            "Received headerless PCM (mime_type=%r, sr=%d, ch=%d); normalized once to 24kHz mono s16le WAV.",
+            mime_type,
+            sr,
+            ch,
+        )
 
     stats = inspect_wav_acoustics(wav_bytes)
     return wav_bytes, stats
@@ -1227,15 +2033,40 @@ def concat_pcm_wavs(
     return buf.getvalue(), offsets_s
 
 
-def find_rms_valley_s(wav_bytes: bytes, window_start_s: float, window_end_s: float) -> float:
-    """Find the lowest-RMS 10 ms valley inside ``[window_start_s, window_end_s]``."""
-    if window_end_s <= window_start_s + 0.01:
-        return max(0.0, 0.5 * (window_start_s + window_end_s))
+def find_rms_valley_s(
+    wav_bytes: bytes,
+    window_start_s: float,
+    window_end_s: float,
+    *,
+    min_bound_s: float | None = None,
+    max_bound_s: float | None = None,
+) -> float:
+    """Find the centered lowest-RMS 10 ms valley inside ``[window_start_s, window_end_s]``.
 
+    Expands narrow/touching ASR boundaries (`< 20ms`) by `+-35ms` (clamped inside
+    `[min_bound_s, max_bound_s]`) and returns the midpoint of the longest contiguous
+    quiet run so 15 ms FFmpeg edge fades have symmetric breathing room.
+    """
     with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
         sr = wf.getframerate()
         nframes = wf.getnframes()
         raw = wf.readframes(nframes)
+
+    if sr <= 0 or nframes <= 0:
+        return max(0.0, 0.5 * (window_start_s + window_end_s))
+
+    duration_s = nframes / float(sr)
+    eff_start = max(0.0, window_start_s)
+    eff_end = min(duration_s, window_end_s)
+
+    if eff_end - eff_start < 0.02:
+        mid = 0.5 * (window_start_s + window_end_s)
+        lo_limit = max(0.0, min_bound_s) if min_bound_s is not None else 0.0
+        hi_limit = min(duration_s, max_bound_s) if max_bound_s is not None else duration_s
+        eff_start = max(lo_limit, mid - 0.035)
+        eff_end = min(hi_limit, mid + 0.035)
+        if eff_end <= eff_start:
+            return max(0.0, min(duration_s, mid))
 
     samples = array.array("h")
     samples.frombytes(raw[: nframes * 2])
@@ -1244,21 +2075,54 @@ def find_rms_valley_s(wav_bytes: bytes, window_start_s: float, window_end_s: flo
 
     win_n = max(1, int(sr * 0.01))  # 10 ms = 240 samples @ 24 kHz
     step_n = max(1, win_n // 2)
-    start_idx = max(0, min(len(samples) - win_n, int(window_start_s * sr)))
-    end_idx = max(start_idx + 1, min(len(samples) - win_n + 1, int(window_end_s * sr)))
+    start_idx = max(0, min(len(samples) - win_n, int(eff_start * sr)))
+    end_idx = max(start_idx + 1, min(len(samples) - win_n + 1, int(eff_end * sr)))
 
-    best_center = 0.5 * (window_start_s + window_end_s)
-    best_energy = float("inf")
+    candidates: list[tuple[float, float]] = []
     for pos in range(start_idx, end_idx, step_n):
         seg = samples[pos : pos + win_n]
         if not seg:
             continue
         energy = sum(float(x) * float(x) for x in seg) / len(seg)
-        if energy < best_energy:
-            best_energy = energy
-            best_center = (pos + win_n * 0.5) / float(sr)
+        center_s = (pos + win_n * 0.5) / float(sr)
+        candidates.append((center_s, energy))
 
-    return max(window_start_s, min(window_end_s, best_center))
+    if not candidates:
+        return max(eff_start, min(eff_end, 0.5 * (eff_start + eff_end)))
+
+    best_energy = min(e for _, e in candidates)
+    noise_floor_energy = (32768.0 * (10.0 ** (-52.0 / 20.0))) ** 2
+    quiet_thresh = max(best_energy * 2.0, noise_floor_energy)
+
+    # Locate the longest contiguous quiet run (ties broken by lowest min energy)
+    best_run: tuple[int, int] | None = None
+    best_run_len = -1
+    best_run_min_e = float("inf")
+    idx = 0
+    n_cand = len(candidates)
+    while idx < n_cand:
+        if candidates[idx][1] <= quiet_thresh:
+            r_start = idx
+            r_min_e = candidates[idx][1]
+            while idx < n_cand and candidates[idx][1] <= quiet_thresh:
+                r_min_e = min(r_min_e, candidates[idx][1])
+                idx += 1
+            r_end = idx - 1
+            r_len = r_end - r_start + 1
+            if r_len > best_run_len or (r_len == best_run_len and r_min_e < best_run_min_e):
+                best_run = (r_start, r_end)
+                best_run_len = r_len
+                best_run_min_e = r_min_e
+        else:
+            idx += 1
+
+    if best_run is not None:
+        r_start, r_end = best_run
+        best_center = 0.5 * (candidates[r_start][0] + candidates[r_end][0])
+    else:
+        best_center = min(candidates, key=lambda item: item[1])[0]
+
+    return max(eff_start, min(eff_end, best_center))
 
 
 # ---------------------------------------------------------------------------
@@ -1487,6 +2351,56 @@ def _detect_trailing_repeat(
     return False, None
 
 
+def _detect_untranscribed_boundary_speech(
+    frame_rms_dbfs: Sequence[float],
+    frame_step_s: float,
+    asr_words: list[AsrWord],
+    *,
+    threshold_dbfs: float = BOUNDARY_SPEECH_THRESHOLD_DBFS,
+    guard_margin_s: float = BOUNDARY_SPEECH_GUARD_S,
+    max_boundary_speech_s: float = BOUNDARY_SPEECH_MAX_S,
+) -> tuple[bool, bool, float, float, list[str]]:
+    """Check #4b: detect untranscribed active tail/head speech outside ASR span +/- guard."""
+    if not frame_rms_dbfs or not asr_words or frame_step_s <= 0.0:
+        return False, False, 0.0, 0.0, []
+
+    first_asr_start = min(w.start_s for w in asr_words)
+    last_asr_end = max(w.end_s for w in asr_words)
+
+    tail_start_s = last_asr_end + guard_margin_s
+    head_end_s = max(0.0, first_asr_start - guard_margin_s)
+
+    tail_frames = 0
+    head_frames = 0
+    for idx, dbfs in enumerate(frame_rms_dbfs):
+        if dbfs <= threshold_dbfs:
+            continue
+        t_start = idx * frame_step_s
+        t_end = (idx + 1) * frame_step_s
+        if t_start >= tail_start_s:
+            tail_frames += 1
+        if t_end <= head_end_s:
+            head_frames += 1
+
+    tail_active_s = tail_frames * frame_step_s
+    head_active_s = head_frames * frame_step_s
+
+    details: list[str] = []
+    tail_fail = tail_active_s > max_boundary_speech_s
+    head_fail = head_active_s > max_boundary_speech_s
+    if tail_fail:
+        details.append(
+            f"Untranscribed active tail speech ({tail_active_s:.2f}s > {max_boundary_speech_s:.2f}s "
+            f"above {threshold_dbfs:.0f} dBFS after last ASR word at {last_asr_end:.2f}s + {guard_margin_s:.2f}s)."
+        )
+    if head_fail:
+        details.append(
+            f"Untranscribed active head speech ({head_active_s:.2f}s > {max_boundary_speech_s:.2f}s "
+            f"above {threshold_dbfs:.0f} dBFS before first ASR word at {first_asr_start:.2f}s - {guard_margin_s:.2f}s)."
+        )
+    return tail_fail, head_fail, tail_active_s, head_active_s, details
+
+
 def _detect_spoken_inline_tag(
     clean_words: list[str],
     inline_tags: list[InlineTagRef],
@@ -1556,8 +2470,11 @@ def evaluate_audio_qa(
     inline_tags: list[InlineTagRef],
     asr_words: list[AsrWord],
     pronunciation_glossary: dict[str, str],
+    *,
+    dense_math_mode: bool = False,
+    wav_bytes: bytes | None = None,
 ) -> QaReport:
-    """Run the 5-point Automated Audio QA Gate."""
+    """Run the Automated Audio QA Gate (Checks #1-#5 + Check #4b boundary speech)."""
     reasons: list[str] = []
     details: list[str] = []
 
@@ -1583,17 +2500,19 @@ def evaluate_audio_qa(
             f"Unprompted internal dead-air gap ({stats.max_internal_silence_s:.2f}s > 3.0s)."
         )
 
-    # Check 2: WPM Anomaly Bound (chunk_wpm in [100, 225], active_wpm in [120, 235])
+    # Check 2: WPM Anomaly Bound
+    chunk_min = CHUNK_WPM_MIN_DENSE_MATH if dense_math_mode else CHUNK_WPM_MIN
+    active_min = ACTIVE_WPM_MIN_DENSE_MATH if dense_math_mode else ACTIVE_WPM_MIN
     expected_n = len(clean_words)
     chunk_wpm = expected_n / (stats.duration_s / 60.0) if stats.duration_s > 0 else 0.0
     active_wpm = expected_n / (stats.active_speech_s / 60.0) if stats.active_speech_s > 0 else 0.0
-    if not (CHUNK_WPM_MIN <= chunk_wpm <= CHUNK_WPM_MAX) or not (
-        ACTIVE_WPM_MIN <= active_wpm <= ACTIVE_WPM_MAX
+    if not (chunk_min <= chunk_wpm <= CHUNK_WPM_MAX) or not (
+        active_min <= active_wpm <= ACTIVE_WPM_MAX
     ):
         reasons.append("wpm_anomaly")
         details.append(
-            f"WPM out of bounds (chunk [{CHUNK_WPM_MIN:.0f}, {CHUNK_WPM_MAX:.0f}], "
-            f"active [{ACTIVE_WPM_MIN:.0f}, {ACTIVE_WPM_MAX:.0f}]): "
+            f"WPM out of bounds (chunk [{chunk_min:.0f}, {CHUNK_WPM_MAX:.0f}], "
+            f"active [{active_min:.0f}, {ACTIVE_WPM_MAX:.0f}]): "
             f"chunk_wpm={chunk_wpm:.1f}, active_wpm={active_wpm:.1f}."
         )
 
@@ -1612,6 +2531,24 @@ def evaluate_audio_qa(
         reasons.append("trailing_repeat")
         if repeat_detail:
             details.append(repeat_detail)
+
+    # Check 4b: Untranscribed Acoustic Tail / Head Boundary Speech
+    frame_rms = stats.frame_rms_dbfs
+    frame_step = stats.frame_step_s
+    if not frame_rms and wav_bytes is not None:
+        re_stats = inspect_wav_acoustics(wav_bytes)
+        frame_rms = re_stats.frame_rms_dbfs
+        frame_step = re_stats.frame_step_s
+    tail_fail, head_fail, tail_active_s, head_active_s, boundary_details = (
+        _detect_untranscribed_boundary_speech(frame_rms, frame_step, asr_words)
+    )
+    if tail_fail:
+        reasons.append("trailing_repeat")
+        reasons.append("untranscribed_tail")
+    if head_fail:
+        reasons.append("trailing_repeat")
+        reasons.append("untranscribed_head")
+    details.extend(boundary_details)
 
     # Check 5: Spoken Inline Tag Check
     has_spoken_tag, offending_tags = _detect_spoken_inline_tag(
@@ -1639,6 +2576,8 @@ def evaluate_audio_qa(
         chunk_wpm=chunk_wpm,
         active_wpm=active_wpm,
         wer=wer,
+        tail_active_speech_s=tail_active_s,
+        head_active_speech_s=head_active_s,
     )
 
 
@@ -1966,6 +2905,62 @@ def _is_content_filter_error(exc: BaseException) -> bool:
     )
 
 
+def _is_timeout_or_connection_error(exc: BaseException) -> bool:
+    """True for stdlib TimeoutError/ConnectionError and google-genai APITimeoutError/APIConnectionError."""
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    try:
+        from google.genai import _interactions_errors as ie
+
+        err_types = tuple(
+            cls
+            for name in ("APITimeoutError", "APIConnectionError")
+            if isinstance((cls := getattr(ie, name, None)), type)
+        )
+        if err_types and isinstance(exc, err_types):
+            return True
+    except ImportError:
+        pass
+    mro_names = {c.__name__ for c in type(exc).__mro__}
+    return bool(
+        mro_names & {"APITimeoutError", "APIConnectionError", "TimeoutException", "ConnectError"}
+    )
+
+
+def _is_api_error(exc: BaseException) -> bool:
+    """True for google-genai Interactions/Voices or Files/Batches APIError hierarchies."""
+    if _is_timeout_or_connection_error(exc):
+        return True
+    for mod_path, cls_names in (
+        ("google.genai._interactions_errors", ("GeminiNextGenAPIClientError", "APIError")),
+        ("google.genai.errors", ("APIError",)),
+    ):
+        try:
+            mod = __import__(mod_path, fromlist=list(cls_names))
+            for name in cls_names:
+                cls = getattr(mod, name, None)
+                if isinstance(cls, type) and isinstance(exc, cls):
+                    return True
+        except ImportError:
+            pass
+    return False
+
+
+def _is_not_found_error(exc: BaseException) -> bool:
+    """True for HTTP 404 NotFoundError from Voices or Interactions APIs."""
+    if _status_code_from_exc(exc) == 404:
+        return True
+    try:
+        from google.genai import _interactions_errors as ie
+
+        nf = getattr(ie, "NotFoundError", None)
+        if isinstance(nf, type) and isinstance(exc, nf):
+            return True
+    except ImportError:
+        pass
+    return type(exc).__name__ == "NotFoundError"
+
+
 def _call_with_transport_retry(
     fn: Any,
     *,
@@ -1982,7 +2977,13 @@ def _call_with_transport_retry(
             if _is_content_filter_error(exc):
                 raise ContentFilterError(str(exc)) from exc
             code = _status_code_from_exc(exc)
-            is_retryable = isinstance(exc, TimeoutError) or (code in retryable_codes)
+            # Fast-fail on 200 stored-voice quota cap (retrying 429 wastes backoff budget)
+            if code == 429 and "maximum number of voices" in str(exc).lower():
+                raise ConfigError(
+                    "Project reached the 200 stored-voice cap (429). "
+                    "Run --list-voices and --delete-voice <voice_id> to free slots."
+                ) from exc
+            is_retryable = _is_timeout_or_connection_error(exc) or (code in retryable_codes)
             if not is_retryable or attempt >= max_retries:
                 raise
             retry_after = _retry_after_from_exc(exc)
@@ -2006,7 +3007,7 @@ def build_tts_interaction_kwargs(
     *,
     model: str,
     voice_id: str,
-    language: str,
+    language: str | None,
     tts_text_clean: str,
     resolved_style: str,
     mode: Literal["standard", "flex"] = "standard",
@@ -2015,6 +3016,9 @@ def build_tts_interaction_kwargs(
     annotations: list[dict[str, Any]] = (
         [{"type": "speech_metadata", "style": resolved_style}] if resolved_style else []
     )
+    speech_entry: dict[str, Any] = {"voice": voice_id}
+    if language:
+        speech_entry["language"] = language
     kwargs: dict[str, Any] = {
         "model": model,
         "input": [
@@ -2031,9 +3035,7 @@ def build_tts_interaction_kwargs(
         ],
         "response_format": {"type": "audio"},
         "generation_config": {
-            "speech_config": [
-                {"voice": voice_id, "language": language},
-            ],
+            "speech_config": [speech_entry],
         },
     }
     if mode == "flex":
@@ -2041,13 +3043,15 @@ def build_tts_interaction_kwargs(
     return kwargs
 
 
-def extract_audio_payload_from_interaction(interaction: Any) -> bytes | str:
-    """Extract base64 or raw audio bytes from a Gemini Interactions response."""
+def extract_audio_payload_and_mime_from_interaction(
+    interaction: Any,
+) -> tuple[bytes | str, str | None]:
+    """Extract ``(data, mime_type)`` from a Gemini Interactions response."""
     output_audio = _extract_attr_or_key(interaction, "output_audio")
     if output_audio is not None:
         data = _extract_attr_or_key(output_audio, "data")
         if data is not None:
-            return data
+            return data, _extract_attr_or_key(output_audio, "mime_type")
 
     # Walk interaction.steps[].content[]
     steps = _extract_attr_or_key(interaction, "steps") or []
@@ -2057,7 +3061,7 @@ def extract_audio_payload_from_interaction(interaction: Any) -> bytes | str:
             if _extract_attr_or_key(item, "type") == "audio":
                 data = _extract_attr_or_key(item, "data")
                 if data is not None:
-                    return data
+                    return data, _extract_attr_or_key(item, "mime_type")
 
     # Fallback: interaction.outputs[]
     outputs = _extract_attr_or_key(interaction, "outputs") or []
@@ -2065,9 +3069,15 @@ def extract_audio_payload_from_interaction(interaction: Any) -> bytes | str:
         if _extract_attr_or_key(item, "type") == "audio":
             data = _extract_attr_or_key(item, "data")
             if data is not None:
-                return data
+                return data, _extract_attr_or_key(item, "mime_type")
 
     raise RuntimeError("Gemini interaction response contained no audio payload.")
+
+
+def extract_audio_payload_from_interaction(interaction: Any) -> bytes | str:
+    """Extract base64 or raw audio bytes from a Gemini Interactions response."""
+    data, _ = extract_audio_payload_and_mime_from_interaction(interaction)
+    return data
 
 
 def synthesize_tts_unary(
@@ -2081,10 +3091,11 @@ def synthesize_tts_unary(
     sleep_fn: Any = time.sleep,
 ) -> tuple[bytes, WavAcousticStats]:
     """Synthesize a single chunk via ``client.interactions.create()``."""
+    synth_lang = None if voice_cfg.omit_language_on_synth else voice_cfg.language
     kwargs = build_tts_interaction_kwargs(
         model=voice_cfg.model,
         voice_id=voice_cfg.voice_id,
-        language=voice_cfg.language,
+        language=synth_lang,
         tts_text_clean=tts_text_clean,
         resolved_style=resolved_style,
         mode=mode,
@@ -2099,7 +3110,7 @@ def synthesize_tts_unary(
         if (
             mode == "flex"
             and flex_fallback_standard
-            and (isinstance(exc, TimeoutError) or code in {429, 503, 504})
+            and (_is_timeout_or_connection_error(exc) or code in {429, 503, 504})
         ):
             logger.warning(
                 "Flex tier shed/timed out (%s); falling back to standard tier.",
@@ -2108,7 +3119,7 @@ def synthesize_tts_unary(
             std_kwargs = build_tts_interaction_kwargs(
                 model=voice_cfg.model,
                 voice_id=voice_cfg.voice_id,
-                language=voice_cfg.language,
+                language=synth_lang,
                 tts_text_clean=tts_text_clean,
                 resolved_style=resolved_style,
                 mode="standard",
@@ -2120,8 +3131,8 @@ def synthesize_tts_unary(
         else:
             raise
 
-    payload = extract_audio_payload_from_interaction(interaction)
-    return decode_and_normalize_wav(payload)
+    payload, mime_type = extract_audio_payload_and_mime_from_interaction(interaction)
+    return decode_and_normalize_wav(payload, mime_type=mime_type)
 
 
 def _parse_offset_s(val: Any) -> float:
@@ -2213,10 +3224,15 @@ def transcribe_with_gemini(
         if uploaded_name is not None:
             try:
                 client.files.delete(name=uploaded_name)
-            except (OSError, RuntimeError, ValueError, AttributeError) as exc:
-                logger.warning(
-                    "Failed to delete temporary uploaded file %s: %s", uploaded_name, exc
-                )
+            except Exception as exc:
+                if isinstance(
+                    exc, (OSError, RuntimeError, ValueError, AttributeError)
+                ) or _is_api_error(exc):
+                    logger.warning(
+                        "Failed to delete temporary uploaded file %s: %s", uploaded_name, exc
+                    )
+                else:
+                    raise
         if tmp_upload_path is not None:
             tmp_upload_path.unlink(missing_ok=True)
 
@@ -2392,16 +3408,18 @@ def build_batch_jsonl_line(chunk: PreparedChunk, voice_cfg: VoiceConfig) -> dict
     part: dict[str, Any] = {"text": chunk.tts_text_clean}
     if chunk.resolved_style:
         part["speechMetadata"] = {"style": chunk.resolved_style}
+    speech_cfg: dict[str, Any] = {
+        "voiceConfig": {"voice": voice_cfg.voice_id},
+    }
+    if not voice_cfg.omit_language_on_synth and voice_cfg.language:
+        speech_cfg["languageCode"] = voice_cfg.language
     return {
         "key": chunk.short_hash,
         "request": {
             "contents": [{"role": "user", "parts": [part]}],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "languageCode": voice_cfg.language,
-                    "voiceConfig": {"voice": voice_cfg.voice_id},
-                },
+                "speechConfig": speech_cfg,
             },
         },
     }
@@ -2411,7 +3429,7 @@ def _compute_batch_fingerprint(chunks: list[PreparedChunk], voice_cfg: VoiceConf
     payload = {
         "model": voice_cfg.model,
         "voice_id": voice_cfg.voice_id,
-        "language": voice_cfg.language,
+        "language": "" if voice_cfg.omit_language_on_synth else voice_cfg.language,
         "keys": sorted(c.short_hash for c in chunks),
     }
     return hashlib.sha256(
@@ -2419,7 +3437,9 @@ def _compute_batch_fingerprint(chunks: list[PreparedChunk], voice_cfg: VoiceConf
     ).hexdigest()
 
 
-def _extract_batch_audio_from_record(rec: dict[str, Any]) -> tuple[str | None, bytes | str | None]:
+def _extract_batch_audio_from_record(
+    rec: dict[str, Any],
+) -> tuple[str | None, bytes | str | None, str | None]:
     key = rec.get("key")
     resp = rec.get("response") or {}
     candidates = resp.get("candidates") or []
@@ -2428,8 +3448,9 @@ def _extract_batch_audio_from_record(rec: dict[str, Any]) -> tuple[str | None, b
         for part in content.get("parts") or []:
             inline = part.get("inlineData") or part.get("inline_data")
             if inline and inline.get("data"):
-                return key, inline["data"]
-    return key, None
+                mime_type = inline.get("mimeType") or inline.get("mime_type")
+                return key, inline["data"], mime_type
+    return key, None, None
 
 
 def run_batch_synthesis(
@@ -2548,17 +3569,17 @@ def run_batch_synthesis(
             if not line.strip():
                 continue
             rec = json.loads(line)
-            k, payload = _extract_batch_audio_from_record(rec)
+            k, payload, mime_type = _extract_batch_audio_from_record(rec)
             if k and payload is not None:
-                results[k] = decode_and_normalize_wav(payload)
+                results[k] = decode_and_normalize_wav(payload, mime_type=mime_type)
     elif inlined:
         for idx, item in enumerate(inlined):
             rec_dict = item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)
-            k, payload = _extract_batch_audio_from_record(rec_dict)
+            k, payload, mime_type = _extract_batch_audio_from_record(rec_dict)
             if k is None and idx < len(chunks):
                 k = chunks[idx].short_hash
             if k and payload is not None:
-                results[k] = decode_and_normalize_wav(payload)
+                results[k] = decode_and_normalize_wav(payload, mime_type=mime_type)
 
     return results
 
@@ -2649,6 +3670,15 @@ def _save_chunk_cache(
     return qa_payload
 
 
+def _append_brisk_cadence_hint(style: str) -> str:
+    cleaned = style.strip()
+    if not cleaned:
+        return BRISK_CADENCE_RETRY_HINT
+    if BRISK_CADENCE_RETRY_HINT in cleaned.lower():
+        return cleaned
+    return f"{cleaned}, {BRISK_CADENCE_RETRY_HINT}"
+
+
 def process_chunk_with_qa(
     workspace: Path,
     chunk: PreparedChunk,
@@ -2660,12 +3690,13 @@ def process_chunk_with_qa(
     aligner: Literal["gemini-transcribe-1", "faster-whisper", "mms-fa"],
     max_qa_retries: int = 3,
     flex_fallback_standard: bool = False,
+    dense_math_mode: bool = False,
     force: bool = False,
     client: Any | None = None,
     pre_synthesized: tuple[bytes, WavAcousticStats] | None = None,
     sleep_fn: Any = time.sleep,
 ) -> tuple[bytes, WavAcousticStats, list[AsrWord], QaReport, int, bool, int]:
-    """Synthesize (or load cached) chunk and run the 5-point Audio QA gate with retries.
+    """Synthesize (or load cached) chunk and run the Audio QA gate with retry escalation.
 
     Returns ``(wav_bytes, stats, asr_words, qa_report, attempts, cache_hit, tts_calls_sent)``.
     """
@@ -2688,6 +3719,8 @@ def process_chunk_with_qa(
                 chunk_wpm=float(metrics.get("chunk_wpm", 0.0)),
                 active_wpm=float(metrics.get("active_wpm", 0.0)),
                 wer=float(metrics.get("wer", 0.0)),
+                tail_active_speech_s=float(metrics.get("tail_active_speech_s", 0.0)),
+                head_active_speech_s=float(metrics.get("head_active_speech_s", 0.0)),
             )
             return wav_bytes, stats, asr_words, report, int(qa_data.get("attempts", 1)), True, 0
 
@@ -2699,6 +3732,46 @@ def process_chunk_with_qa(
     tts_calls_sent = 0
     last_report: QaReport | None = None
     last_asr_words: list[AsrWord] = []
+
+    chunk_min = CHUNK_WPM_MIN_DENSE_MATH if dense_math_mode else CHUNK_WPM_MIN
+    active_min = ACTIVE_WPM_MIN_DENSE_MATH if dense_math_mode else ACTIVE_WPM_MIN
+
+    def _escalate_after_failure(attempt_idx: int, qa_rep: QaReport) -> None:
+        nonlocal current_text, current_style, current_inline_tags, split_midpoint
+        is_sluggish = "wpm_anomaly" in qa_rep.failure_reasons and (
+            qa_rep.chunk_wpm < chunk_min or qa_rep.active_wpm < active_min
+        )
+        is_too_fast = "wpm_anomaly" in qa_rep.failure_reasons and (
+            qa_rep.chunk_wpm > CHUNK_WPM_MAX or qa_rep.active_wpm > ACTIVE_WPM_MAX
+        )
+        if attempt_idx == 1:
+            if is_sluggish and not is_too_fast:
+                current_style = _append_brisk_cadence_hint(current_style)
+                logger.warning(
+                    "Sluggish WPM on attempt 1 for %s/%s (chunk=%.1f, active=%.1f); "
+                    "escalating style cue to %r.",
+                    chunk.scene_id,
+                    chunk.tts_chunk_id,
+                    qa_rep.chunk_wpm,
+                    qa_rep.active_wpm,
+                    current_style,
+                )
+        elif attempt_idx >= 2:
+            if "spoken_tag" in qa_rep.failure_reasons:
+                current_text = _strip_offending_tags(current_text)
+                current_inline_tags = []
+            elif (
+                "trailing_repeat" in qa_rep.failure_reasons
+                or "untranscribed_tail" in qa_rep.failure_reasons
+                or "wpm_anomaly" in qa_rep.failure_reasons
+            ) and len(chunk.clean_words) > 110:
+                split_midpoint = True
+                if is_sluggish and not is_too_fast:
+                    current_style = _append_brisk_cadence_hint(current_style)
+            elif is_sluggish and not is_too_fast:
+                current_style = _append_brisk_cadence_hint(current_style)
+            elif is_too_fast or "wpm_anomaly" in qa_rep.failure_reasons:
+                current_style = ""
 
     for attempt in range(1, max(1, max_qa_retries) + 1):
         try:
@@ -2748,6 +3821,7 @@ def process_chunk_with_qa(
                     current_inline_tags,
                     asr_words,
                     pronunciation_glossary,
+                    dense_math_mode=dense_math_mode,
                 )
                 last_report = report
                 last_asr_words = asr_words
@@ -2765,6 +3839,7 @@ def process_chunk_with_qa(
                 _quarantine_rejected_wav(
                     workspace, chunk.scene_id, chunk.short_hash, attempt, wav_bytes
                 )
+                _escalate_after_failure(attempt, report)
                 continue
             else:
                 # Single-beat >165w oversize guard: split at sentence boundaries proactively
@@ -2813,6 +3888,7 @@ def process_chunk_with_qa(
                             current_inline_tags,
                             asr_words,
                             pronunciation_glossary,
+                            dense_math_mode=dense_math_mode,
                         )
                         last_report = report
                         last_asr_words = asr_words
@@ -2838,6 +3914,7 @@ def process_chunk_with_qa(
                         _quarantine_rejected_wav(
                             workspace, chunk.scene_id, chunk.short_hash, attempt, wav_bytes
                         )
+                        _escalate_after_failure(attempt, report)
                         continue
 
                 tts_calls_sent += 1
@@ -2881,6 +3958,7 @@ def process_chunk_with_qa(
             current_inline_tags,
             asr_words,
             pronunciation_glossary,
+            dense_math_mode=dense_math_mode,
         )
         last_report = report
         last_asr_words = asr_words
@@ -2906,19 +3984,7 @@ def process_chunk_with_qa(
             max_qa_retries,
             ", ".join(report.failure_reasons),
         )
-
-        # Escalation policy starting after Attempt 2 failure (for Attempt 3+)
-        if attempt >= 2:
-            if "spoken_tag" in report.failure_reasons:
-                current_text = _strip_offending_tags(current_text)
-                current_inline_tags = []
-            elif (
-                "trailing_repeat" in report.failure_reasons
-                or "wpm_anomaly" in report.failure_reasons
-            ) and len(chunk.clean_words) > 110:
-                split_midpoint = True
-            elif "wpm_anomaly" in report.failure_reasons:
-                current_style = ""
+        _escalate_after_failure(attempt, report)
 
     assert last_report is not None
     failure_record = {
@@ -3010,7 +4076,7 @@ def build_scene_audio_manifest(
     total_spoken_words = 0
     total_active_speech_frames = 0
 
-    for chunk in chunks:
+    for chunk_idx, chunk in enumerate(chunks):
         wav_bytes, stats, asr_words, qa_report, _attempts, _hit = chunk_results[chunk.tts_chunk_id]
         aligned_chunk_words = align_clean_words_to_asr(
             chunk.clean_words,
@@ -3019,38 +4085,61 @@ def build_scene_audio_manifest(
             pronunciation_glossary,
         )
 
-        # Compute WAV-relative [chunk_audio_start_s, chunk_audio_end_s] per beat in this chunk
+        # Compute WAV-relative [chunk_audio_start_s, chunk_audio_end_s] per beat in this chunk.
+        # Always snap internal multi-beat boundaries via centered RMS valley search even when
+        # visual_hold_s == 0.0 so a minor downstream overrun never slices mid-phoneme.
         n_beats = len(chunk.beats)
         split_points: list[float] = [0.0]
         for b_idx in range(n_beats - 1):
             w_start, w_end = chunk.beat_word_spans[b_idx]
             next_start, _ = chunk.beat_word_spans[b_idx + 1]
-            t_prev_end = aligned_chunk_words[w_end - 1].end_s if w_end > w_start else 0.0
-            t_next_start = (
-                aligned_chunk_words[next_start].start_s
-                if next_start < len(aligned_chunk_words)
+            prev_word = aligned_chunk_words[w_end - 1] if w_end > w_start else None
+            next_word = (
+                aligned_chunk_words[next_start] if next_start < len(aligned_chunk_words) else None
+            )
+            t_prev_end = prev_word.end_s if prev_word is not None else 0.0
+            t_next_start = next_word.start_s if next_word is not None else stats.duration_s
+            prev_word_mid = (
+                0.5 * (prev_word.start_s + prev_word.end_s) if prev_word is not None else 0.0
+            )
+            next_word_mid = (
+                0.5 * (next_word.start_s + next_word.end_s)
+                if next_word is not None
                 else stats.duration_s
             )
-            if chunk.beats[b_idx].beat.audio_track.visual_hold_s > 0.0:
-                split_s = find_rms_valley_s(wav_bytes, t_prev_end, t_next_start)
-            else:
-                split_s = 0.5 * (t_prev_end + t_next_start)
+            split_s = find_rms_valley_s(
+                wav_bytes,
+                t_prev_end,
+                t_next_start,
+                min_bound_s=prev_word_mid,
+                max_bound_s=next_word_mid,
+            )
             split_s = max(split_points[-1], min(stats.duration_s, split_s))
             split_points.append(split_s)
         split_points.append(stats.duration_s)
+
+        # Track contiguous zero-hold run anchors so consecutive 0.0s-hold beats sharing one
+        # WAV placement never accumulate per-beat frame rounding drift (> 0.5 frame).
+        run_start_frame = cursor_frame
+        run_wav_start_s = split_points[0]
 
         for b_idx, pb in enumerate(chunk.beats):
             sb_beat = pb.beat
             w_start, w_end = chunk.beat_word_spans[b_idx]
             chunk_start_s = round(split_points[b_idx], 6)
             chunk_end_s = round(split_points[b_idx + 1], 6)
-            raw_speech_dur_s = max(1.0 / FPS, chunk_end_s - chunk_start_s)
+            is_scene_final_beat = chunk_idx == len(chunks) - 1 and b_idx == n_beats - 1
 
             timeline_start_frame = cursor_frame
             speech_start_frame = timeline_start_frame
-            speech_dur_frames = max(1, round(raw_speech_dur_s * FPS))
-            speech_end_frame = speech_start_frame + speech_dur_frames
             hold_frames = max(0, round(sb_beat.audio_track.visual_hold_s * FPS))
+            run_elapsed_s = max(1.0 / FPS, chunk_end_s - run_wav_start_s)
+            if is_scene_final_beat and hold_frames == 0:
+                target_end_frame = run_start_frame + max(1, math.ceil(run_elapsed_s * FPS - 1e-9))
+            else:
+                target_end_frame = run_start_frame + max(1, round(run_elapsed_s * FPS))
+            speech_end_frame = max(speech_start_frame + 1, target_end_frame)
+            speech_dur_frames = speech_end_frame - speech_start_frame
             timeline_end_frame = speech_end_frame + hold_frames
             cursor_frame = timeline_end_frame
 
@@ -3062,14 +4151,15 @@ def build_scene_audio_manifest(
             speech_end_s = round(speech_end_frame / FPS, 6)
             visual_hold_s = round(hold_frames / FPS, 6)
             timeline_end_s = round(timeline_end_frame / FPS, 6)
+            run_start_s = round(run_start_frame / FPS, 6)
 
             # Map beat words to scene-relative frame-quantized coordinates
             beat_words_scene: list[schemas.WordTiming] = []
             prev_w_end = speech_start_s
             beat_aligned_wav = aligned_chunk_words[w_start:w_end]
             for wt in beat_aligned_wav:
-                rel_s = speech_start_s + (wt.start_s - chunk_start_s)
-                rel_e = speech_start_s + (wt.end_s - chunk_start_s)
+                rel_s = run_start_s + (wt.start_s - run_wav_start_s)
+                rel_e = run_start_s + (wt.end_s - run_wav_start_s)
                 qs = max(speech_start_s, min(speech_end_s, q30(max(prev_w_end, rel_s))))
                 qe = max(qs, min(speech_end_s, q30(max(qs, rel_e))))
                 beat_words_scene.append(schemas.WordTiming(word=wt.word, start_s=qs, end_s=qe))
@@ -3084,7 +4174,7 @@ def build_scene_audio_manifest(
                     raw_wav_t = beat_aligned_wav[-1].end_s
                 else:
                     raw_wav_t = chunk_start_s
-                scene_t = speech_start_s + (raw_wav_t - chunk_start_s)
+                scene_t = run_start_s + (raw_wav_t - run_wav_start_s)
                 clamped = max(speech_start_s, min(speech_end_s, q30(scene_t)))
                 cues[anc.anchor_id] = clamped
 
@@ -3118,6 +4208,10 @@ def build_scene_audio_manifest(
                     caption_words=caption_words,
                 )
             )
+
+            if hold_frames > 0:
+                run_start_frame = cursor_frame
+                run_wav_start_s = chunk_end_s
 
     total_frames = cursor_frame
     total_scene_duration_s = round(total_frames / FPS, 6)
@@ -3253,6 +4347,38 @@ def _update_project_manifest_after_tts(
 # ---------------------------------------------------------------------------
 
 
+def _recover_missing_designed_voice(
+    workspace: Path,
+    voice_cfg: VoiceConfig,
+    *,
+    auto_recover_voice: bool,
+    client: Any,
+    sleep_fn: Any = time.sleep,
+) -> VoiceConfig:
+    if not auto_recover_voice or not (voice_cfg.design_prompt or "").strip():
+        raise ConfigError(
+            f"Stored Voice Design resource {voice_cfg.voice_id!r} was not found (404) and "
+            "cannot be auto-recovered. Re-create it with --bootstrap-voice --force."
+        )
+    logger.warning(
+        "Stored Voice Design resource %s returned 404; auto-recovering from saved design_prompt.",
+        voice_cfg.voice_id,
+    )
+    return bootstrap_voice(
+        workspace,
+        voice_design_preset=voice_cfg.voice_source_preset,
+        design_voice_prompt=voice_cfg.design_prompt,
+        base_voice=voice_cfg.base_voice,
+        display_name=voice_cfg.display_name,
+        language=voice_cfg.language,
+        model=voice_cfg.model,
+        omit_language_on_synth=voice_cfg.omit_language_on_synth,
+        force=True,
+        client=client,
+        sleep_fn=sleep_fn,
+    )
+
+
 async def run_tts_pipeline(
     workspace: Path,
     storyboard: schemas.DirectorStoryboard,
@@ -3265,21 +4391,29 @@ async def run_tts_pipeline(
     max_qa_retries: int = 3,
     flex_fallback_standard: bool = False,
     allow_extended_tags: bool = False,
+    auto_recover_voice: bool = True,
     dry_run: bool = False,
     force: bool = False,
     client: Any | None = None,
     sleep_fn: Any = time.sleep,
 ) -> dict[str, schemas.SceneAudioManifest]:
-    """Run full pre-flight, TTS synthesis, 5-point Audio QA, alignment, and manifest output."""
-    # Step 1: Pre-flight prepare & validate all scenes BEFORE any API calls
-    scene_chunks: dict[str, list[PreparedChunk]] = {}
-    all_chunks: list[PreparedChunk] = []
-    for scene in target_scenes:
-        chunks = prepare_scene_chunks(scene, voice_cfg, allow_extended_tags=allow_extended_tags)
-        scene_chunks[scene.scene_id] = chunks
-        all_chunks.extend(chunks)
+    """Run full pre-flight, TTS synthesis, Audio QA (Checks #1-#5 + #4b), alignment, and manifest output."""
+    dense_math_mode = storyboard.pacing_profile.dense_math_mode
 
-    uncached_chunks = [c for c in all_chunks if force or _load_cached_chunk(workspace, c) is None]
+    def _prepare_chunks_for_voice(
+        v_cfg: VoiceConfig,
+    ) -> tuple[dict[str, list[PreparedChunk]], list[PreparedChunk], list[PreparedChunk]]:
+        s_chunks: dict[str, list[PreparedChunk]] = {}
+        flat_chunks: list[PreparedChunk] = []
+        for scene in target_scenes:
+            chunks = prepare_scene_chunks(scene, v_cfg, allow_extended_tags=allow_extended_tags)
+            s_chunks[scene.scene_id] = chunks
+            flat_chunks.extend(chunks)
+        uncached = [c for c in flat_chunks if force or _load_cached_chunk(workspace, c) is None]
+        return s_chunks, flat_chunks, uncached
+
+    # Step 1: Pre-flight prepare & validate all scenes BEFORE any API calls
+    scene_chunks, all_chunks, uncached_chunks = _prepare_chunks_for_voice(voice_cfg)
     check_rpd_budget_warning(workspace, len(uncached_chunks), mode=mode)
 
     if dry_run:
@@ -3299,47 +4433,130 @@ async def run_tts_pipeline(
         timeout_ms = 600_000 if mode == "flex" else 120_000
         api_client = make_gemini_client(timeout_ms=timeout_ms)
 
-    custom_vocab = build_custom_vocabulary(storyboard, workspace)
-
-    # Batch mode: submit/resume all uncached chunks once before QA/alignment
-    batch_audio_map: dict[str, tuple[bytes, WavAcousticStats]] = {}
-    if mode == "batch" and uncached_chunks:
-        batch_audio_map = run_batch_synthesis(
-            api_client,
-            workspace,
-            uncached_chunks,
-            voice_cfg,
-            force=force,
-            sleep_fn=sleep_fn,
+    # Step 2: Designed-voice preflight existence & TTL sync (zero calls when all chunks cached)
+    recovered_once = False
+    if (
+        uncached_chunks
+        and voice_cfg.mode == "designed"
+        and api_client is not None
+        and hasattr(api_client, "voices")
+    ):
+        bare_id = _normalize_bare_voice_id(voice_cfg.voice_id)
+        now = datetime.now(UTC)
+        needs_preflight = (
+            voice_cfg.expire_time is None
+            or (voice_cfg.expire_time - now) <= timedelta(days=VOICE_PREFLIGHT_CHECK_DAYS)
+            or (now - voice_cfg.last_used_at) > timedelta(days=VOICE_PREFLIGHT_CHECK_DAYS)
+            or mode == "batch"
         )
+        if needs_preflight:
+            try:
+                remote = _call_with_transport_retry(
+                    lambda: api_client.voices.get(id=bare_id),
+                    sleep_fn=sleep_fn,
+                )
+                remote_exp = _parse_optional_datetime(_extract_attr_or_key(remote, "expire_time"))
+                old_id = voice_cfg.voice_id
+                voice_cfg = _persist_voice_config_update(
+                    workspace,
+                    voice_cfg.model_copy(
+                        update={
+                            "voice_id": bare_id,
+                            "expire_time": remote_exp or voice_cfg.expire_time,
+                        }
+                    ),
+                )
+                if voice_cfg.voice_id != old_id:
+                    scene_chunks, all_chunks, uncached_chunks = _prepare_chunks_for_voice(voice_cfg)
+            except Exception as exc:
+                if _is_not_found_error(exc):
+                    voice_cfg = _recover_missing_designed_voice(
+                        workspace,
+                        voice_cfg,
+                        auto_recover_voice=auto_recover_voice,
+                        client=api_client,
+                        sleep_fn=sleep_fn,
+                    )
+                    recovered_once = True
+                    scene_chunks, all_chunks, uncached_chunks = _prepare_chunks_for_voice(voice_cfg)
+                else:
+                    raise
 
+    custom_vocab = build_custom_vocabulary(storyboard, workspace)
     clamped_conc = max(1, min(8, concurrency))
-    sem = asyncio.Semaphore(clamped_conc)
 
-    async def _run_one(
-        ch: PreparedChunk,
-    ) -> tuple[str, str, tuple[bytes, WavAcousticStats, list[AsrWord], QaReport, int, bool, int]]:
-        async with sem:
-            res = await asyncio.to_thread(
-                process_chunk_with_qa,
+    # Step 3: Synthesis + QA wave with centralized, concurrency-safe at-most-once 404 recovery
+    while True:
+        batch_audio_map: dict[str, tuple[bytes, WavAcousticStats]] = {}
+        if mode == "batch" and uncached_chunks:
+            batch_audio_map = run_batch_synthesis(
+                api_client,
                 workspace,
-                ch,
+                uncached_chunks,
                 voice_cfg,
-                pronunciation_glossary=storyboard.pronunciation_glossary,
-                custom_vocabulary=custom_vocab,
-                mode=mode,
-                aligner=aligner,
-                max_qa_retries=max_qa_retries,
-                flex_fallback_standard=flex_fallback_standard,
                 force=force,
-                client=api_client,
-                pre_synthesized=batch_audio_map.get(ch.short_hash),
                 sleep_fn=sleep_fn,
             )
-            return ch.scene_id, ch.tts_chunk_id, res
 
-    tasks = [_run_one(ch) for ch in all_chunks]
-    raw_outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+        sem = asyncio.Semaphore(clamped_conc)
+        active_voice_cfg = voice_cfg
+
+        async def _run_one(
+            ch: PreparedChunk,
+            *,
+            v_cfg: VoiceConfig = active_voice_cfg,
+            b_map: dict[str, tuple[bytes, WavAcousticStats]] = batch_audio_map,
+            s_lock: asyncio.Semaphore = sem,
+        ) -> tuple[
+            str, str, tuple[bytes, WavAcousticStats, list[AsrWord], QaReport, int, bool, int]
+        ]:
+            async with s_lock:
+                res = await asyncio.to_thread(
+                    process_chunk_with_qa,
+                    workspace,
+                    ch,
+                    v_cfg,
+                    pronunciation_glossary=storyboard.pronunciation_glossary,
+                    custom_vocabulary=custom_vocab,
+                    mode=mode,
+                    aligner=aligner,
+                    max_qa_retries=max_qa_retries,
+                    flex_fallback_standard=flex_fallback_standard,
+                    dense_math_mode=dense_math_mode,
+                    force=force,
+                    client=api_client,
+                    pre_synthesized=b_map.get(ch.short_hash),
+                    sleep_fn=sleep_fn,
+                )
+                return ch.scene_id, ch.tts_chunk_id, res
+
+        tasks = [_run_one(ch) for ch in all_chunks]
+        raw_outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+
+        has_mid_synth_404 = any(
+            isinstance(o, BaseException)
+            and not isinstance(o, AudioQaExhaustedError)
+            and _is_not_found_error(o)
+            for o in raw_outcomes
+        )
+        if (
+            has_mid_synth_404
+            and voice_cfg.mode == "designed"
+            and not recovered_once
+            and api_client is not None
+            and hasattr(api_client, "voices")
+        ):
+            voice_cfg = _recover_missing_designed_voice(
+                workspace,
+                voice_cfg,
+                auto_recover_voice=auto_recover_voice,
+                client=api_client,
+                sleep_fn=sleep_fn,
+            )
+            recovered_once = True
+            scene_chunks, all_chunks, uncached_chunks = _prepare_chunks_for_voice(voice_cfg)
+            continue
+        break
 
     qa_failures: list[dict[str, Any]] = []
     per_scene_results: dict[
@@ -3350,6 +4567,7 @@ async def run_tts_pipeline(
     per_scene_asr_secs: dict[str, float] = {s.scene_id: 0.0 for s in target_scenes}
 
     total_standard_flex_calls = 0
+    any_uncached_ran = False
 
     for outcome in raw_outcomes:
         if isinstance(outcome, AudioQaExhaustedError):
@@ -3363,12 +4581,22 @@ async def run_tts_pipeline(
         if mode in {"standard", "flex"}:
             total_standard_flex_calls += calls_sent
         if not cache_hit:
+            any_uncached_ran = True
             per_scene_tts_secs[scene_id] += stats.duration_s * max(1, attempts)
             if aligner == "gemini-transcribe-1":
                 per_scene_asr_secs[scene_id] += stats.duration_s * max(1, attempts)
 
     if total_standard_flex_calls > 0:
         increment_rpd_usage(workspace, total_standard_flex_calls)
+
+    # Step 4: Post-synthesis last_used_at (& rolling expire_time slide) update
+    if any_uncached_ran:
+        old_last_used = voice_cfg.last_used_at
+        now = datetime.now(UTC)
+        updates: dict[str, Any] = {"last_used_at": now}
+        if voice_cfg.mode == "designed" and (now - old_last_used) >= timedelta(days=1):
+            updates["expire_time"] = max(voice_cfg.expire_time or now, now + timedelta(days=365))
+        voice_cfg = _persist_voice_config_update(workspace, voice_cfg.model_copy(update=updates))
 
     if qa_failures:
         failures_path = workspace / "03_audio" / "qa_failures.json"
@@ -3421,10 +4649,14 @@ async def run_tts_pipeline(
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tts_align.py",
-        description="Stage 3a: Gemini 3.8 Flash TTS narration, 5-point Audio QA & word alignment.",
+        description="Stage 3a: Gemini 3.8 Flash TTS narration, Audio QA & word alignment.",
     )
     parser.add_argument(
-        "--workspace", type=Path, required=True, help="Chapter workspace directory."
+        "--workspace",
+        type=Path,
+        required=False,
+        default=None,
+        help="Chapter workspace directory (optional for --list-voices / --delete-voice).",
     )
     parser.add_argument(
         "--scenes",
@@ -3473,23 +4705,73 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run", action="store_true", help="Validate & plan chunks without API calls."
     )
-    parser.add_argument("--force", action="store_true", help="Bypass cached WAV/QA entries.")
+    parser.add_argument("--force", action="store_true", help="Bypass cached WAV/QA or voice lock.")
 
-    # Voice bootstrap options
+    # Voice bootstrap, adoption & management options
     parser.add_argument(
         "--bootstrap-voice",
         action="store_true",
-        help="Create/update 03_audio/voice_config.json and exit.",
-    )
-    parser.add_argument("--voice-preset", default="Charon", help="Prebuilt Gemini studio voice ID.")
-    parser.add_argument(
-        "--design-voice", default=None, help="Voice Design prompt for custom voice."
+        help="Create/update voice_config.json (and canonical book-root copy) and exit.",
     )
     parser.add_argument(
-        "--voice-gender", default=None, help="Optional gender hint for Voice Design."
+        "--voice-preset",
+        "--voice",
+        dest="voice_preset",
+        default=None,
+        help="Explicit prebuilt Gemini studio voice ID (e.g. Sadaltager, Sulafat, Charon).",
+    )
+    parser.add_argument(
+        "--voice-design-preset",
+        choices=tuple(VOICE_DESIGN_PRESETS.keys()),
+        default=None,
+        help="Curated Gemini Voice Design preset (default: whiteboard-peer).",
+    )
+    parser.add_argument("--design-voice", default=None, help="Custom Voice Design or Remix prompt.")
+    parser.add_argument(
+        "--remix-from",
+        default=None,
+        help="Base voice_... ID or prebuilt name for Voice Remix (requires --design-voice).",
+    )
+    parser.add_argument(
+        "--adopt-voice-id",
+        metavar="VOICE_ID",
+        default=None,
+        help="Adopt an already-stored voice_... ID via voices.get() ($0 creation cost).",
+    )
+    parser.add_argument(
+        "--voice-gender",
+        choices=VALID_VOICE_GENDERS,
+        default=None,
+        help="Optional gender hint for Voice Design (male, female, neutral).",
     )
     parser.add_argument("--display-name", default=None, help="Display name for voice config.")
     parser.add_argument("--language", default="en-US", help="BCP-47 language pin (default en-US).")
+    parser.add_argument(
+        "--omit-language-on-synth",
+        action="store_true",
+        help="Omit language/languageCode on synthesis calls (preserves non-US designed accents).",
+    )
+    parser.add_argument(
+        "--no-auto-recover-voice",
+        action="store_true",
+        help="Disable automatic 404 designed-voice recreation during synthesis.",
+    )
+    parser.add_argument(
+        "--list-voices",
+        action="store_true",
+        help="List stored Gemini Voice Design resources (with N/200 quota) and exit.",
+    )
+    parser.add_argument(
+        "--delete-voice",
+        metavar="VOICE_ID",
+        default=None,
+        help="Delete a stored Gemini Voice Design resource by ID and exit.",
+    )
+    parser.add_argument(
+        "--audition-text",
+        default=None,
+        help="Synthesize one audition clip to 03_audio/voice_audition.wav and report WPM.",
+    )
     return parser
 
 
@@ -3506,42 +4788,153 @@ def _select_scenes(
     return [by_id[sid] for sid in requested]
 
 
+def _format_voice_bootstrap_output(
+    workspace: Path,
+    cfg: VoiceConfig,
+    *,
+    adopted: bool = False,
+    audition_result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    bm_path = _resolve_book_memory_path(workspace)
+    book_cfg_path = (
+        bm_path.parent / "voice_config.json"
+        if bm_path.is_file() and (bm_path.parent / "voice_config.json").is_file()
+        else None
+    )
+    payload: dict[str, Any] = {
+        "status": "ok",
+        "voice_config": str(workspace / "03_audio" / "voice_config.json"),
+        "book_voice_config": str(book_cfg_path) if book_cfg_path is not None else None,
+        "mode": cfg.mode,
+        "voice_id": cfg.voice_id,
+        "display_name": cfg.display_name,
+        "language": cfg.language,
+        "voice_source_preset": cfg.voice_source_preset,
+        "base_voice": cfg.base_voice,
+        "expire_time": cfg.expire_time.isoformat() if cfg.expire_time else None,
+        "sample_preview_path": cfg.sample_preview_path,
+    }
+    if adopted:
+        payload["cost_usd"] = 0.0
+    if audition_result is not None:
+        payload["audition"] = audition_result
+    return payload
+
+
 def main(argv: list[str] | None = None, *, client: Any | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
-    workspace = args.workspace.resolve()
 
     try:
+        # Standalone stored-voice management commands require NO --workspace
+        if args.list_voices:
+            print(json.dumps(list_stored_voices(client=client), indent=2))
+            return EXIT_OK
+
+        if args.delete_voice is not None:
+            print(json.dumps(delete_stored_voice(args.delete_voice, client=client), indent=2))
+            return EXIT_OK
+
+        if args.workspace is None:
+            raise PreFlightValidationError(
+                "--workspace is required unless using --list-voices or --delete-voice."
+            )
+        workspace = args.workspace.resolve()
+
         if args.bootstrap_voice:
-            cfg = bootstrap_voice(
-                workspace,
-                voice_preset=args.voice_preset,
-                design_voice_prompt=args.design_voice,
-                voice_gender=args.voice_gender,
-                display_name=args.display_name,
-                language=args.language,
-                model=args.model or "gemini-3.8-flash-tts",
-                force=args.force,
-                client=client,
+            if args.adopt_voice_id:
+                cfg = adopt_voice(
+                    workspace,
+                    voice_id=args.adopt_voice_id,
+                    model=args.model or "gemini-3.8-flash-tts",
+                    language=args.language,
+                    display_name=args.display_name,
+                    omit_language_on_synth=args.omit_language_on_synth,
+                    force=args.force,
+                    client=client,
+                )
+            else:
+                cfg = bootstrap_voice(
+                    workspace,
+                    voice_preset=args.voice_preset,
+                    voice_design_preset=args.voice_design_preset,
+                    design_voice_prompt=args.design_voice,
+                    base_voice=args.remix_from,
+                    voice_gender=args.voice_gender,
+                    display_name=args.display_name,
+                    language=args.language,
+                    model=args.model or "gemini-3.8-flash-tts",
+                    omit_language_on_synth=args.omit_language_on_synth,
+                    force=args.force,
+                    client=client,
+                )
+            audition_result = (
+                audition_voice(workspace, cfg, args.audition_text, client=client)
+                if args.audition_text
+                else None
             )
             print(
                 json.dumps(
-                    {
-                        "status": "ok",
-                        "voice_config": str(workspace / "03_audio" / "voice_config.json"),
-                        "mode": cfg.mode,
-                        "voice_id": cfg.voice_id,
-                        "language": cfg.language,
-                    },
+                    _format_voice_bootstrap_output(
+                        workspace,
+                        cfg,
+                        adopted=bool(args.adopt_voice_id),
+                        audition_result=audition_result,
+                    ),
                     indent=2,
                 )
             )
             return EXIT_OK
 
+        voice_cfg: VoiceConfig | None = None
+        if args.adopt_voice_id:
+            if args.dry_run:
+                raise PreFlightValidationError(
+                    "--adopt-voice-id requires live voices.get() and cannot be used with --dry-run."
+                )
+            voice_cfg = adopt_voice(
+                workspace,
+                voice_id=args.adopt_voice_id,
+                model=args.model or "gemini-3.8-flash-tts",
+                language=args.language,
+                display_name=args.display_name,
+                omit_language_on_synth=args.omit_language_on_synth,
+                force=args.force,
+                client=client,
+            )
+
         sb_path = Path(args.storyboard)
         if not sb_path.is_absolute():
             sb_path = workspace / sb_path
+
+        # Support standalone --audition-text on an existing workspace even without a storyboard
+        if args.audition_text and not sb_path.is_file():
+            if voice_cfg is None:
+                voice_cfg = resolve_voice_config(
+                    workspace,
+                    model_override=args.model,
+                    voice_preset_override=args.voice_preset,
+                    dry_run=args.dry_run,
+                    force=args.force,
+                    client=client,
+                )
+            audition_result = audition_voice(
+                workspace, voice_cfg, args.audition_text, client=client
+            )
+            print(
+                json.dumps(
+                    _format_voice_bootstrap_output(
+                        workspace,
+                        voice_cfg,
+                        adopted=bool(args.adopt_voice_id),
+                        audition_result=audition_result,
+                    ),
+                    indent=2,
+                )
+            )
+            return EXIT_OK
+
         if not sb_path.is_file():
             raise PreFlightValidationError(f"Storyboard not found: {sb_path}")
 
@@ -3549,7 +4942,21 @@ def main(argv: list[str] | None = None, *, client: Any | None = None) -> int:
             sb_path.read_text(encoding="utf-8")
         )
         target_scenes = _select_scenes(storyboard, args.scenes)
-        voice_cfg = resolve_voice_config(workspace, model_override=args.model, client=client)
+        if voice_cfg is None:
+            voice_cfg = resolve_voice_config(
+                workspace,
+                model_override=args.model,
+                voice_preset_override=args.voice_preset,
+                dry_run=args.dry_run,
+                force=args.force,
+                client=client,
+            )
+
+        audition_result = (
+            audition_voice(workspace, voice_cfg, args.audition_text, client=client)
+            if args.audition_text and not args.dry_run
+            else None
+        )
 
         manifests = asyncio.run(
             run_tts_pipeline(
@@ -3563,21 +4970,20 @@ def main(argv: list[str] | None = None, *, client: Any | None = None) -> int:
                 max_qa_retries=args.max_qa_retries,
                 flex_fallback_standard=args.flex_fallback_standard,
                 allow_extended_tags=args.allow_extended_tags,
+                auto_recover_voice=not args.no_auto_recover_voice,
                 dry_run=args.dry_run,
                 force=args.force,
                 client=client,
             )
         )
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "dry_run": args.dry_run,
-                    "scenes_processed": list(manifests.keys()),
-                },
-                indent=2,
-            )
-        )
+        out_payload: dict[str, Any] = {
+            "status": "ok",
+            "dry_run": args.dry_run,
+            "scenes_processed": list(manifests.keys()),
+        }
+        if audition_result is not None:
+            out_payload["audition"] = audition_result
+        print(json.dumps(out_payload, indent=2))
         return EXIT_OK
     except (PreFlightValidationError, ConfigError, ValidationError) as exc:
         print(f"VALIDATION/CONFIG ERROR: {exc}", file=sys.stderr)
@@ -3588,6 +4994,11 @@ def main(argv: list[str] | None = None, *, client: Any | None = None) -> int:
     except (RuntimeError, OSError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
         print(f"RUNTIME ERROR: {exc}", file=sys.stderr)
         return EXIT_RUNTIME_ERROR
+    except Exception as exc:
+        if _is_api_error(exc):
+            print(f"GEMINI API ERROR: {exc}", file=sys.stderr)
+            return EXIT_RUNTIME_ERROR
+        raise
 
 
 if __name__ == "__main__":

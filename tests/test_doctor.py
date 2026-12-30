@@ -311,6 +311,50 @@ def test_live_full_json_smoke_without_latex() -> None:
     assert payload["mode"] == "full"
     checks_by_id = {c["id"]: c for c in payload["checks"]}
     assert checks_by_id["python_runtime_smoke"]["status"] == "pass"
+    assert "google-genai" in checks_by_id["python_runtime_smoke"]["detail"]
+    assert (
+        "google.genai.voices+_interactions_errors" in checks_by_id["python_runtime_smoke"]["detail"]
+    )
     assert checks_by_id["browser_playwright"]["status"] in ("pass", "warn")
     assert checks_by_id["gemini_api_key"]["status"] == "pass"
     assert checks_by_id["tex_free_info"]["status"] == "pass"
+
+
+def test_python_runtime_smoke_verifies_genai_v3_voices_surface(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """check_python_runtime_smoke() verifies google-genai >= 3.0, voices, and _interactions_errors offline."""
+    import importlib.metadata
+
+    ok_res = doctor.check_python_runtime_smoke(plugin_root=REPO_ROOT, venv_path=tmp_path / "venv")
+    assert ok_res.status == "pass", ok_res.detail
+    assert "google-genai" in ok_res.detail
+    assert "google.genai.voices+_interactions_errors" in ok_res.detail
+
+    # Simulate outdated google-genai 2.x distribution -> must fail offline
+    orig_version = importlib.metadata.version
+
+    def fake_version(pkg: str) -> str:
+        if pkg == "google-genai":
+            return "2.9.0"
+        return orig_version(pkg)
+
+    monkeypatch.setattr(importlib.metadata, "version", fake_version)
+    old_res = doctor.check_python_runtime_smoke(plugin_root=REPO_ROOT, venv_path=tmp_path / "venv")
+    assert old_res.status == "fail"
+    assert "google-genai version '2.9.0' < 3.0" in old_res.detail
+
+    # Simulate missing google.genai._interactions_errors module -> must fail offline
+    monkeypatch.setattr(importlib.metadata, "version", orig_version)
+    orig_import = doctor.importlib.import_module
+
+    def fake_import(name: str, package: str | None = None) -> object:
+        if name == "google.genai._interactions_errors":
+            raise ImportError("missing _interactions_errors")
+        return orig_import(name, package)
+
+    monkeypatch.setattr(doctor.importlib, "import_module", fake_import)
+    miss_res = doctor.check_python_runtime_smoke(plugin_root=REPO_ROOT, venv_path=tmp_path / "venv")
+    assert miss_res.status == "fail"
+    assert "google.genai._interactions_errors" in miss_res.detail
