@@ -1,0 +1,29 @@
+{
+  "name": "chapter-to-lecture",
+  "displayName": "Chapter-to-Lecture",
+  "description": "Turn textbook chapter photos or PDFs into 20-30 minute 3Blue1Brown-style animated lecture videos locally using TeX-free ManimCE, Gemini 3.8 Flash TTS, Playwright/D2/Matplotlib cards, and FFmpeg.",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "jsegov",
+    "url": "https://github.com/jsegov"
+  },
+  "homepage": "https://github.com/jsegov/chapter-to-lecture",
+  "repository": "https://github.com/jsegov/chapter-to-lecture",
+  "license": "MIT",
+  "keywords": [
+    "education",
+    "lecture",
+    "manim",
+    "3blue1brown",
+    "textbook",
+    "video",
+    "tts",
+    "animations"
+  ],
+  "suggestedPrompts": [
+    "Check my local environment setup for chapter-to-lecture",
+    "Turn these textbook chapter photos into a 3Blue1Brown-style lecture video",
+    "Revise Scene 4 narration and re-render only the affected scene"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "chapter-to-lecture",
+  "version": "0.1.0",
+  "description": "Turn textbook chapter photos or PDFs into 20-30 minute 3Blue1Brown-style animated lecture videos locally.",
+  "author": {
+    "name": "jsegov",
+    "url": "https://github.com/jsegov"
+  },
+  "homepage": "https://github.com/jsegov/chapter-to-lecture",
+  "repository": "https://github.com/jsegov/chapter-to-lecture",
+  "license": "MIT",
+  "skills": "./skills/"
+}

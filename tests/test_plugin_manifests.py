@@ -1,0 +1,341 @@
+"""Tests for root plugin manifests, hooks.json, SKILL.md, AGENTS.md, pyproject.toml, fonts, and .gitignore."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import tomllib
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+from fontTools.ttLib import TTFont
+from PIL import ImageFont
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+EXPECTED_FONTS = (
+    "cmunrm.ttf",
+    "cmunbx.ttf",
+    "cmunti.ttf",
+    "cmunbi.ttf",
+    "Inter-Regular.ttf",
+    "Inter-Medium.ttf",
+    "Inter-SemiBold.ttf",
+    "Inter-Bold.ttf",
+    "Inter-Italic.ttf",
+    "JetBrainsMonoNL-Regular.ttf",
+    "JetBrainsMonoNL-Medium.ttf",
+    "JetBrainsMonoNL-Bold.ttf",
+    "JetBrainsMonoNL-Italic.ttf",
+)
+
+EXPECTED_OFL_FILES = (
+    "OFL-CMU.txt",
+    "OFL-Inter.txt",
+    "OFL-JetBrainsMono.txt",
+)
+
+EXPECTED_RUNTIME_DEPS = (
+    "manim",
+    "tex2typst",
+    "d2lang",
+    "matplotlib",
+    "seaborn",
+    "playwright",
+    "jinja2",
+    "google-genai",
+    "pillow",
+    "pydantic",
+    "pypdfium2",
+    "pygments",
+)
+
+BANNED_DEPS = (
+    "manim-voiceover",
+    "manim-dsa",
+    "manimml",
+    "pymupdf",
+    "fitz",
+    "opencv-python",
+    "opencv-python-headless",
+)
+
+
+def _normalize_dep_name(spec: str) -> str:
+    match = re.match(r"^\s*([A-Za-z0-9_.-]+)", spec)
+    assert match, f"Could not parse dependency spec: {spec!r}"
+    return match.group(1).lower().replace("_", "-")
+
+
+def _parse_simple_frontmatter(text: str) -> dict[str, str]:
+    """Parse SKILL.md YAML frontmatter using stdlib (handles folded >- scalars)."""
+    lines = text.splitlines()
+    assert lines and lines[0].strip() == "---", "SKILL.md must start with YAML frontmatter '---'"
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    assert end_idx is not None, "SKILL.md frontmatter missing closing '---'"
+
+    data: dict[str, str] = {}
+    current_key: str | None = None
+    folded_lines: list[str] = []
+
+    def _flush() -> None:
+        nonlocal current_key, folded_lines
+        if current_key is not None:
+            data[current_key] = " ".join(part.strip() for part in folded_lines if part.strip())
+            current_key = None
+            folded_lines = []
+
+    for line in lines[1:end_idx]:
+        if current_key is not None and (line.startswith("  ") or line.strip() == ""):
+            folded_lines.append(line)
+            continue
+        _flush()
+        assert ":" in line, f"Malformed frontmatter line: {line!r}"
+        key, raw_val = line.split(":", 1)
+        key = key.strip()
+        val = raw_val.strip()
+        if val in (">-", ">", "|-", "|"):
+            current_key = key
+            folded_lines = []
+        else:
+            data[key] = val.strip('"').strip("'")
+    _flush()
+    return data
+
+
+def test_root_plugin_json() -> None:
+    manifest_path = REPO_ROOT / "plugin.json"
+    assert manifest_path.is_file()
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    assert data["name"] == "chapter-to-lecture"
+    assert re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", data["name"])
+    assert re.fullmatch(r"\d+\.\d+\.\d+", data["version"])
+    assert data["displayName"]
+    assert len(data["description"]) >= 20
+    assert data["license"] == "MIT"
+    assert data["homepage"].startswith("https://")
+    assert data["repository"].startswith("https://")
+    assert data["author"]["name"] == "jsegov"
+    assert data["author"]["url"].startswith("https://")
+    assert "skills" not in data, "Omit skills so Antigravity auto-discovers skills/*/SKILL.md"
+    assert not data.get("disabled", False)
+
+    prompts = data["suggestedPrompts"]
+    assert isinstance(prompts, list) and 1 <= len(prompts) <= 3
+    assert all(isinstance(p, str) and p.strip() for p in prompts)
+
+    # Logo must exist and be a valid 1:1 >=128x128 SVG
+    logo_path = REPO_ROOT / data["logo"]
+    assert logo_path.is_file(), f"Missing logo at {logo_path}"
+    root = ET.fromstring(logo_path.read_text(encoding="utf-8"))
+    assert root.tag.endswith("svg")
+    width = float(root.attrib["width"].replace("px", ""))
+    height = float(root.attrib["height"].replace("px", ""))
+    assert width == height and width >= 128
+
+    # Zero MCP server config in v1
+    assert not (REPO_ROOT / "mcp_config.json").exists()
+
+
+def test_claude_plugin_compat_manifest() -> None:
+    compat_path = REPO_ROOT / ".claude-plugin" / "plugin.json"
+    assert compat_path.is_file()
+    data = json.loads(compat_path.read_text(encoding="utf-8"))
+    assert data["name"] == "chapter-to-lecture"
+    assert data["skills"] == "./skills/"
+    assert data["license"] == "MIT"
+    assert not (REPO_ROOT / "hooks" / "hooks.json").exists()
+
+
+def test_root_hooks_json() -> None:
+    hooks_path = REPO_ROOT / "hooks.json"
+    assert hooks_path.is_file()
+    data = json.loads(hooks_path.read_text(encoding="utf-8"))
+
+    assert "chapter-to-lecture-scene-ast-lint" in data
+    group = data["chapter-to-lecture-scene-ast-lint"]
+    assert group["enabled"] is True
+    post_hooks = group["PostToolUse"]
+    assert isinstance(post_hooks, list) and len(post_hooks) == 1
+
+    entry = post_hooks[0]
+    expected_tools = {
+        "write_file",
+        "edit_file",
+        "write_to_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+    }
+    assert set(entry["matcher"].split("|")) == expected_tools
+    assert len(entry["hooks"]) == 1
+
+    cmd_hook = entry["hooks"][0]
+    assert cmd_hook["type"] == "command"
+    assert cmd_hook["timeout"] <= 15
+    assert "uv run --no-project" in cmd_hook["command"]
+    assert "./skills/chapter-to-lecture/scripts/lint_scene.py --hook" in cmd_hook["command"]
+
+
+def test_pyproject_toml_and_uv_lock() -> None:
+    pyproject_path = REPO_ROOT / "pyproject.toml"
+    assert pyproject_path.is_file()
+    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+
+    # Strictly zero user-facing CLI
+    assert data.get("tool", {}).get("uv", {}).get("package") is False
+    assert "build-system" not in data
+    assert "scripts" not in data["project"]
+
+    deps = data["project"]["dependencies"]
+    assert len(deps) == 12
+    assert "manim[typst]==0.22.1" in deps
+
+    dep_names = {_normalize_dep_name(d) for d in deps}
+    for req in EXPECTED_RUNTIME_DEPS:
+        assert req in dep_names, f"Missing required runtime dep: {req}"
+    for banned in BANNED_DEPS:
+        assert banned not in dep_names, f"Banned dep found in pyproject.toml: {banned}"
+
+    local_align = data["project"]["optional-dependencies"]["local-align"]
+    local_align_names = {_normalize_dep_name(d) for d in local_align}
+    assert {"faster-whisper", "torchaudio"}.issubset(local_align_names)
+
+    dev_deps = data["dependency-groups"]["dev"]
+    dev_names = {_normalize_dep_name(d) for d in dev_deps}
+    assert {"pytest", "ruff"}.issubset(dev_names)
+
+    lock_path = REPO_ROOT / "uv.lock"
+    assert lock_path.is_file() and lock_path.stat().st_size > 0
+
+
+def test_rules_agents_md_size_and_guardrails() -> None:
+    agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+    assert agents_path.is_file()
+    raw_bytes = agents_path.read_bytes()
+    assert len(raw_bytes) < 10_000, f"rules/AGENTS.md is {len(raw_bytes)} bytes (must be < 10,000)"
+
+    text = raw_bytes.decode("utf-8")
+    for required_token in (
+        "package = false",
+        "MathTex",
+        "ShowCreation",
+        "LANCZOS",
+        "#010101",
+        "#0D1117",
+        "#BBBBBB",
+        "SVGMobject",
+        "manim-voiceover",
+        "lyria-4",
+        "^scene_[0-9]{2}_[a-z0-9_]+$",
+        "CP-1",
+    ):
+        assert required_token in text, f"Missing guardrail token {required_token!r} in rules/AGENTS.md"
+
+
+def test_skill_md_frontmatter_and_skeleton() -> None:
+    skill_path = REPO_ROOT / "skills" / "chapter-to-lecture" / "SKILL.md"
+    assert skill_path.is_file()
+    text = skill_path.read_text(encoding="utf-8")
+    fm = _parse_simple_frontmatter(text)
+
+    assert fm["name"] == "chapter-to-lecture"
+    assert fm["name"] == skill_path.parent.name
+    assert 1 <= len(fm["description"]) <= 1024
+    assert fm["license"] == "MIT"
+    assert fm["compatibility"]
+
+    assert "UV_PROJECT_ENVIRONMENT" in text
+    assert "doctor.py" in text and "--preflight --json" in text
+    assert "schemas.py" in text and "validate chapter_knowledge" in text
+    assert "lint_storyboard.py" in text
+    assert "music_bed.py" in text
+    assert "--music-dir" not in text, "Stale --music-dir flag must not appear in SKILL.md"
+
+
+def test_license_file() -> None:
+    license_path = REPO_ROOT / "LICENSE"
+    assert license_path.is_file()
+    text = license_path.read_text(encoding="utf-8")
+    assert "MIT License" in text
+    assert "SIL Open Font License 1.1" in text
+    assert "assets/fonts/" in text
+
+
+def test_bundled_static_ttf_fonts_and_ofl_licenses() -> None:
+    fonts_dir = REPO_ROOT / "assets" / "fonts"
+    assert fonts_dir.is_dir()
+
+    for font_name in EXPECTED_FONTS:
+        font_path = fonts_dir / font_name
+        assert font_path.is_file() and font_path.stat().st_size > 0, f"Missing/empty font {font_name}"
+
+        # Must load cleanly in Pillow FreeType renderer
+        pil_font = ImageFont.truetype(str(font_path), size=24)
+        bbox = pil_font.getbbox("Cohen kappa = 0.48")
+        assert bbox[2] > bbox[0] and bbox[3] > bbox[1], f"Invalid glyph bbox for {font_name}"
+
+        # Must be a genuine static TrueType font (glyf outlines, NO variable fvar axis table)
+        tt = TTFont(str(font_path))
+        try:
+            assert "glyf" in tt, f"{font_name} is not a TrueType (glyf) font"
+            assert "fvar" not in tt, f"{font_name} is a variable font (must be static .ttf)"
+        finally:
+            tt.close()
+
+    for ofl_name in EXPECTED_OFL_FILES:
+        ofl_path = fonts_dir / ofl_name
+        assert ofl_path.is_file() and ofl_path.stat().st_size > 0, f"Missing/empty license {ofl_name}"
+        content = ofl_path.read_text(encoding="utf-8", errors="replace")
+        assert "SIL OPEN FONT LICENSE" in content.upper(), f"{ofl_name} does not contain SIL OFL text"
+
+
+@pytest.mark.parametrize(
+    "ignored_path",
+    [
+        "lectures/evals_for_ai_engineers/ch04_collaborative_eval/project.json",
+        "lectures/evals_for_ai_engineers/book_memory.json",
+        "inputs/page1.heic",
+        "inputs/photo_01.jpg",
+        "chapter4_scan.pdf",
+        "05_output/lecture_final.mp4",
+        "04_scenes/scene_01_trace23_hook/.manim_media/draft_480p15/video.mp4",
+        "qa_contact_sheet.png",
+        ".env",
+        ".venv/bin/python",
+    ],
+)
+def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None:
+    proc = subprocess.run(
+        ["git", "check-ignore", "-q", ignored_path],
+        cwd=REPO_ROOT,
+        check=False,
+    )
+    assert proc.returncode == 0, f".gitignore failed to ignore {ignored_path!r}"
+
+
+@pytest.mark.parametrize(
+    "tracked_path",
+    [
+        "plugin.json",
+        "hooks.json",
+        "pyproject.toml",
+        "rules/AGENTS.md",
+        "assets/logo.svg",
+        "assets/fonts/cmunrm.ttf",
+        "skills/chapter-to-lecture/SKILL.md",
+    ],
+)
+def test_gitignore_does_not_ignore_plugin_files(tracked_path: str) -> None:
+    proc = subprocess.run(
+        ["git", "check-ignore", "-q", tracked_path],
+        cwd=REPO_ROOT,
+        check=False,
+    )
+    assert proc.returncode != 0, f".gitignore erroneously ignores plugin file {tracked_path!r}"

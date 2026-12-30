@@ -1,0 +1,842 @@
+#!/usr/bin/env python3
+"""Bootstrap-safe environment diagnostics for the chapter-to-lecture Antigravity plugin.
+
+Top-level imports are strictly Python standard library so `--preflight` can run via
+`uv run --no-project` BEFORE `uv` attempts to build `pycairo` / `manimpango` or create
+a virtual environment.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib
+import io
+import json
+import logging
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Literal
+
+CheckStatus = Literal["pass", "warn", "fail"]
+
+REQUIRED_FONTS: tuple[str, ...] = (
+    "cmunrm.ttf",
+    "cmunbx.ttf",
+    "cmunti.ttf",
+    "cmunbi.ttf",
+    "Inter-Regular.ttf",
+    "Inter-Medium.ttf",
+    "Inter-SemiBold.ttf",
+    "Inter-Bold.ttf",
+    "Inter-Italic.ttf",
+    "JetBrainsMonoNL-Regular.ttf",
+    "JetBrainsMonoNL-Medium.ttf",
+    "JetBrainsMonoNL-Bold.ttf",
+    "JetBrainsMonoNL-Italic.ttf",
+)
+
+REQUIRED_OFL_FILES: tuple[str, ...] = (
+    "OFL-CMU.txt",
+    "OFL-Inter.txt",
+    "OFL-JetBrainsMono.txt",
+)
+
+REQUIRED_FFMPEG_ENCODERS: tuple[str, ...] = ("libx264", "aac")
+REQUIRED_FFMPEG_FILTERS: tuple[str, ...] = (
+    "loudnorm",
+    "sidechaincompress",
+    "eq",
+    "adelay",
+    "acrossfade",
+)
+
+EXPECTED_MANIM_VERSION = "0.22.1"
+MIN_D2_VERSION = (0, 12, 1)
+
+
+@dataclass
+class CheckResult:
+    id: str
+    status: CheckStatus
+    detail: str
+    remediation: str | None = None
+
+
+def resolve_plugin_root(override: str | None = None) -> Path:
+    """Resolve <PLUGIN_ROOT> from explicit flag, env, or script path."""
+    if override:
+        return Path(override).expanduser().resolve()
+    for env_key in ("CTL_PLUGIN_ROOT", "PLUGIN_ROOT"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            return Path(env_val).expanduser().resolve()
+    return Path(__file__).resolve().parents[3]
+
+
+def resolve_venv_path(system: str | None = None) -> Path:
+    """Resolve the persistent uv venv path (outside <PLUGIN_ROOT>)."""
+    env_venv = os.environ.get("UV_PROJECT_ENVIRONMENT", "").strip()
+    if env_venv:
+        return Path(env_venv).expanduser()
+    sys_name = system or platform.system()
+    if sys_name == "Windows":
+        local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local_app_data) / "chapter-to-lecture" / "venv"
+    xdg_cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(xdg_cache) / "chapter-to-lecture" / "venv"
+
+
+def _run_cmd(
+    args: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    timeout: float = 15.0,
+) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _is_path_writable(target: Path) -> bool:
+    probe = target
+    while not probe.exists():
+        parent = probe.parent
+        if parent == probe:
+            return False
+        probe = parent
+    return os.access(probe, os.W_OK)
+
+
+def _parse_semver(version_str: str) -> tuple[int, ...] | None:
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", version_str)
+    if not match:
+        return None
+    parts = [int(match.group(1)), int(match.group(2))]
+    if match.group(3) is not None:
+        parts.append(int(match.group(3)))
+    return tuple(parts)
+
+
+def _detect_uv_version() -> tuple[str | None, str | None]:
+    uv_bin = shutil.which("uv")
+    if not uv_bin:
+        return None, None
+    proc = _run_cmd([uv_bin, "--version"])
+    if proc is None or proc.returncode != 0:
+        return uv_bin, None
+    match = re.search(r"(\d+\.\d+\.\d+)", proc.stdout.strip())
+    return uv_bin, (match.group(1) if match else proc.stdout.strip())
+
+
+def check_platform_python_uv(
+    *,
+    system: str,
+    arch: str,
+    python_version_info: tuple[int, int, int],
+    venv_path: Path,
+) -> tuple[CheckResult, str | None]:
+    uv_bin, uv_version = _detect_uv_version()
+    py_str = f"{python_version_info[0]}.{python_version_info[1]}.{python_version_info[2]}"
+    py_ok = (3, 11) <= (python_version_info[0], python_version_info[1]) < (3, 15)
+    writable = _is_path_writable(venv_path)
+
+    issues: list[str] = []
+    remediations: list[str] = []
+
+    if not uv_bin or not uv_version:
+        issues.append("uv not found on PATH")
+        if system == "Darwin":
+            remediations.append("brew install uv  # or: curl -LsSf https://astral.sh/uv/install.sh | sh")
+        elif system == "Windows":
+            remediations.append("winget install astral-sh.uv")
+        else:
+            remediations.append("curl -LsSf https://astral.sh/uv/install.sh | sh")
+
+    if not py_ok:
+        issues.append(f"Python {py_str} outside required range >=3.11,<3.15")
+        remediations.append("uv python install 3.12")
+
+    if not writable:
+        issues.append(f"UV_PROJECT_ENVIRONMENT parent not writable: {venv_path}")
+        remediations.append(f"Set UV_PROJECT_ENVIRONMENT to a writable directory (currently {venv_path})")
+
+    if issues:
+        return (
+            CheckResult(
+                id="platform_python_uv",
+                status="fail",
+                detail=f"{system}/{arch}, Python {py_str}, uv={uv_version or 'missing'}: " + "; ".join(issues),
+                remediation=" && ".join(remediations),
+            ),
+            uv_version,
+        )
+
+    return (
+        CheckResult(
+            id="platform_python_uv",
+            status="pass",
+            detail=f"{system}/{arch}, Python {py_str}, uv {uv_version}, venv cache writable at {venv_path}",
+            remediation=None,
+        ),
+        uv_version,
+    )
+
+
+def _ffmpeg_remediation(system: str) -> str:
+    if system == "Darwin":
+        return "brew install ffmpeg"
+    if system == "Windows":
+        return "winget install Gyan.FFmpeg"
+    return "sudo apt-get update && sudo apt-get install -y ffmpeg"
+
+
+def check_ffmpeg_toolchain(*, system: str) -> CheckResult:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffmpeg_bin or not ffprobe_bin:
+        missing = [name for name, path in (("ffmpeg", ffmpeg_bin), ("ffprobe", ffprobe_bin)) if not path]
+        return CheckResult(
+            id="ffmpeg_toolchain",
+            status="fail",
+            detail=f"Missing required binary: {', '.join(missing)}",
+            remediation=_ffmpeg_remediation(system),
+        )
+
+    ver_proc = _run_cmd([ffmpeg_bin, "-version"])
+    ver_label = "unknown"
+    if ver_proc and ver_proc.returncode == 0:
+        first_line = ver_proc.stdout.splitlines()[0] if ver_proc.stdout else ""
+        ver_match = re.search(r"ffmpeg version (\S+)", first_line)
+        if ver_match:
+            ver_label = ver_match.group(1)
+
+    enc_proc = _run_cmd([ffmpeg_bin, "-hide_banner", "-encoders"])
+    flt_proc = _run_cmd([ffmpeg_bin, "-hide_banner", "-filters"])
+    if not enc_proc or enc_proc.returncode != 0 or not flt_proc or flt_proc.returncode != 0:
+        return CheckResult(
+            id="ffmpeg_toolchain",
+            status="fail",
+            detail="Failed to query ffmpeg encoders/filters",
+            remediation=_ffmpeg_remediation(system),
+        )
+
+    enc_out = enc_proc.stdout
+    flt_out = flt_proc.stdout
+
+    missing_enc = [
+        enc for enc in REQUIRED_FFMPEG_ENCODERS if not re.search(rf"\b{re.escape(enc)}\b", enc_out)
+    ]
+    missing_flt = [
+        flt for flt in REQUIRED_FFMPEG_FILTERS if not re.search(rf"\b{re.escape(flt)}\b", flt_out)
+    ]
+
+    if missing_enc or missing_flt:
+        parts: list[str] = []
+        if missing_enc:
+            parts.append(f"missing encoders: {', '.join(missing_enc)}")
+        if missing_flt:
+            parts.append(f"missing filters: {', '.join(missing_flt)}")
+        return CheckResult(
+            id="ffmpeg_toolchain",
+            status="fail",
+            detail=f"ffmpeg {ver_label} incomplete ({'; '.join(parts)})",
+            remediation=_ffmpeg_remediation(system),
+        )
+
+    return CheckResult(
+        id="ffmpeg_toolchain",
+        status="pass",
+        detail=(
+            f"ffmpeg {ver_label} + ffprobe found; "
+            f"{', '.join(REQUIRED_FFMPEG_ENCODERS)}, {', '.join(REQUIRED_FFMPEG_FILTERS)} verified"
+        ),
+        remediation=None,
+    )
+
+
+def check_native_cairo_pango(*, system: str) -> CheckResult:
+    if system == "Windows":
+        return CheckResult(
+            id="native_cairo_pango",
+            status="pass",
+            detail="Windows uses prebuilt pycairo and manimpango wheels; pkg-config not required",
+            remediation=None,
+        )
+
+    pkg_config = shutil.which("pkg-config")
+    env = os.environ.copy()
+    if system == "Darwin":
+        brew_pc_dirs = [
+            "/opt/homebrew/lib/pkgconfig",
+            "/usr/local/lib/pkgconfig",
+            "/opt/homebrew/opt/cairo/lib/pkgconfig",
+            "/usr/local/opt/cairo/lib/pkgconfig",
+        ]
+        existing = [d for d in brew_pc_dirs if Path(d).is_dir()]
+        if existing:
+            prev = env.get("PKG_CONFIG_PATH", "")
+            env["PKG_CONFIG_PATH"] = ":".join([*([prev] if prev else []), *existing])
+        remediation = "brew install cairo pkg-config ffmpeg"
+        required_pkgs = ("cairo",)
+    else:
+        remediation = "sudo apt-get update && sudo apt-get install -y libcairo2-dev libpango1.0-dev pkg-config ffmpeg"
+        required_pkgs = ("cairo", "pango", "pangocairo")
+
+    if not pkg_config:
+        return CheckResult(
+            id="native_cairo_pango",
+            status="fail",
+            detail="pkg-config not found; native cairo/pango dev libraries cannot be verified",
+            remediation=remediation,
+        )
+
+    missing_pkgs: list[str] = []
+    versions: list[str] = []
+    for pkg in required_pkgs:
+        exists_proc = _run_cmd([pkg_config, "--exists", pkg], env=env)
+        if not exists_proc or exists_proc.returncode != 0:
+            missing_pkgs.append(pkg)
+            continue
+        ver_proc = _run_cmd([pkg_config, "--modversion", pkg], env=env)
+        ver = ver_proc.stdout.strip() if ver_proc and ver_proc.returncode == 0 else "found"
+        versions.append(f"{pkg} {ver}")
+
+    if missing_pkgs:
+        return CheckResult(
+            id="native_cairo_pango",
+            status="fail",
+            detail=f"Missing pkg-config libraries: {', '.join(missing_pkgs)}",
+            remediation=remediation,
+        )
+
+    return CheckResult(
+        id="native_cairo_pango",
+        status="pass",
+        detail=f"pkg-config verified: {', '.join(versions)}",
+        remediation=None,
+    )
+
+
+def _probe_system_browsers(system: str) -> tuple[str | None, bool]:
+    """Return (browser_path, is_snap) for local Chrome/Edge/Chromium."""
+    candidates: list[str] = []
+    if system == "Darwin":
+        candidates.extend(
+            [
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            ]
+        )
+        which_names = ("google-chrome", "chromium")
+    elif system == "Windows":
+        program_files = [
+            os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+            os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+            os.environ.get("LOCALAPPDATA", ""),
+        ]
+        for base in program_files:
+            if base:
+                candidates.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+                candidates.append(str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+        which_names = ("chrome", "msedge")
+    else:
+        which_names = (
+            "google-chrome",
+            "google-chrome-stable",
+            "microsoft-edge",
+            "chromium",
+            "chromium-browser",
+        )
+
+    for path_str in candidates:
+        if Path(path_str).is_file():
+            return path_str, False
+
+    snap_fallback: str | None = None
+    for name in which_names:
+        found = shutil.which(name)
+        if not found:
+            continue
+        real = str(Path(found).resolve())
+        if "/snap/" in found or "/snap/" in real:
+            snap_fallback = found
+            continue
+        return found, False
+
+    if snap_fallback:
+        return snap_fallback, True
+    return None, False
+
+
+def _probe_playwright_headless_shell(system: str) -> Path | None:
+    search_roots: list[Path] = []
+    env_pw = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    if env_pw and env_pw != "0":
+        search_roots.append(Path(env_pw).expanduser())
+    if system == "Darwin":
+        search_roots.append(Path.home() / "Library" / "Caches" / "ms-playwright")
+    elif system == "Windows":
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        search_roots.append(Path(local_app) / "ms-playwright")
+    else:
+        search_roots.append(Path.home() / ".cache" / "ms-playwright")
+
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        for pattern in ("chromium_headless_shell-*", "chromium-*"):
+            matches = sorted(root.glob(pattern))
+            if matches:
+                return matches[-1]
+    return None
+
+
+def _playwright_remediation(system: str, plugin_root: Path, venv_path: Path) -> str:
+    if system == "Windows":
+        cmd = (
+            f'$env:UV_PROJECT_ENVIRONMENT="{venv_path}"; '
+            f'uv run --project "{plugin_root}" playwright install chromium-headless-shell'
+        )
+    else:
+        cmd = (
+            f'UV_PROJECT_ENVIRONMENT="{venv_path}" '
+            f'uv run --project "{plugin_root}" playwright install chromium-headless-shell'
+        )
+        if system == "Linux":
+            cmd += (
+                f' && UV_PROJECT_ENVIRONMENT="{venv_path}" '
+                f'uv run --project "{plugin_root}" playwright install-deps chromium-headless-shell'
+            )
+    return cmd
+
+
+def check_browser_playwright(
+    *,
+    system: str,
+    mode: Literal["preflight", "full"],
+    plugin_root: Path,
+    venv_path: Path,
+) -> CheckResult:
+    remediation = _playwright_remediation(system, plugin_root, venv_path)
+
+    if mode == "preflight":
+        browser_path, is_snap = _probe_system_browsers(system)
+        pw_cache = _probe_playwright_headless_shell(system)
+
+        if browser_path and not is_snap:
+            return CheckResult(
+                id="browser_playwright",
+                status="pass",
+                detail=f"Local Chrome/Edge detected at {browser_path} (0 MB Playwright browser download)",
+                remediation=None,
+            )
+        if pw_cache:
+            note = f"Playwright browser cache found at {pw_cache}"
+            if is_snap and browser_path:
+                note = f"Snap Chromium ({browser_path}) is unreliable; using {note}"
+            return CheckResult(
+                id="browser_playwright",
+                status="warn",
+                detail=note,
+                remediation=None,
+            )
+        if is_snap and browser_path:
+            return CheckResult(
+                id="browser_playwright",
+                status="warn",
+                detail=(
+                    f"Only Snap Chromium detected at {browser_path}; Snap confinement can break "
+                    "Playwright rendering — install Chrome or Playwright chromium-headless-shell"
+                ),
+                remediation=remediation,
+            )
+        return CheckResult(
+            id="browser_playwright",
+            status="fail",
+            detail="No local Chrome/Edge binary or Playwright chromium-headless-shell cache detected",
+            remediation=remediation,
+        )
+
+    # Full mode: actually launch headless browser via Playwright and verify getBoundingClientRect()
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:  # noqa: BLE001
+        return CheckResult(
+            id="browser_playwright",
+            status="fail",
+            detail=f"Unable to import playwright.sync_api: {exc}",
+            remediation=f'UV_PROJECT_ENVIRONMENT="{venv_path}" uv sync --project "{plugin_root}"',
+        )
+
+    chrome_err: str | None = None
+    fallback_err: str | None = None
+    try:
+        with sync_playwright() as p:
+            for label, kwargs in (
+                ("chrome", {"channel": "chrome", "headless": True}),
+                ("chromium-headless-shell", {"headless": True}),
+            ):
+                try:
+                    browser = p.chromium.launch(**kwargs)
+                    try:
+                        page = browser.new_page()
+                        page.set_content("<div id='ctl-probe' style='width:120px;height:40px'>ok</div>")
+                        rect = page.eval_on_selector(
+                            "#ctl-probe",
+                            "el => el.getBoundingClientRect().toJSON()",
+                        )
+                    finally:
+                        browser.close()
+                    if not isinstance(rect, dict) or rect.get("width") != 120 or rect.get("height") != 40:
+                        raise RuntimeError(f"Unexpected getBoundingClientRect() result: {rect!r}")
+                    if label == "chrome":
+                        return CheckResult(
+                            id="browser_playwright",
+                            status="pass",
+                            detail='Playwright launched local Chrome (channel="chrome", 0 MB download) and verified getBoundingClientRect()',
+                            remediation=None,
+                        )
+                    return CheckResult(
+                        id="browser_playwright",
+                        status="warn",
+                        detail=(
+                            f'Local Chrome unavailable ({chrome_err}); Playwright fell back to '
+                            "chromium-headless-shell and verified getBoundingClientRect()"
+                        ),
+                        remediation=None,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    if label == "chrome":
+                        chrome_err = str(exc).splitlines()[0]
+                    else:
+                        fallback_err = str(exc).splitlines()[0]
+    except Exception as exc:  # noqa: BLE001
+        fallback_err = str(exc).splitlines()[0]
+
+    return CheckResult(
+        id="browser_playwright",
+        status="fail",
+        detail=f"Playwright browser launch failed (chrome: {chrome_err}; fallback: {fallback_err})",
+        remediation=remediation,
+    )
+
+
+def check_gemini_api_key(*, system: str, mode: Literal["preflight", "full"]) -> CheckResult:
+    raw_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if raw_key:
+        # Never expose raw key characters; report length only.
+        return CheckResult(
+            id="gemini_api_key",
+            status="pass",
+            detail=f"GEMINI_API_KEY is SET (len={len(raw_key)})",
+            remediation=None,
+        )
+
+    export_cmd = (
+        '$env:GEMINI_API_KEY="<your-paid-tier-key>"'
+        if system == "Windows"
+        else 'export GEMINI_API_KEY="<your-paid-tier-key>"'
+    )
+    status: CheckStatus = "warn" if mode == "preflight" else "fail"
+    return CheckResult(
+        id="gemini_api_key",
+        status=status,
+        detail=(
+            "GEMINI_API_KEY is unset (blocks Stage 3 TTS/alignment/music; "
+            "Stages 0-2 can still run because Stage 1 uses host native vision)"
+        ),
+        remediation=(
+            "Set a Paid-tier Google AI Studio API key (no training on uploaded content, "
+            f"required for gemini-3.8-flash-tts production volume): {export_cmd}"
+        ),
+    )
+
+
+def check_bundled_fonts(*, plugin_root: Path) -> CheckResult:
+    fonts_dir = plugin_root / "assets" / "fonts"
+    required = (*REQUIRED_FONTS, *REQUIRED_OFL_FILES)
+    missing_or_empty: list[str] = []
+    for filename in required:
+        path = fonts_dir / filename
+        if not path.is_file() or path.stat().st_size == 0:
+            missing_or_empty.append(filename)
+
+    if missing_or_empty:
+        return CheckResult(
+            id="bundled_fonts",
+            status="fail",
+            detail=f"Missing or empty bundled font/license assets in {fonts_dir}: {', '.join(missing_or_empty)}",
+            remediation="Reinstall the chapter-to-lecture plugin (`agy plugin install https://github.com/jsegov/chapter-to-lecture`) to restore assets/fonts/.",
+        )
+
+    return CheckResult(
+        id="bundled_fonts",
+        status="pass",
+        detail=f"All {len(REQUIRED_FONTS)} static .ttf fonts and {len(REQUIRED_OFL_FILES)} OFL-1.1 license files verified in {fonts_dir}",
+        remediation=None,
+    )
+
+
+def check_tex_free_info() -> CheckResult:
+    latex_bin = shutil.which("latex")
+    if latex_bin:
+        return CheckResult(
+            id="tex_free_info",
+            status="pass",
+            detail=f"TeX-free MathTypst mode active; TeX Live NOT required (optional latex escape hatch available at {latex_bin})",
+            remediation=None,
+        )
+    return CheckResult(
+        id="tex_free_info",
+        status="pass",
+        detail="TeX-free MathTypst mode active; TeX Live NOT required",
+        remediation=None,
+    )
+
+
+def _find_d2_binary() -> str | None:
+    venv_d2 = Path(sys.executable).resolve().parent / ("d2.exe" if platform.system() == "Windows" else "d2")
+    if venv_d2.is_file():
+        return str(venv_d2)
+    return shutil.which("d2")
+
+
+def check_python_runtime_smoke(*, plugin_root: Path, venv_path: Path) -> CheckResult:
+    remediation = f'UV_PROJECT_ENVIRONMENT="{venv_path}" uv sync --project "{plugin_root}"'
+    failures: list[str] = []
+    verified: list[str] = []
+
+    required_modules = (
+        "manim",
+        "typst",
+        "tex2typst",
+        "d2lang",
+        "matplotlib",
+        "seaborn",
+        "playwright",
+        "jinja2",
+        "google.genai",
+        "pydantic",
+        "pypdfium2",
+        "PIL",
+        "pygments",
+    )
+
+    loaded: dict[str, object] = {}
+    # Silence any noisy import-time stdout banners (e.g., Manim/Matplotlib font init)
+    # so `--json` stdout stays strictly valid JSON.
+    prev_level = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            for mod_name in required_modules:
+                try:
+                    loaded[mod_name] = importlib.import_module(mod_name)
+                except Exception as exc:  # noqa: BLE001
+                    failures.append(f"import {mod_name}: {exc}")
+    finally:
+        logging.disable(prev_level)
+
+    if "manim" in loaded:
+        manim_ver = getattr(loaded["manim"], "__version__", "unknown")
+        if manim_ver != EXPECTED_MANIM_VERSION:
+            failures.append(f"manim version {manim_ver!r} != expected {EXPECTED_MANIM_VERSION!r}")
+        else:
+            verified.append(f"manim {manim_ver}")
+
+    if "pydantic" in loaded:
+        pyd_ver = getattr(loaded["pydantic"], "__version__", "0")
+        parsed = _parse_semver(str(pyd_ver))
+        if not parsed or parsed[0] < 2:
+            failures.append(f"pydantic version {pyd_ver!r} < 2.0")
+        else:
+            verified.append(f"pydantic {pyd_ver}")
+
+    if "typst" in loaded:
+        try:
+            svg_bytes = loaded["typst"].compile(b"$kappa = (P_o - P_e)/(1 - P_e)$", format="svg")  # type: ignore[attr-defined]
+            if not svg_bytes or b"<svg" not in svg_bytes:
+                failures.append("typst.compile returned non-SVG output")
+            else:
+                verified.append("typst.compile(svg)")
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"typst.compile failed: {exc}")
+
+    if "tex2typst" in loaded:
+        try:
+            converted = loaded["tex2typst"].tex2typst(r"\frac{P_o - P_e}{1 - P_e}")  # type: ignore[attr-defined]
+            if not converted or "P_o" not in converted:
+                failures.append(f"tex2typst returned unexpected result: {converted!r}")
+            else:
+                verified.append("tex2typst")
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"tex2typst failed: {exc}")
+
+    if "d2lang" in loaded:
+        d2_bin = _find_d2_binary()
+        if not d2_bin:
+            failures.append("d2 CLI binary from d2lang not found")
+        else:
+            proc = _run_cmd([d2_bin, "--version"])
+            ver_out = proc.stdout.strip() if proc and proc.returncode == 0 else ""
+            parsed_d2 = _parse_semver(ver_out)
+            if not parsed_d2 or parsed_d2 < MIN_D2_VERSION:
+                failures.append(f"d2 --version {ver_out!r} < {'.'.join(map(str, MIN_D2_VERSION))}")
+            else:
+                verified.append(f"d2 {ver_out}")
+
+    if failures:
+        return CheckResult(
+            id="python_runtime_smoke",
+            status="fail",
+            detail="; ".join(failures),
+            remediation=remediation,
+        )
+
+    return CheckResult(
+        id="python_runtime_smoke",
+        status="pass",
+        detail=f"All {len(required_modules)} runtime packages imported and verified ({', '.join(verified)})",
+        remediation=None,
+    )
+
+
+def run_doctor(
+    *,
+    mode: Literal["preflight", "full"],
+    plugin_root: Path | None = None,
+    system: str | None = None,
+    arch: str | None = None,
+    python_version_info: tuple[int, int, int] | None = None,
+) -> dict[str, object]:
+    resolved_root = plugin_root or resolve_plugin_root()
+    sys_name = system or platform.system()
+    arch_name = arch or platform.machine()
+    py_info = python_version_info or (
+        sys.version_info.major,
+        sys.version_info.minor,
+        sys.version_info.micro,
+    )
+    venv_path = resolve_venv_path(sys_name)
+
+    checks: list[CheckResult] = []
+    plat_check, uv_version = check_platform_python_uv(
+        system=sys_name,
+        arch=arch_name,
+        python_version_info=py_info,
+        venv_path=venv_path,
+    )
+    checks.append(plat_check)
+    checks.append(check_ffmpeg_toolchain(system=sys_name))
+    checks.append(check_native_cairo_pango(system=sys_name))
+    checks.append(
+        check_browser_playwright(
+            system=sys_name,
+            mode=mode,
+            plugin_root=resolved_root,
+            venv_path=venv_path,
+        )
+    )
+    checks.append(check_gemini_api_key(system=sys_name, mode=mode))
+    checks.append(check_bundled_fonts(plugin_root=resolved_root))
+    checks.append(check_tex_free_info())
+
+    if mode == "full":
+        checks.append(check_python_runtime_smoke(plugin_root=resolved_root, venv_path=venv_path))
+
+    overall_status = "fail" if any(c.status == "fail" for c in checks) else "ok"
+    return {
+        "status": overall_status,
+        "mode": mode,
+        "plugin_root": str(resolved_root),
+        "venv_path": str(venv_path),
+        "platform": {
+            "system": sys_name,
+            "arch": arch_name,
+            "python": f"{py_info[0]}.{py_info[1]}.{py_info[2]}",
+            "uv": uv_version,
+        },
+        "checks": [asdict(c) for c in checks],
+    }
+
+
+def _format_human(report: dict[str, object]) -> str:
+    plat = report["platform"]
+    assert isinstance(plat, dict)
+    lines = [
+        f"chapter-to-lecture doctor ({report['mode']}): {str(report['status']).upper()}",
+        f"  Plugin root: {report['plugin_root']}",
+        f"  Venv path:   {report['venv_path']}",
+        f"  Platform:    {plat['system']} ({plat['arch']}) | Python {plat['python']} | uv {plat['uv'] or 'missing'}",
+        "",
+    ]
+    checks = report["checks"]
+    assert isinstance(checks, list)
+    for item in checks:
+        assert isinstance(item, dict)
+        tag = f"[{str(item['status']).upper():4s}]"
+        lines.append(f"  {tag} {item['id']}: {item['detail']}")
+        if item.get("remediation"):
+            lines.append(f"         Fix: {item['remediation']}")
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="doctor.py",
+        description="Bootstrap-safe preflight and full runtime diagnostics for chapter-to-lecture.",
+    )
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Check OS prerequisites, fonts, browser, and env without importing venv dependencies (default).",
+    )
+    mode_group.add_argument(
+        "--full",
+        action="store_true",
+        help="Run preflight checks plus Python runtime, Typst, tex2typst, D2, and Playwright smoke tests.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit machine-readable JSON output.",
+    )
+    parser.add_argument(
+        "--plugin-root",
+        default=None,
+        help="Override <PLUGIN_ROOT> directory (defaults to repo/plugin root).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    mode: Literal["preflight", "full"] = "full" if args.full else "preflight"
+    root = resolve_plugin_root(args.plugin_root)
+    report = run_doctor(mode=mode, plugin_root=root)
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(_format_human(report))
+    return 0 if report["status"] == "ok" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,303 @@
+"""Unit and live smoke tests for bootstrap-safe skills/chapter-to-lecture/scripts/doctor.py."""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DOCTOR_PATH = REPO_ROOT / "skills" / "chapter-to-lecture" / "scripts" / "doctor.py"
+
+
+def _load_doctor_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("ctl_doctor", DOCTOR_PATH)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["ctl_doctor"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+doctor = _load_doctor_module()
+
+
+def _path_without_latex() -> str:
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    kept = [p for p in entries if p and not (Path(p) / "latex").exists()]
+    return os.pathsep.join(kept)
+
+
+def test_doctor_top_level_imports_are_stdlib_only() -> None:
+    """doctor.py must never import third-party packages at module top level."""
+    tree = ast.parse(DOCTOR_PATH.read_text(encoding="utf-8"))
+    stdlib = set(sys.stdlib_module_names) | {"__future__"}
+
+    top_level_imports: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top_level_imports.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            top_level_imports.add(node.module.split(".")[0])
+
+    non_stdlib = top_level_imports - stdlib
+    assert not non_stdlib, f"Non-stdlib top-level imports in doctor.py: {sorted(non_stdlib)}"
+
+
+def test_native_cairo_pango_macos_failure_remediation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/pkg-config" if name == "pkg-config" else None)
+    monkeypatch.setattr(
+        doctor,
+        "_run_cmd",
+        lambda args, **kw: subprocess.CompletedProcess(args, returncode=1, stdout="", stderr="not found"),
+    )
+    res = doctor.check_native_cairo_pango(system="Darwin")
+    assert res.status == "fail"
+    assert res.remediation is not None and "brew install cairo pkg-config ffmpeg" in res.remediation
+
+
+def test_native_cairo_pango_linux_missing_pango(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/pkg-config" if name == "pkg-config" else None)
+
+    def fake_run(args: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        pkg = args[-1]
+        if pkg == "cairo":
+            return subprocess.CompletedProcess(args, returncode=0, stdout="1.18.0\n", stderr="")
+        return subprocess.CompletedProcess(args, returncode=1, stdout="", stderr="missing")
+
+    monkeypatch.setattr(doctor, "_run_cmd", fake_run)
+    res = doctor.check_native_cairo_pango(system="Linux")
+    assert res.status == "fail"
+    assert "pango" in res.detail
+    assert res.remediation is not None and "libcairo2-dev libpango1.0-dev pkg-config ffmpeg" in res.remediation
+
+
+def test_native_cairo_pango_windows_skips_pkg_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    res = doctor.check_native_cairo_pango(system="Windows")
+    assert res.status == "pass"
+    assert "prebuilt" in res.detail.lower()
+
+
+@pytest.mark.parametrize(
+    ("system", "expected_fix"),
+    [
+        ("Darwin", "brew install ffmpeg"),
+        ("Linux", "sudo apt-get update && sudo apt-get install -y ffmpeg"),
+        ("Windows", "winget install Gyan.FFmpeg"),
+    ],
+)
+def test_ffmpeg_missing_remediation_per_os(
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    expected_fix: str,
+) -> None:
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    res = doctor.check_ffmpeg_toolchain(system=system)
+    assert res.status == "fail"
+    assert res.remediation == expected_fix
+
+
+def test_ffmpeg_missing_required_filter_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def fake_run(args: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        if "-version" in args:
+            return subprocess.CompletedProcess(args, 0, "ffmpeg version 7.1\n", "")
+        if "-encoders" in args:
+            return subprocess.CompletedProcess(args, 0, " V..... libx264\n A..... aac\n", "")
+        if "-filters" in args:
+            # Deliberately omit sidechaincompress
+            return subprocess.CompletedProcess(args, 0, " loudnorm eq adelay acrossfade\n", "")
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+    monkeypatch.setattr(doctor, "_run_cmd", fake_run)
+    res = doctor.check_ffmpeg_toolchain(system="Linux")
+    assert res.status == "fail"
+    assert "sidechaincompress" in res.detail
+
+
+def test_platform_python_uv_missing_uv_and_bad_python(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    res, uv_ver = doctor.check_platform_python_uv(
+        system="Windows",
+        arch="AMD64",
+        python_version_info=(3, 10, 12),
+        venv_path=tmp_path / "venv",
+    )
+    assert res.status == "fail"
+    assert uv_ver is None
+    assert "winget install astral-sh.uv" in (res.remediation or "")
+    assert "3.10.12" in res.detail
+
+
+def test_browser_preflight_snap_warning_and_missing_fail(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(doctor, "_probe_playwright_headless_shell", lambda system: None)
+
+    monkeypatch.setattr(doctor, "_probe_system_browsers", lambda system: ("/snap/bin/chromium", True))
+    warn_res = doctor.check_browser_playwright(
+        system="Linux",
+        mode="preflight",
+        plugin_root=tmp_path,
+        venv_path=tmp_path / "venv",
+    )
+    assert warn_res.status == "warn"
+    assert "Snap" in warn_res.detail
+
+    monkeypatch.setattr(doctor, "_probe_system_browsers", lambda system: (None, False))
+    fail_res = doctor.check_browser_playwright(
+        system="Linux",
+        mode="preflight",
+        plugin_root=tmp_path,
+        venv_path=tmp_path / "venv",
+    )
+    assert fail_res.status == "fail"
+    assert "playwright install chromium-headless-shell" in (fail_res.remediation or "")
+
+
+def test_gemini_api_key_masked_and_never_leaked(monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = "AIzaSyTEST_SUPER_SECRET_KEY_NEVER_PRINT_999"
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
+
+    res = doctor.check_gemini_api_key(system="Linux", mode="preflight")
+    assert res.status == "pass"
+    assert f"SET (len={len(secret)})" in res.detail
+    assert secret not in res.detail
+    assert secret[:12] not in res.detail
+    assert secret[-12:] not in res.detail
+
+    # Also verify subprocess stdout & stderr never contain the key in JSON or human mode
+    for extra_args in (["--preflight", "--json"], ["--preflight"]):
+        proc = subprocess.run(
+            [sys.executable, str(DOCTOR_PATH), *extra_args],
+            env={**os.environ, "GEMINI_API_KEY": secret},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0
+        combined = proc.stdout + proc.stderr
+        assert secret not in combined
+        assert secret[:10] not in combined
+        assert f"SET (len={len(secret)})" in proc.stdout
+
+
+def test_gemini_api_key_unset_behavior(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    preflight_res = doctor.check_gemini_api_key(system="Linux", mode="preflight")
+    assert preflight_res.status == "warn"
+    assert "Stages 0-2" in preflight_res.detail
+    assert "Paid-tier" in (preflight_res.remediation or "")
+
+    full_res = doctor.check_gemini_api_key(system="Linux", mode="full")
+    assert full_res.status == "fail"
+    assert "Paid-tier" in (full_res.remediation or "")
+
+
+def test_bundled_fonts_detects_missing_files(tmp_path: Path) -> None:
+    fonts_dir = tmp_path / "assets" / "fonts"
+    fonts_dir.mkdir(parents=True)
+    # Create only one file; others missing
+    (fonts_dir / "cmunrm.ttf").write_bytes(b"fake")
+
+    res = doctor.check_bundled_fonts(plugin_root=tmp_path)
+    assert res.status == "fail"
+    assert "Inter-Regular.ttf" in res.detail
+    assert "OFL-CMU.txt" in res.detail
+
+
+def test_tex_free_info_passes_with_or_without_latex(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    without_tex = doctor.check_tex_free_info()
+    assert without_tex.status == "pass"
+    assert "NOT required" in without_tex.detail
+
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/latex" if name == "latex" else None)
+    with_tex = doctor.check_tex_free_info()
+    assert with_tex.status == "pass"
+    assert "escape hatch" in with_tex.detail
+
+
+def test_live_preflight_json_via_uv_no_project(tmp_path: Path) -> None:
+    """Live smoke test: runs via `uv run --no-project` with TeX stripped and creates no .venv."""
+    env = {
+        **os.environ,
+        "PATH": _path_without_latex(),
+        "UV_PROJECT_ENVIRONMENT": str(tmp_path / "ctl-venv"),
+    }
+    env.pop("GEMINI_API_KEY", None)
+
+    proc = subprocess.run(
+        ["uv", "run", "--no-project", "python", str(DOCTOR_PATH), "--preflight", "--json"],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    payload = json.loads(proc.stdout)
+
+    assert payload["status"] == "ok"
+    assert payload["mode"] == "preflight"
+    assert Path(payload["plugin_root"]).resolve() == REPO_ROOT.resolve()
+    assert payload["venv_path"] == str(tmp_path / "ctl-venv")
+
+    checks_by_id = {c["id"]: c for c in payload["checks"]}
+    assert checks_by_id["platform_python_uv"]["status"] == "pass"
+    assert checks_by_id["ffmpeg_toolchain"]["status"] == "pass"
+    assert checks_by_id["native_cairo_pango"]["status"] == "pass"
+    assert checks_by_id["browser_playwright"]["status"] in ("pass", "warn")
+    assert checks_by_id["gemini_api_key"]["status"] == "warn"
+    assert checks_by_id["bundled_fonts"]["status"] == "pass"
+    assert checks_by_id["tex_free_info"]["status"] == "pass"
+    assert "python_runtime_smoke" not in checks_by_id
+
+    # Must NOT create .venv inside repo root or tmp_path/ctl-venv
+    assert not (REPO_ROOT / ".venv").exists()
+    assert not (tmp_path / "ctl-venv").exists()
+
+
+def test_live_full_json_smoke_without_latex() -> None:
+    """Live full-mode smoke test inside synced venv with TeX stripped and dummy API key."""
+    sentinel = "DUMMY_TEST_API_KEY_FOR_FULL_DOCTOR_SMOKE"
+    env = {
+        **os.environ,
+        "PATH": _path_without_latex(),
+        "GEMINI_API_KEY": sentinel,
+    }
+    proc = subprocess.run(
+        [sys.executable, str(DOCTOR_PATH), "--full", "--json"],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
+    assert sentinel not in proc.stdout
+    assert sentinel not in proc.stderr
+
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "ok"
+    assert payload["mode"] == "full"
+    checks_by_id = {c["id"]: c for c in payload["checks"]}
+    assert checks_by_id["python_runtime_smoke"]["status"] == "pass"
+    assert checks_by_id["browser_playwright"]["status"] in ("pass", "warn")
+    assert checks_by_id["gemini_api_key"]["status"] == "pass"
+    assert checks_by_id["tex_free_info"]["status"] == "pass"

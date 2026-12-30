@@ -1,0 +1,46 @@
+[project]
+name = "chapter-to-lecture-runtime"
+version = "0.1.0"
+description = "Internal uv-managed Python runtime for the chapter-to-lecture Antigravity Plugin (no standalone CLI)"
+requires-python = ">=3.11,<3.15"
+license = "MIT"
+dependencies = [
+  "manim[typst]==0.22.1",
+  "tex2typst>=0.1.7",
+  "d2lang>=0.12.1",
+  "matplotlib>=3.11",
+  "seaborn>=0.13",
+  "playwright>=1.66",
+  "jinja2>=3.1",
+  "google-genai>=3.0",
+  "pillow>=11.0",
+  "pydantic>=2.10",
+  "pypdfium2>=4.30",
+  "pygments>=2.19",
+]
+
+[project.optional-dependencies]
+local-align = [
+  "faster-whisper>=1.1",
+  "torchaudio>=2.5",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "ruff>=0.9",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+  "live_gemini: opt-in live Gemini API tests requiring GEMINI_API_KEY",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

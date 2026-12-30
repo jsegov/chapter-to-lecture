@@ -1,0 +1,54 @@
+# Private textbook captures & generated lecture workspaces (NEVER commit copyrighted pages!)
+lectures/
+workspace/
+inputs/
+01_ingested/
+02_pedagogy/
+03_audio/
+04_scenes/
+05_output/
+book_memory.json
+project.json
+qa_contact_sheet.png
+*.anchors.json
+
+# Raw book photos, PDFs, audio, video & subtitle outputs
+*.heic
+*.HEIC
+*.jpg
+*.JPG
+*.jpeg
+*.JPEG
+*.webp
+*.WEBP
+*.pdf
+*.PDF
+*.mp4
+*.mkv
+*.mov
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.srt
+*.vtt
+*.ffmetadata
+.manim_media/
+media/
+
+# Python, uv & test caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Secrets & OS metadata
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

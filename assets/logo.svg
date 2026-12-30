@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Chapter-to-Lecture Logo">
+  <defs>
+    <linearGradient id="ctl-bg" x1="24" y1="24" x2="232" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#161B22"/>
+      <stop offset="100%" stop-color="#0D1117"/>
+    </linearGradient>
+    <linearGradient id="ctl-wave" x1="60" y1="168" x2="196" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#58C4DD"/>
+      <stop offset="55%" stop-color="#5CD0B3"/>
+      <stop offset="100%" stop-color="#FFFF00"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded icon surface with ~10% transparent outer padding, legible on light & dark UI -->
+  <rect x="24" y="24" width="208" height="208" rx="44" fill="url(#ctl-bg)" stroke="#30363D" stroke-width="6"/>
+  <!-- Stylized open textbook pages (left & right arcs) -->
+  <path d="M58 172 C76 164, 104 164, 128 176 C152 164, 180 164, 198 172" fill="none" stroke="#BBBBBB" stroke-width="6" stroke-linecap="round"/>
+  <path d="M58 172 L58 92 C76 84, 104 84, 128 96 L128 176" fill="none" stroke="#58C4DD" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M198 172 L198 92 C180 84, 152 84, 128 96" fill="none" stroke="#5CD0B3" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Page lines on left page representing chapter text -->
+  <line x1="74" y1="112" x2="112" y2="116" stroke="#BBBBBB" stroke-width="5" stroke-linecap="round" opacity="0.85"/>
+  <line x1="74" y1="130" x2="112" y2="134" stroke="#BBBBBB" stroke-width="5" stroke-linecap="round" opacity="0.65"/>
+  <line x1="74" y1="148" x2="104" y2="151" stroke="#BBBBBB" stroke-width="5" stroke-linecap="round" opacity="0.45"/>
+  <!-- Play triangle on right page representing animated lecture transformation -->
+  <polygon points="148,110 184,132 148,154" fill="#FFFF00"/>
+  <!-- Subtle mathematical curve arching above book -->
+  <path d="M68 74 Q128 42 188 74" fill="none" stroke="url(#ctl-wave)" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="188" cy="74" r="7" fill="#FFFF00"/>
+</svg>
