@@ -1,0 +1,686 @@
+"""Real local FFmpeg end-to-end integration tests for scripts/assemble.py ($0 API spend)."""
+
+from __future__ import annotations
+
+import array
+import json
+import math
+import re
+import subprocess
+import sys
+import wave
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "skills" / "chapter-to-lecture" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import assemble
+import schemas
+
+SAMPLE_SHA = "sha256:" + "a" * 64
+
+
+def _make_canonical_scene_mp4(
+    out_path: Path,
+    *,
+    duration_s: float,
+    color: str = "0x102030",
+    fps: int = 30,
+    width: int = 1920,
+    height: int = 1080,
+) -> Path:
+    """Synthesize a canonical silent H.264 scene MP4 matching render_scene.py's stream spec."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    timescale = 30000 if fps == 30 else 15000
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"color=c={color}:s={width}x{height}:r={fps}:d={duration_s:.6f}",
+        "-vf",
+        "format=yuv420p",
+        "-r",
+        str(fps),
+        "-fps_mode",
+        "cfr",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "23",
+        "-profile:v",
+        "high",
+        "-level",
+        "4.1",
+        "-g",
+        str(fps * 2),
+        "-keyint_min",
+        str(fps * 2),
+        "-sc_threshold",
+        "0",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-colorspace",
+        "bt709",
+        "-video_track_timescale",
+        str(timescale),
+        "-an",
+        str(out_path),
+    ]
+    subprocess.run(cmd, check=True, capture_output=True)
+    return out_path
+
+
+def _make_speech_wav_24k(
+    out_path: Path,
+    *,
+    duration_s: float,
+    amplitude: float = 0.25,
+    base_freq: float = 190.0,
+) -> Path:
+    """Write a realistic multi-harmonic 24 kHz mono 16-bit speech-like RIFF WAV."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sr = 24_000
+    nframes = round(duration_s * sr)
+    samples = array.array("h")
+    peak = int(32767 * amplitude)
+    for i in range(nframes):
+        t = i / float(sr)
+        # Syllabic amplitude envelope + harmonic voice-band tones (190..1140 Hz)
+        env = 0.65 + 0.35 * math.sin(2.0 * math.pi * 3.5 * t)
+        sig = (
+            0.55 * math.sin(2.0 * math.pi * base_freq * t)
+            + 0.30 * math.sin(2.0 * math.pi * (base_freq * 2.0) * t)
+            + 0.15 * math.sin(2.0 * math.pi * (base_freq * 3.5) * t)
+        )
+        samples.append(int(max(-32767, min(32767, peak * env * sig))))
+    if sys.byteorder == "big":
+        samples.byteswap()
+    with wave.open(str(out_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(samples.tobytes())
+    return out_path
+
+
+def _make_music_bed_48k(out_path: Path, *, duration_s: float) -> Path:
+    """Write a 48 kHz stereo ambient pad WAV for sidechain ducking integration."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sr = 48_000
+    nframes = round(duration_s * sr)
+    samples = array.array("h")
+    amp = int(32767 * 0.12)
+    for i in range(nframes):
+        t = i / float(sr)
+        left = int(
+            amp
+            * (0.6 * math.sin(2 * math.pi * 220.0 * t) + 0.4 * math.sin(2 * math.pi * 329.63 * t))
+        )
+        right = int(
+            amp
+            * (0.6 * math.sin(2 * math.pi * 261.63 * t) + 0.4 * math.sin(2 * math.pi * 392.0 * t))
+        )
+        samples.append(left)
+        samples.append(right)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    with wave.open(str(out_path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(samples.tobytes())
+    return out_path
+
+
+def _caption_words(text: str, start_s: float, end_s: float) -> list[dict[str, Any]]:
+    toks = text.split()
+    step = (end_s - start_s) / max(1, len(toks))
+    return [
+        {
+            "text": tok,
+            "start_s": round(start_s + i * step, 6),
+            "end_s": round(start_s + (i + 1) * step, 6),
+        }
+        for i, tok in enumerate(toks)
+    ]
+
+
+def _word_timings(text: str, start_s: float, end_s: float) -> list[dict[str, Any]]:
+    toks = text.split()
+    step = (end_s - start_s) / max(1, len(toks))
+    return [
+        {
+            "word": tok,
+            "start_s": round(start_s + i * step, 6),
+            "end_s": round(start_s + (i + 1) * step, 6),
+        }
+        for i, tok in enumerate(toks)
+    ]
+
+
+def _build_two_scene_workspace(
+    tmp_path: Path,
+    *,
+    overrun_s: float = 0.5,
+    scene2_color_graded: bool = True,
+) -> Path:
+    """Build a complete 2-scene synthetic workspace: 5.0s (+overrun) + 5.0s = 10.5s total."""
+    ws = tmp_path / "ch04_integration"
+    ws.mkdir(parents=True)
+    now = datetime(2026, 12, 30, 0, 0, 0, tzinfo=UTC)
+    schemas.save_project_manifest(
+        schemas.ProjectManifest(
+            book_id="evals_for_ai_engineers",
+            chapter_id="ch04_eval",
+            chapter_title="Collaborative Evaluation Practices",
+            created_at=now,
+            updated_at=now,
+        ),
+        ws / "project.json",
+    )
+
+    s1_id = "scene_01_trace23_hook"
+    s2_id = "scene_02_kappa_trap"
+
+    s1_spoken_b1 = "Trace twenty three splits three expert engineers on a duplex pitch."
+    s1_cap_b1 = "Trace #23 splits three expert engineers on a duplex pitch."
+    s1_spoken_b2 = "Two say pass <short pause> and one says fail, so who is right?"
+    s1_cap_b2 = "Two say Pass and one says Fail, so who is right?"
+
+    s2_spoken_b1 = (
+        "Now suppose ninety-five percent pass: Cohens kappa exposes how much agreement "
+        "comes purely from chance."
+    )
+    s2_cap_b1 = (
+        "Now suppose 95% pass: Cohen's κ exposes how much agreement comes purely from chance."
+    )
+
+    sb = schemas.DirectorStoryboard.model_validate(
+        {
+            "schema_version": "1.0",
+            "book_id": "evals_for_ai_engineers",
+            "chapter_id": "ch04_eval",
+            "lesson_id": "ch04_vertical_slice",
+            "title": "Chapter 4: Collaborative Evaluation Practices",
+            "running_example": "Trace #23",
+            "target_duration_sec": 120,
+            "is_vertical_slice": True,
+            "scenes": [
+                {
+                    "scene_id": s1_id,
+                    "scene_index": 1,
+                    "act": "act1_hook",
+                    "title": "Trace #23 Hook",
+                    "chapter_marker_label": "Trace #23: Why Engineers Disagree",
+                    "music_mood": "curiosity",
+                    "visual_modality": "manim_card",
+                    "estimated_duration_sec": 5.0,
+                    "active_palette_keys": ["BLUE", "RED"],
+                    "source_grounding": {"source_pages": [56]},
+                    "canvas_entry_state": "blank",
+                    "canvas_exit_state": "trace_card",
+                    "audio_manifest_ref": f"03_audio/{s1_id}_audio_manifest.json",
+                    "beats": [
+                        {
+                            "beat_id": "s01_b01",
+                            "tts_chunk_id": "s01_chunk_01",
+                            "pedagogical_intent": "Introduce Trace #23",
+                            "audio_track": {
+                                "spoken_text": s1_spoken_b1,
+                                "caption_text": s1_cap_b1,
+                                "style_cue": "puzzle",
+                                "visual_hold_s": 0.5,
+                                "pause_and_ponder": False,
+                                "estimated_speech_sec": 2.0,
+                            },
+                            "visual_track": {
+                                "on_screen_text_max_words": 8,
+                                "visual_events": [{"trigger": "beat_start", "action": "FadeIn"}],
+                            },
+                        },
+                        {
+                            "beat_id": "s01_b02",
+                            "tts_chunk_id": "s01_chunk_01",
+                            "pedagogical_intent": "Pose disagreement",
+                            "audio_track": {
+                                "spoken_text": s1_spoken_b2,
+                                "caption_text": s1_cap_b2,
+                                "style_cue": "puzzle",
+                                "visual_hold_s": 0.5,
+                                "pause_and_ponder": False,
+                                "estimated_speech_sec": 2.0,
+                            },
+                            "visual_track": {
+                                "on_screen_text_max_words": 8,
+                                "visual_events": [{"trigger": "beat_start", "action": "Highlight"}],
+                            },
+                        },
+                    ],
+                },
+                {
+                    "scene_id": s2_id,
+                    "scene_index": 2,
+                    "act": "act4_formalism_reveal",
+                    "title": "Cohen's Kappa",
+                    "chapter_marker_label": "The Skewed-Label Trap & Cohen's Kappa",
+                    "music_mood": "derivation",
+                    "visual_modality": "manim",
+                    "estimated_duration_sec": 5.0,
+                    "active_palette_keys": ["YELLOW", "TEAL"],
+                    "source_grounding": {"source_pages": [62]},
+                    "canvas_entry_state": "blank",
+                    "canvas_exit_state": "kappa_formula",
+                    "audio_manifest_ref": f"03_audio/{s2_id}_audio_manifest.json",
+                    "beats": [
+                        {
+                            "beat_id": "s02_b01",
+                            "tts_chunk_id": "s02_chunk_01",
+                            "pedagogical_intent": "Reveal kappa with Pause & Ponder",
+                            "audio_track": {
+                                "spoken_text": s2_spoken_b1,
+                                "caption_text": s2_cap_b1,
+                                "style_cue": "wonder",
+                                "visual_hold_s": 1.5,
+                                "pause_and_ponder": True,
+                                "estimated_speech_sec": 3.5,
+                            },
+                            "visual_track": {
+                                "on_screen_text_max_words": 10,
+                                "visual_events": [
+                                    {"trigger": "beat_start", "action": "Write formula"}
+                                ],
+                            },
+                        }
+                    ],
+                },
+            ],
+        }
+    )
+    schemas.save_json_atomic(ws / "02_pedagogy" / "director_storyboard.json", sb)
+
+    # Synthesize 24 kHz mono speech WAVs with intentionally different amplitudes (-16 vs -22 dBFS)
+    s1_wav_rel = f"03_audio/{s1_id}/aaaa1111bbbb2222.wav"
+    s2_wav_rel = f"03_audio/{s2_id}/cccc3333dddd4444.wav"
+    _make_speech_wav_24k(ws / s1_wav_rel, duration_s=4.0, amplitude=0.30, base_freq=185.0)
+    _make_speech_wav_24k(ws / s2_wav_rel, duration_s=3.5, amplitude=0.14, base_freq=210.0)
+
+    # Scene 1 audio manifest (planned 5.0s = 150 frames; 2 beats sharing 1 WAV with 0.5s hold after b1)
+    s1_manifest = schemas.SceneAudioManifest.model_validate(
+        {
+            "schema_version": "1.0",
+            "scene_id": s1_id,
+            "fps": 30,
+            "sample_rate": 24000,
+            "total_frames": 150,
+            "total_scene_duration_s": 5.0,
+            "beats": [
+                {
+                    "beat_id": "s01_b01",
+                    "tts_chunk_id": "s01_chunk_01",
+                    "audio_file": s1_wav_rel,
+                    "style_cue": "puzzle",
+                    "chunk_audio_start_s": 0.0,
+                    "chunk_audio_end_s": 2.0,
+                    "chunk_rms_dbfs": -16.0,
+                    "timeline_start_s": 0.0,
+                    "speech_start_s": 0.0,
+                    "speech_end_s": 2.0,
+                    "visual_hold_s": 0.5,
+                    "pause_and_ponder": False,
+                    "timeline_end_s": 2.5,
+                    "spoken_text": s1_spoken_b1,
+                    "caption_text": s1_cap_b1,
+                    "cues": {},
+                    "words": _word_timings(s1_spoken_b1, 0.0, 2.0),
+                    "caption_words": _caption_words(s1_cap_b1, 0.0, 2.0),
+                },
+                {
+                    "beat_id": "s01_b02",
+                    "tts_chunk_id": "s01_chunk_01",
+                    "audio_file": s1_wav_rel,
+                    "style_cue": "puzzle",
+                    "chunk_audio_start_s": 2.0,
+                    "chunk_audio_end_s": 4.0,
+                    "chunk_rms_dbfs": -16.0,
+                    "timeline_start_s": 2.5,
+                    "speech_start_s": 2.5,
+                    "speech_end_s": 4.5,
+                    "visual_hold_s": 0.5,
+                    "pause_and_ponder": False,
+                    "timeline_end_s": 5.0,
+                    "spoken_text": s1_spoken_b2,
+                    "caption_text": s1_cap_b2,
+                    "cues": {},
+                    "words": _word_timings(s1_spoken_b2.replace("<short pause> ", ""), 2.5, 4.5),
+                    "caption_words": _caption_words(s1_cap_b2, 2.5, 4.5),
+                },
+            ],
+        }
+    )
+    schemas.save_json_atomic(ws / "03_audio" / f"{s1_id}_audio_manifest.json", s1_manifest)
+
+    # Scene 2 audio manifest (5.0s = 150 frames; 3.5s speech + 1.5s pause_and_ponder hold)
+    s2_manifest = schemas.SceneAudioManifest.model_validate(
+        {
+            "schema_version": "1.0",
+            "scene_id": s2_id,
+            "fps": 30,
+            "sample_rate": 24000,
+            "total_frames": 150,
+            "total_scene_duration_s": 5.0,
+            "beats": [
+                {
+                    "beat_id": "s02_b01",
+                    "tts_chunk_id": "s02_chunk_01",
+                    "audio_file": s2_wav_rel,
+                    "style_cue": "wonder",
+                    "chunk_audio_start_s": 0.0,
+                    "chunk_audio_end_s": 3.5,
+                    "chunk_rms_dbfs": -22.5,
+                    "timeline_start_s": 0.0,
+                    "speech_start_s": 0.0,
+                    "speech_end_s": 3.5,
+                    "visual_hold_s": 1.5,
+                    "pause_and_ponder": True,
+                    "timeline_end_s": 5.0,
+                    "spoken_text": s2_spoken_b1,
+                    "caption_text": s2_cap_b1,
+                    "cues": {},
+                    "words": _word_timings(s2_spoken_b1, 0.0, 3.5),
+                    "caption_words": _caption_words(s2_cap_b1, 0.0, 3.5),
+                }
+            ],
+        }
+    )
+    schemas.save_json_atomic(ws / "03_audio" / f"{s2_id}_audio_manifest.json", s2_manifest)
+
+    # Render canonical 1080p30 scene clips: Scene 1 is 5.0 + overrun_s (5.5s), Scene 2 is 5.0s
+    s1_actual_dur = 5.0 + overrun_s
+    s1_mp4 = _make_canonical_scene_mp4(
+        ws / "04_scenes" / s1_id / "final_1080p30.mp4",
+        duration_s=s1_actual_dur,
+        color="0x12263A",
+    )
+    s2_mp4 = _make_canonical_scene_mp4(
+        ws / "04_scenes" / s2_id / "final_1080p30.mp4",
+        duration_s=5.0,
+        color="0x1E1B3A",
+    )
+
+    # RenderMeta for both scenes
+    for sid, mp4_path, dur_s, graded in (
+        (s1_id, s1_mp4, s1_actual_dur, True),
+        (s2_id, s2_mp4, 5.0, scene2_color_graded),
+    ):
+        rm = schemas.RenderMeta.model_validate(
+            {
+                "schema_version": "1.0",
+                "scene_id": sid,
+                "quality": "final_1080p30",
+                "artifact_path": f"04_scenes/{sid}/final_1080p30.mp4",
+                "code_hash": SAMPLE_SHA,
+                "render_input_hash": SAMPLE_SHA,
+                "mp4_sha256": schemas.file_sha256(mp4_path),
+                "color_graded": graded,
+                "saturation": 1.30 if graded else 1.0,
+                "stream_spec": {
+                    "codec": "h264",
+                    "profile": "High",
+                    "level": 41,
+                    "width": 1920,
+                    "height": 1080,
+                    "fps": 30.0,
+                    "pix_fmt": "yuv420p",
+                    "video_track_timescale": 30000,
+                    "color_space": "bt709",
+                    "has_audio": False,
+                    "duration_s": dur_s,
+                    "frame_count": round(dur_s * 30),
+                },
+                "geometry_passed": True,
+                "geometry_error_count": 0,
+                "has_timing_overrun": sid == s1_id and overrun_s > 0.0,
+                "max_overrun_s": overrun_s if sid == s1_id else 0.0,
+                "contact_sheet_paths": [],
+                "render_wall_s": 1.2,
+            }
+        )
+        schemas.save_json_atomic(ws / "04_scenes" / sid / "render_meta.json", rm)
+
+    # ActualBeatOffsets for Scene 1: beat 1 overruns by `overrun_s`, shifting beat 2 by +overrun_s!
+    if overrun_s > 0.0:
+        offsets = schemas.ActualBeatOffsets.model_validate(
+            {
+                "schema_version": "1.0",
+                "scene_id": s1_id,
+                "fps": 30,
+                "planned_total_s": 5.0,
+                "actual_total_s": s1_actual_dur,
+                "has_overrun": True,
+                "total_overrun_s": overrun_s,
+                "max_overrun_s": overrun_s,
+                "beats": [
+                    {
+                        "beat_id": "s01_b01",
+                        "planned_start_s": 0.0,
+                        "planned_end_s": 2.5,
+                        "actual_start_s": 0.0,
+                        "actual_end_s": 2.5 + overrun_s,
+                        "overrun_s": overrun_s,
+                        "cue_misses": [],
+                    },
+                    {
+                        "beat_id": "s01_b02",
+                        "planned_start_s": 2.5,
+                        "planned_end_s": 5.0,
+                        "actual_start_s": 2.5 + overrun_s,
+                        "actual_end_s": 5.0 + overrun_s,
+                        "overrun_s": 0.0,
+                        "cue_misses": [],
+                    },
+                ],
+            }
+        )
+        schemas.save_json_atomic(ws / "04_scenes" / s1_id / "actual_beat_offsets.json", offsets)
+
+    # 48 kHz stereo ambient music bed matching total 10.5s duration
+    _make_music_bed_48k(ws / "03_audio" / "music_bed_48k.wav", duration_s=s1_actual_dur + 5.0)
+    return ws
+
+
+def _measure_mp4_loudness(mp4_path: Path) -> dict[str, Any]:
+    proc = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-i",
+            str(mp4_path),
+            "-af",
+            "loudnorm=I=-14:TP=-1.0:LRA=11:print_format=json",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return assemble.parse_loudnorm_json(proc.stderr)
+
+
+def _parse_srt_cues(srt_text: str) -> list[tuple[float, float, list[str]]]:
+    def _ts_to_s(ts: str) -> float:
+        h, m, rest = ts.split(":")
+        s, ms = rest.split(",")
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", srt_text.strip()) if b.strip()]
+    out: list[tuple[float, float, list[str]]] = []
+    for blk in blocks:
+        lines = blk.splitlines()
+        assert len(lines) >= 3
+        start_str, end_str = [p.strip() for p in lines[1].split("-->")]
+        out.append((_ts_to_s(start_str), _ts_to_s(end_str), lines[2:]))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 1. Full 10.5s Mastered 1080p30 MP4 Integration Test (Real FFmpeg, $0)
+# ---------------------------------------------------------------------------
+
+
+def test_assemble_end_to_end_10_5s_mastered_mp4(tmp_path: Path) -> None:
+    ws = _build_two_scene_workspace(tmp_path, overrun_s=0.5, scene2_color_graded=True)
+
+    rc = assemble.main(["--workspace", str(ws), "--quality", "final"])
+    assert rc == 0
+
+    out_mp4 = ws / "05_output" / "lecture_final.mp4"
+    srt_path = ws / "05_output" / "captions.srt"
+    vtt_path = ws / "05_output" / "captions.vtt"
+    ffmeta_path = ws / "05_output" / "chapters.ffmetadata"
+    report_path = ws / "05_output" / "assembly_report.json"
+
+    assert out_mp4.is_file()
+    assert srt_path.is_file()
+    assert vtt_path.is_file()
+    assert ffmeta_path.is_file()
+    assert report_path.is_file()
+
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    # Lossless -c:v copy fast path MUST be taken!
+    assert report["used_stream_copy"] is True
+    assert report["fallback_reasons"] == []
+    assert report["music_enabled"] is True
+    assert report["total_frames"] == 315  # 165 + 150 = 315 frames @ 30fps = 10.5s
+    assert abs(report["total_duration_s"] - 10.5) < 1e-4
+
+    # Verify sample-exact adelay=<N>S:all=1 for shifted Beat 2 in Scene 1!
+    # Beat 2 planned start = 2.5s, shifted by +0.5s overrun -> 3.0s = frame 90 -> 90 * 1600 = 144000S
+    s1_placements = report["voice_placements"][0]["placements"]
+    assert len(s1_placements) == 2
+    assert s1_placements[0]["adelay_expr"] == "0S:all=1"
+    assert s1_placements[1]["start_frame"] == 90
+    assert s1_placements[1]["adelay_expr"] == "144000S:all=1"
+
+    # Verify real ffprobe streams & embedded chapters
+    probe = json.loads(
+        subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-print_format",
+                "json",
+                "-show_streams",
+                "-show_chapters",
+                "-show_format",
+                str(out_mp4),
+            ],
+            text=True,
+        )
+    )
+    streams = probe["streams"]
+    v_stream = next(s for s in streams if s["codec_type"] == "video")
+    a_stream = next(s for s in streams if s["codec_type"] == "audio")
+    s_stream = next(s for s in streams if s["codec_type"] == "subtitle")
+
+    assert v_stream["codec_name"] == "h264"
+    assert int(v_stream["width"]) == 1920
+    assert int(v_stream["height"]) == 1080
+    assert v_stream["r_frame_rate"] == "30/1"
+    assert v_stream["pix_fmt"] == "yuv420p"
+    assert abs(float(v_stream["duration"]) - 10.5) <= 0.05
+
+    assert a_stream["codec_name"] == "aac"
+    assert int(a_stream["sample_rate"]) == 48_000
+    assert int(a_stream["channels"]) == 2
+    assert abs(float(v_stream["duration"]) - float(a_stream["duration"])) <= 0.15
+
+    assert s_stream["codec_name"] == "mov_text"
+
+    # 2 embedded chapters shifted accurately by Scene 1's 0.5s overrun (0..5500ms, 5500..10500ms)
+    chapters = probe["chapters"]
+    assert len(chapters) == 2
+    assert int(chapters[0]["start"]) == 0
+    assert int(chapters[0]["end"]) == 5500
+    assert int(chapters[1]["start"]) == 5500
+    assert int(chapters[1]["end"]) == 10500
+    assert chapters[0]["tags"]["title"] == "Trace #23: Why Engineers Disagree"
+    assert chapters[1]["tags"]["title"] == "The Skewed-Label Trap & Cohen's Kappa"
+
+    # Verify loudness via real FFmpeg EBU R128 measurement: -14 +- 1.0 LUFS, TP <= -1.0 dBTP!
+    loudness = _measure_mp4_loudness(out_mp4)
+    measured_i = float(loudness["input_i"])
+    measured_tp = float(loudness["input_tp"])
+    assert -15.0 <= measured_i <= -13.0, f"Measured LUFS {measured_i} outside [-15, -13]"
+    assert measured_tp <= -0.9, f"Measured True Peak {measured_tp} > -0.9 dBTP"
+
+    # Verify clean captions (.srt and .vtt): <=42 chars/line, <=2 lines, zero scene-cut straddling
+    srt_text = srt_path.read_text(encoding="utf-8")
+    vtt_text = vtt_path.read_text(encoding="utf-8")
+    assert vtt_text.startswith("WEBVTT\n\n")
+    assert "<short pause>" not in srt_text
+    assert "Cohens" not in srt_text
+    assert "Trace #23" in srt_text
+    assert "95%" in srt_text
+    assert "κ" in srt_text
+
+    parsed_cues = _parse_srt_cues(srt_text)
+    assert len(parsed_cues) >= 3
+    for start_s, end_s, lines in parsed_cues:
+        assert 1 <= len(lines) <= 2
+        for line in lines:
+            assert len(line) <= 42, f"Caption line exceeds 42 chars: {line!r}"
+        # Must NEVER straddle Scene 1 -> Scene 2 cut at t = 5.5s!
+        assert not (start_s < 5.5 < end_s), f"Cue straddles scene cut at 5.5s: {start_s}..{end_s}"
+
+    # Verify project.json was updated with assembly_final stage record
+    proj = schemas.load_project_manifest(ws / "project.json")
+    assert proj.stages.assembly_final.status == "done"
+    assert proj.stages.assembly_final.artifact_path == "05_output/lecture_final.mp4"
+
+
+# ---------------------------------------------------------------------------
+# 2. `--strict-timing` Rejects Severe Overrun (> 2.0s)
+# ---------------------------------------------------------------------------
+
+
+def test_assemble_strict_timing_rejects_severe_overrun(tmp_path: Path) -> None:
+    ws = _build_two_scene_workspace(tmp_path, overrun_s=2.5)
+    rc = assemble.main(["--workspace", str(ws), "--quality", "final", "--strict-timing"])
+    assert rc == assemble.EXIT_VALIDATION_ERROR
+
+
+# ---------------------------------------------------------------------------
+# 3. `--no-music` & `--no-ponder-chime` Clean Voice-Only Path + Defensive Fallback
+# ---------------------------------------------------------------------------
+
+
+def test_assemble_voice_only_and_ungraded_fallback(tmp_path: Path) -> None:
+    ws = _build_two_scene_workspace(tmp_path, overrun_s=0.0, scene2_color_graded=False)
+    rc = assemble.main(
+        ["--workspace", str(ws), "--quality", "final", "--no-music", "--no-ponder-chime"]
+    )
+    assert rc == 0
+
+    report = json.loads((ws / "05_output" / "assembly_report.json").read_text(encoding="utf-8"))
+    assert report["music_enabled"] is False
+    assert report["ponder_chime_enabled"] is False
+    # Scene 2 had color_graded=False -> defensive single-pass normalizing fallback triggered
+    assert report["used_stream_copy"] is False
+    assert any("color_graded" in r for r in report["fallback_reasons"])
+    assert (ws / "05_output" / "lecture_final.mp4").is_file()

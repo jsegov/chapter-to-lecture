@@ -1,0 +1,1894 @@
+"""Stage 6: Overrun-reconciled, sample-exact FFmpeg audio mastering & lossless MP4 assembly.
+
+Implements the locked v1 mastering and muxing pipeline for ``chapter-to-lecture``:
+  - Stage 0: Reconciles optional ``04_scenes/<scene_id>/actual_beat_offsets.json``
+    and anchors global scene offsets strictly in integer frames
+    (``48000 / 30 = 1600`` samples/frame in final; ``48000 / 15 = 3200`` in draft).
+  - Stage 1: Builds per-scene frame-locked voice stems (clamped ``±4 dB`` RMS
+    pre-matching, 15 ms ``qsin`` micro-fades, 48 kHz stereo ``soxr`` upsampling
+    with ``swr`` fallback, sample-exact ``adelay=<start_frame*spf>S:all=1``) and
+    losslessly concatenates ``03_audio/voice_master_48k.wav``.
+  - Stage 2: Applies 80 Hz HPF + light vocal compression, optional music bus
+    conditioning (60 Hz HPF, 12 kHz LPF, ``-3 dB`` vocal-pocket EQ @ 2.5 kHz,
+    ``-14 dB`` trim, slow-release ``sidechaincompress`` ``attack=150:release=1000``),
+    and optional procedural Pause & Ponder diegetic chime.
+  - Stage 3: Mandatory two-pass linear ``loudnorm``
+    (``I=-14:TP=-1.0:LRA=11:linear=true``) into ``03_audio/master_audio.m4a``.
+  - Stage 4: Generates clean ``05_output/captions.{srt,vtt}`` strictly from
+    ``caption_text`` / ``caption_words[]`` (``<=42`` chars/line, ``<=2`` lines,
+    never straddling scene cuts or visual holds) and GOP-aligned
+    ``05_output/chapters.ffmetadata``.
+  - Stage 5: Runs ``ffprobe`` stream parity check, performs single-command lossless
+    ``-c:v copy`` concat & mux (``-c:s mov_text -map_chapters 2 -movflags +faststart``)
+    into ``05_output/lecture_final.mp4`` (or ``lecture_draft.mp4``), validates the
+    muxed output, writes ``05_output/assembly_report.json``, and atomically updates
+    ``project.json``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import array
+import json
+import logging
+import math
+import re
+import statistics
+import subprocess
+import sys
+import time
+import wave
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import ValidationError
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import schemas
+
+logger = logging.getLogger("chapter_to_lecture.assemble")
+
+EXIT_OK = 0
+EXIT_RUNTIME_ERROR = 1
+EXIT_VALIDATION_ERROR = 2
+
+MASTER_SAMPLE_RATE = 48_000
+MASTER_CHANNELS = 2
+MINOR_OVERRUN_TOTAL_S = 2.0
+MINOR_OVERRUN_BEAT_S = 1.5
+CAPTION_MAX_LINE_LEN = 42
+CAPTION_MAX_LINES = 2
+CAPTION_GAP_SPLIT_S = 0.70
+CAPTION_MAX_DURATION_S = 5.0
+CAPTION_MIN_DURATION_S = 0.80
+
+
+class StrictTimingError(RuntimeError):
+    """Raised when ``--strict-timing`` rejects severe overruns or frame mismatches."""
+
+
+class AssemblyInputError(FileNotFoundError):
+    """Raised when required scene clips or audio manifests are missing."""
+
+
+# ---------------------------------------------------------------------------
+# Reconciled Timeline Data Structures
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class VideoStreamProbe:
+    path: Path
+    codec_name: str
+    profile: str
+    pix_fmt: str
+    width: int
+    height: int
+    r_frame_rate: str
+    fps: float
+    time_base: str
+    color_primaries: str
+    nb_frames: int
+    duration_s: float
+    has_audio: bool
+
+
+@dataclass
+class ReconciledBeat:
+    beat_id: str
+    tts_chunk_id: str
+    audio_file: str
+    style_cue: str
+    chunk_audio_start_s: float
+    chunk_audio_end_s: float
+    chunk_rms_dbfs: float | None
+    planned_timeline_start_s: float
+    planned_timeline_end_s: float
+    effective_timeline_start_s: float
+    effective_timeline_end_s: float
+    effective_speech_start_s: float
+    effective_speech_end_s: float
+    visual_hold_s: float
+    pause_and_ponder: bool
+    overrun_s: float
+    delta_s: float
+    spoken_text: str
+    caption_text: str
+    cues: dict[str, float]
+    words: list[schemas.WordTiming]
+    caption_words: list[schemas.CaptionWordTiming]
+    cue_misses: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class ReconciledScene:
+    scene: schemas.StoryboardScene
+    audio_manifest: schemas.SceneAudioManifest
+    video_probe: VideoStreamProbe
+    render_meta: schemas.RenderMeta | None
+    has_overrun: bool
+    total_overrun_s: float
+    max_overrun_s: float
+    scene_frames: int
+    global_start_frame: int
+    global_end_frame: int
+    fps: int
+    beats: list[ReconciledBeat]
+
+    @property
+    def global_start_s(self) -> float:
+        return self.global_start_frame / float(self.fps)
+
+    @property
+    def global_end_s(self) -> float:
+        return self.global_end_frame / float(self.fps)
+
+
+@dataclass
+class ReconciledTimeline:
+    quality: Literal["final", "draft"]
+    fps: int
+    samples_per_frame: int
+    total_frames: int
+    scenes: list[ReconciledScene]
+    warnings: list[str] = field(default_factory=list)
+    overrun_audit: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def total_samples(self) -> int:
+        return self.total_frames * self.samples_per_frame
+
+    @property
+    def total_duration_s(self) -> float:
+        return self.total_frames / float(self.fps)
+
+
+@dataclass(frozen=True)
+class VoicePlacement:
+    audio_path: Path
+    trim_start_s: float
+    trim_end_s: float
+    gain_db: float
+    start_frame: int
+    delay_samples: int
+    beat_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CaptionCue:
+    index: int
+    start_s: float
+    end_s: float
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ChapterMarker:
+    title: str
+    start_frame: int
+    end_frame: int
+    start_ms: int
+    end_ms: int
+
+
+# ---------------------------------------------------------------------------
+# FFmpeg / FFprobe Utilities
+# ---------------------------------------------------------------------------
+
+
+def _run_cmd(cmd: list[str], *, capture_stderr: bool = True) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        cmd,
+        capture_output=capture_stderr,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        stderr_tail = (proc.stderr or "").strip()[-2000:]
+        raise RuntimeError(
+            f"Command failed (exit {proc.returncode}): {' '.join(cmd[:8])} ...\n{stderr_tail}"
+        )
+    return proc
+
+
+def detect_soxr_support() -> bool:
+    """Check whether installed FFmpeg supports ``aresample=resampler=soxr``."""
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-h", "filter=aresample"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and "soxr" in (proc.stdout + proc.stderr).lower():
+            return True
+    except OSError:
+        return False
+    return False
+
+
+def _parse_fraction(frac: str) -> float:
+    if "/" in frac:
+        num, den = frac.split("/", 1)
+        d = float(den)
+        return float(num) / d if d != 0 else 0.0
+    return float(frac)
+
+
+def probe_video_clip(path: Path, expected_fps: int) -> VideoStreamProbe:
+    """Probe a rendered scene clip via ``ffprobe``."""
+    if not path.is_file():
+        raise AssemblyInputError(f"Rendered scene video not found: {path}")
+
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_streams",
+        "-show_format",
+        "-count_packets",
+        str(path),
+    ]
+    proc = _run_cmd(cmd)
+    data = json.loads(proc.stdout)
+    streams = data.get("streams") or []
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if v_stream is None:
+        raise RuntimeError(f"No video stream found in {path}")
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+
+    r_fps_str = str(v_stream.get("r_frame_rate") or f"{expected_fps}/1")
+    fps_val = _parse_fraction(r_fps_str)
+    duration_s = float(
+        v_stream.get("duration") or (data.get("format") or {}).get("duration") or 0.0
+    )
+
+    nb_frames_raw = v_stream.get("nb_frames")
+    if nb_frames_raw and str(nb_frames_raw).isdigit():
+        nb_frames = int(nb_frames_raw)
+    else:
+        nb_pkt = v_stream.get("nb_read_packets")
+        if nb_pkt and str(nb_pkt).isdigit():
+            nb_frames = int(nb_pkt)
+        else:
+            nb_frames = max(1, round(duration_s * (fps_val or expected_fps)))
+
+    return VideoStreamProbe(
+        path=path,
+        codec_name=str(v_stream.get("codec_name") or ""),
+        profile=str(v_stream.get("profile") or ""),
+        pix_fmt=str(v_stream.get("pix_fmt") or ""),
+        width=int(v_stream.get("width") or 0),
+        height=int(v_stream.get("height") or 0),
+        r_frame_rate=r_fps_str,
+        fps=fps_val,
+        time_base=str(v_stream.get("time_base") or ""),
+        color_primaries=str(v_stream.get("color_primaries") or ""),
+        nb_frames=nb_frames,
+        duration_s=duration_s,
+        has_audio=has_audio,
+    )
+
+
+def _wav_duration_and_rms_dbfs(wav_path: Path) -> tuple[float, float]:
+    """Compute WAV duration and active RMS dBFS directly from a PCM WAV file."""
+    with wave.open(str(wav_path), "rb") as wf:
+        sr = wf.getframerate()
+        nframes = wf.getnframes()
+        sw = wf.getsampwidth()
+        raw = wf.readframes(nframes)
+    dur_s = nframes / float(sr) if sr > 0 else 0.0
+    if nframes == 0 or sw != 2:
+        return dur_s, -20.0
+    samples = array.array("h")
+    samples.frombytes(raw[: nframes * wf.getnchannels() * 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    active_thresh = 32768.0 * (10.0 ** (-42.0 / 20.0))
+    sq_sum = 0.0
+    count = 0
+    for s in samples:
+        if abs(s) >= active_thresh:
+            sq_sum += float(s) * float(s)
+            count += 1
+    if count == 0:
+        sq_sum = sum(float(s) * float(s) for s in samples)
+        count = max(1, len(samples))
+    rms = math.sqrt(sq_sum / count)
+    rms_dbfs = 20.0 * math.log10(rms / 32768.0) if rms > 0 else -120.0
+    return dur_s, rms_dbfs
+
+
+def _resolve_chunk_rms_dbfs(workspace: Path, beat: ReconciledBeat) -> float:
+    if beat.chunk_rms_dbfs is not None:
+        return beat.chunk_rms_dbfs
+    wav_path = workspace / beat.audio_file
+    qa_path = wav_path.with_suffix(".qa.json")
+    if qa_path.is_file():
+        try:
+            qa = json.loads(qa_path.read_text(encoding="utf-8"))
+            if "rms_dbfs" in qa:
+                return float(qa["rms_dbfs"])
+            metrics = qa.get("metrics") or {}
+            if "rms_dbfs" in metrics:
+                return float(metrics["rms_dbfs"])
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            logger.debug("Ignoring unreadable chunk QA sidecar %s: %s", qa_path, exc)
+    if wav_path.is_file():
+        _dur, rms_dbfs = _wav_duration_and_rms_dbfs(wav_path)
+        return rms_dbfs
+    return -20.0
+
+
+# ---------------------------------------------------------------------------
+# Stage 0: Overrun Reconciliation & Integer-Frame Global Timeline
+# ---------------------------------------------------------------------------
+
+
+def build_reconciled_timeline(
+    workspace: Path,
+    storyboard: schemas.DirectorStoryboard,
+    *,
+    quality: Literal["final", "draft"] = "final",
+    strict_timing: bool = False,
+) -> ReconciledTimeline:
+    """Build the authoritative integer-frame ``ReconciledTimeline`` across all scenes."""
+    fps = 30 if quality == "final" else 15
+    samples_per_frame = MASTER_SAMPLE_RATE // fps  # 1600 (30fps) or 3200 (15fps)
+    clip_name = "final_1080p30.mp4" if quality == "final" else "draft_480p15.mp4"
+
+    scenes_out: list[ReconciledScene] = []
+    warnings: list[str] = []
+    overrun_audit: list[dict[str, Any]] = []
+    cumulative_frames = 0
+
+    for sb_scene in storyboard.scenes:
+        sid = sb_scene.scene_id
+        manifest_path = workspace / "03_audio" / f"{sid}_audio_manifest.json"
+        if not manifest_path.is_file():
+            raise AssemblyInputError(f"Scene audio manifest not found: {manifest_path}")
+        audio_manifest = schemas.SceneAudioManifest.model_validate_json(
+            manifest_path.read_text(encoding="utf-8")
+        )
+
+        scene_dir = workspace / "04_scenes" / sid
+        clip_path = scene_dir / clip_name
+        video_probe = probe_video_clip(clip_path, expected_fps=fps)
+
+        render_meta: schemas.RenderMeta | None = None
+        meta_path = scene_dir / "render_meta.json"
+        if meta_path.is_file():
+            render_meta = schemas.RenderMeta.model_validate_json(
+                meta_path.read_text(encoding="utf-8")
+            )
+
+        offsets_path = scene_dir / "actual_beat_offsets.json"
+        actual_offsets: schemas.ActualBeatOffsets | None = None
+        if offsets_path.is_file():
+            actual_offsets = schemas.ActualBeatOffsets.model_validate_json(
+                offsets_path.read_text(encoding="utf-8")
+            )
+
+        has_overrun = bool(actual_offsets and actual_offsets.has_overrun)
+        total_overrun_s = actual_offsets.total_overrun_s if actual_offsets else 0.0
+        max_overrun_s = actual_offsets.max_overrun_s if actual_offsets else 0.0
+        offset_by_beat = (
+            {entry.beat_id: entry for entry in actual_offsets.beats}
+            if actual_offsets is not None
+            else {}
+        )
+
+        if has_overrun and (
+            total_overrun_s > MINOR_OVERRUN_TOTAL_S or max_overrun_s > MINOR_OVERRUN_BEAT_S
+        ):
+            offending = [
+                f"({sid}, {e.beat_id}, overrun={e.overrun_s:.3f}s)"
+                for e in (actual_offsets.beats if actual_offsets else [])
+                if e.overrun_s > 0.0
+            ]
+            msg = (
+                f"HIGH_OVERRUN in {sid}: total_overrun_s={total_overrun_s:.3f}s, "
+                f"max_overrun_s={max_overrun_s:.3f}s; offending beats: {', '.join(offending)}"
+            )
+            if strict_timing:
+                raise StrictTimingError(msg)
+            logger.warning(msg)
+            warnings.append(msg)
+
+        reconciled_beats: list[ReconciledBeat] = []
+        scene_cue_misses: list[dict[str, Any]] = []
+        for beat in audio_manifest.beats:
+            wav_path = workspace / beat.audio_file
+            wav_dur_s = (
+                _wav_duration_and_rms_dbfs(wav_path)[0]
+                if wav_path.is_file()
+                else max(0.1, beat.speech_end_s - beat.speech_start_s)
+            )
+            chunk_start = beat.chunk_audio_start_s if beat.chunk_audio_start_s is not None else 0.0
+            chunk_end = beat.chunk_audio_end_s if beat.chunk_audio_end_s is not None else wav_dur_s
+
+            off_entry = offset_by_beat.get(beat.beat_id) if has_overrun else None
+            if off_entry is not None:
+                delta_s = off_entry.actual_start_s - off_entry.planned_start_s
+                eff_tl_start = off_entry.actual_start_s
+                eff_tl_end = off_entry.actual_end_s
+                eff_sp_start = beat.speech_start_s + delta_s
+                eff_sp_end = beat.speech_end_s + delta_s
+                overrun_s = off_entry.overrun_s
+                cue_misses = list(off_entry.cue_misses)
+            else:
+                delta_s = 0.0
+                eff_tl_start = beat.timeline_start_s
+                eff_tl_end = beat.timeline_end_s
+                eff_sp_start = beat.speech_start_s
+                eff_sp_end = beat.speech_end_s
+                overrun_s = 0.0
+                cue_misses = (
+                    list(offset_by_beat[beat.beat_id].cue_misses)
+                    if beat.beat_id in offset_by_beat
+                    else []
+                )
+
+            if cue_misses:
+                scene_cue_misses.extend(cue_misses)
+
+            shifted_cues = {k: round(v + delta_s, 6) for k, v in beat.cues.items()}
+            shifted_words = [
+                schemas.WordTiming(
+                    word=w.word,
+                    start_s=round(w.start_s + delta_s, 6),
+                    end_s=round(w.end_s + delta_s, 6),
+                )
+                for w in beat.words
+            ]
+            shifted_cap_words = [
+                schemas.CaptionWordTiming(
+                    text=cw.text,
+                    start_s=round(cw.start_s + delta_s, 6),
+                    end_s=round(cw.end_s + delta_s, 6),
+                )
+                for cw in beat.caption_words
+            ]
+
+            reconciled_beats.append(
+                ReconciledBeat(
+                    beat_id=beat.beat_id,
+                    tts_chunk_id=beat.tts_chunk_id,
+                    audio_file=beat.audio_file,
+                    style_cue=beat.style_cue,
+                    chunk_audio_start_s=chunk_start,
+                    chunk_audio_end_s=chunk_end,
+                    chunk_rms_dbfs=beat.chunk_rms_dbfs,
+                    planned_timeline_start_s=beat.timeline_start_s,
+                    planned_timeline_end_s=beat.timeline_end_s,
+                    effective_timeline_start_s=eff_tl_start,
+                    effective_timeline_end_s=eff_tl_end,
+                    effective_speech_start_s=eff_sp_start,
+                    effective_speech_end_s=eff_sp_end,
+                    visual_hold_s=beat.visual_hold_s,
+                    pause_and_ponder=beat.pause_and_ponder,
+                    overrun_s=overrun_s,
+                    delta_s=delta_s,
+                    spoken_text=beat.spoken_text,
+                    caption_text=beat.caption_text,
+                    cues=shifted_cues,
+                    words=shifted_words,
+                    caption_words=shifted_cap_words,
+                    cue_misses=cue_misses,
+                )
+            )
+
+        reconciled_end_s = (
+            actual_offsets.actual_total_s
+            if has_overrun and actual_offsets is not None
+            else (
+                reconciled_beats[-1].effective_timeline_end_s
+                if reconciled_beats
+                else audio_manifest.total_scene_duration_s
+            )
+        )
+        scene_frames = video_probe.nb_frames
+        expected_frames = round(reconciled_end_s * fps)
+        frame_delta = abs(scene_frames - expected_frames)
+        if frame_delta > 2:
+            msg = (
+                f"FRAME_MISMATCH in {sid}: video has {scene_frames} frames "
+                f"({scene_frames / fps:.3f}s) vs reconciled timeline {expected_frames} frames "
+                f"({reconciled_end_s:.3f}s), delta={frame_delta} frames."
+            )
+            if strict_timing:
+                raise StrictTimingError(msg)
+            logger.warning(msg)
+            warnings.append(msg)
+
+        g_start = cumulative_frames
+        cumulative_frames += scene_frames
+        g_end = cumulative_frames
+
+        if has_overrun or scene_cue_misses:
+            overrun_audit.append(
+                {
+                    "scene_id": sid,
+                    "has_overrun": has_overrun,
+                    "total_overrun_s": round(total_overrun_s, 6),
+                    "max_overrun_s": round(max_overrun_s, 6),
+                    "cue_misses": scene_cue_misses,
+                }
+            )
+
+        scenes_out.append(
+            ReconciledScene(
+                scene=sb_scene,
+                audio_manifest=audio_manifest,
+                video_probe=video_probe,
+                render_meta=render_meta,
+                has_overrun=has_overrun,
+                total_overrun_s=total_overrun_s,
+                max_overrun_s=max_overrun_s,
+                scene_frames=scene_frames,
+                global_start_frame=g_start,
+                global_end_frame=g_end,
+                fps=fps,
+                beats=reconciled_beats,
+            )
+        )
+
+    return ReconciledTimeline(
+        quality=quality,
+        fps=fps,
+        samples_per_frame=samples_per_frame,
+        total_frames=cumulative_frames,
+        scenes=scenes_out,
+        warnings=warnings,
+        overrun_audit=overrun_audit,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 1: Per-Scene Frame-Locked Voice Stems & Master Voice Concat
+# ---------------------------------------------------------------------------
+
+
+def compute_lecture_median_rms(
+    workspace: Path, timeline: ReconciledTimeline
+) -> tuple[float, dict[str, float]]:
+    """Compute per-chunk RMS dBFS map and lecture-wide median RMS dBFS."""
+    chunk_rms: dict[str, float] = {}
+    for rs in timeline.scenes:
+        for beat in rs.beats:
+            if beat.audio_file not in chunk_rms:
+                chunk_rms[beat.audio_file] = _resolve_chunk_rms_dbfs(workspace, beat)
+    if not chunk_rms:
+        return -20.0, {}
+    return float(statistics.median(chunk_rms.values())), chunk_rms
+
+
+def plan_scene_voice_placements(
+    workspace: Path,
+    rs: ReconciledScene,
+    *,
+    median_rms_dbfs: float,
+    chunk_rms_map: dict[str, float],
+    samples_per_frame: int,
+) -> list[VoicePlacement]:
+    """Group contiguous zero-hold same-file beats and compute sample-exact ``adelay``."""
+    placements: list[VoicePlacement] = []
+    beats = rs.beats
+    i = 0
+    n = len(beats)
+    while i < n:
+        first = beats[i]
+        last = first
+        grouped_ids = [first.beat_id]
+        j = i + 1
+        while j < n:
+            nxt = beats[j]
+            same_file = nxt.audio_file == last.audio_file
+            no_hold_gap = abs(
+                last.effective_timeline_end_s - last.effective_speech_end_s
+            ) <= 1e-4 and abs(nxt.effective_speech_start_s - last.effective_speech_end_s) <= (
+                1.0 / rs.fps + 1e-4
+            )
+            contiguous_in_wav = abs(nxt.chunk_audio_start_s - last.chunk_audio_end_s) <= 0.05
+            if same_file and no_hold_gap and contiguous_in_wav:
+                last = nxt
+                grouped_ids.append(nxt.beat_id)
+                j += 1
+            else:
+                break
+
+        rms = chunk_rms_map.get(first.audio_file, median_rms_dbfs)
+        gain_db = max(-4.0, min(4.0, median_rms_dbfs - rms))
+        start_frame = max(0, round(first.effective_speech_start_s * rs.fps))
+        delay_samples = start_frame * samples_per_frame
+
+        placements.append(
+            VoicePlacement(
+                audio_path=workspace / first.audio_file,
+                trim_start_s=max(0.0, first.chunk_audio_start_s),
+                trim_end_s=max(first.chunk_audio_start_s + 0.02, last.chunk_audio_end_s),
+                gain_db=round(gain_db, 3),
+                start_frame=start_frame,
+                delay_samples=delay_samples,
+                beat_ids=tuple(grouped_ids),
+            )
+        )
+        i = j
+
+    return placements
+
+
+def build_scene_voice_filtergraph(
+    placements: list[VoicePlacement],
+    *,
+    target_samples: int,
+    use_soxr: bool,
+) -> str:
+    """Build exact FFmpeg filtergraph for one scene's frame-locked voice stem."""
+    if not placements:
+        return (
+            f"anullsrc=r={MASTER_SAMPLE_RATE}:cl=stereo,"
+            f"atrim=end_sample={target_samples}[scene_voice]"
+        )
+
+    resample_expr = (
+        f"aresample={MASTER_SAMPLE_RATE}:resampler=soxr"
+        if use_soxr
+        else f"aresample={MASTER_SAMPLE_RATE}"
+    )
+
+    parts: list[str] = []
+    for idx, p in enumerate(placements):
+        seg_dur = max(0.03, p.trim_end_s - p.trim_start_s)
+        fade_d = min(0.015, seg_dur / 3.0)
+        fade_out_st = max(0.0, seg_dur - fade_d)
+        parts.append(
+            f"[{idx}:a]atrim=start={p.trim_start_s:.6f}:end={p.trim_end_s:.6f},"
+            f"asetpts=PTS-STARTPTS,"
+            f"volume={p.gain_db:+.2f}dB,"
+            f"afade=t=in:st=0:d={fade_d:.4f}:curve=qsin,"
+            f"afade=t=out:st={fade_out_st:.6f}:d={fade_d:.4f}:curve=qsin,"
+            f"{resample_expr},"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"adelay={p.delay_samples}S:all=1[p{idx}]"
+        )
+
+    if len(placements) == 1:
+        parts.append(f"[p0]apad,atrim=end_sample={target_samples}[scene_voice]")
+    else:
+        inputs_tag = "".join(f"[p{idx}]" for idx in range(len(placements)))
+        parts.append(
+            f"{inputs_tag}amix=inputs={len(placements)}:duration=longest:"
+            f"dropout_transition=0:normalize=0,"
+            f"apad,atrim=end_sample={target_samples}[scene_voice]"
+        )
+
+    return ";".join(parts)
+
+
+def render_scene_voice_stems_and_concat(
+    workspace: Path,
+    timeline: ReconciledTimeline,
+    *,
+    use_soxr: bool,
+) -> tuple[Path, list[dict[str, Any]]]:
+    """Build per-scene ``scene_voice_48k.wav`` stems and concat into ``voice_master_48k.wav``."""
+    median_rms, chunk_rms_map = compute_lecture_median_rms(workspace, timeline)
+    scene_wav_paths: list[Path] = []
+    placement_telemetry: list[dict[str, Any]] = []
+
+    for rs in timeline.scenes:
+        sid = rs.scene.scene_id
+        out_dir = workspace / "03_audio" / sid
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_wav = out_dir / "scene_voice_48k.wav"
+        target_samples = rs.scene_frames * timeline.samples_per_frame
+
+        placements = plan_scene_voice_placements(
+            workspace,
+            rs,
+            median_rms_dbfs=median_rms,
+            chunk_rms_map=chunk_rms_map,
+            samples_per_frame=timeline.samples_per_frame,
+        )
+        for p in placements:
+            if not p.audio_path.is_file():
+                raise AssemblyInputError(f"TTS chunk WAV not found: {p.audio_path}")
+
+        fg = build_scene_voice_filtergraph(
+            placements,
+            target_samples=target_samples,
+            use_soxr=use_soxr,
+        )
+        placement_telemetry.append(
+            {
+                "scene_id": sid,
+                "target_samples": target_samples,
+                "placements": [
+                    {
+                        "beat_ids": list(p.beat_ids),
+                        "start_frame": p.start_frame,
+                        "delay_samples": p.delay_samples,
+                        "adelay_expr": f"{p.delay_samples}S:all=1",
+                        "gain_db": p.gain_db,
+                    }
+                    for p in placements
+                ],
+            }
+        )
+
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+        if placements:
+            for p in placements:
+                cmd.extend(["-i", str(p.audio_path)])
+        cmd.extend(
+            [
+                "-filter_complex",
+                fg,
+                "-map",
+                "[scene_voice]",
+                "-c:a",
+                "pcm_s24le",
+                "-ar",
+                str(MASTER_SAMPLE_RATE),
+                "-ac",
+                str(MASTER_CHANNELS),
+                str(out_wav),
+            ]
+        )
+        _run_cmd(cmd)
+        scene_wav_paths.append(out_wav)
+
+    tmp_dir = workspace / "05_output" / ".tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    voice_concat_list = tmp_dir / "voice_concat_list.txt"
+    voice_concat_list.write_text(
+        "\n".join(f"file '{_escape_concat_path(p)}'" for p in scene_wav_paths) + "\n",
+        encoding="utf-8",
+    )
+
+    voice_master = workspace / "03_audio" / "voice_master_48k.wav"
+    _run_cmd(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(voice_concat_list),
+            "-c:a",
+            "copy",
+            str(voice_master),
+        ]
+    )
+    return voice_master, placement_telemetry
+
+
+# ---------------------------------------------------------------------------
+# Stage 2: Vocal Conditioning, Sidechain Music Ducking & Pause & Ponder Chime
+# ---------------------------------------------------------------------------
+
+
+def _collect_ponder_chime_samples(timeline: ReconciledTimeline) -> list[int]:
+    """Compute exact 48 kHz sample offsets for Pause & Ponder diegetic chimes."""
+    offsets: list[int] = []
+    max_sample = max(0, timeline.total_samples - 4_800)
+    for rs in timeline.scenes:
+        for beat in rs.beats:
+            if beat.pause_and_ponder:
+                global_speech_end_s = rs.global_start_s + beat.effective_speech_end_s
+                sample_pos = round((global_speech_end_s + 0.15) * MASTER_SAMPLE_RATE)
+                if 0 <= sample_pos <= max_sample:
+                    offsets.append(sample_pos)
+    return offsets
+
+
+def mix_pre_master(
+    workspace: Path,
+    timeline: ReconciledTimeline,
+    voice_master_path: Path,
+    *,
+    music_bed_path: Path | None,
+    enable_ponder_chime: bool,
+) -> Path:
+    """Run Stage 2 conditioning, optional music ducking, and optional ponder chime."""
+    pre_master_path = workspace / "03_audio" / "pre_master_48k.wav"
+    total_samples = timeline.total_samples
+    has_music = music_bed_path is not None and music_bed_path.is_file()
+    chime_samples = _collect_ponder_chime_samples(timeline) if enable_ponder_chime else []
+
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(voice_master_path)]
+    if has_music:
+        cmd.extend(["-i", str(music_bed_path)])
+
+    filter_parts: list[str] = []
+    voice_chain = (
+        "[0:a]highpass=f=80:poles=2,"
+        "acompressor=threshold=-20dB:ratio=2.5:attack=10:release=120:knee=4:makeup=1.5dB"
+    )
+
+    mix_inputs: list[str] = []
+    if has_music:
+        filter_parts.append(f"{voice_chain},asplit=2[voice_main][voice_sc]")
+        filter_parts.append(
+            "[1:a]highpass=f=60,lowpass=f=12000,"
+            "equalizer=f=2500:t=q:w=1.2:g=-3,"
+            "volume=-14dB[music_pre]"
+        )
+        filter_parts.append(
+            "[music_pre][voice_sc]sidechaincompress="
+            "threshold=0.015:ratio=4.5:attack=150:release=1000:knee=6:makeup=1[music_ducked]"
+        )
+        mix_inputs.extend(["[voice_main]", "[music_ducked]"])
+    else:
+        filter_parts.append(f"{voice_chain}[voice_main]")
+        mix_inputs.append("[voice_main]")
+
+    # Optional subtle procedural Pause & Ponder bell chime (523.25 Hz + 1046.5 Hz, -20 dB)
+    for idx, delay_samps in enumerate(chime_samples):
+        filter_parts.append(
+            f"sine=f=523.25:r={MASTER_SAMPLE_RATE}:d=1.2[cf{idx}];"
+            f"sine=f=1046.5:r={MASTER_SAMPLE_RATE}:d=0.9,volume=0.35[ch{idx}];"
+            f"[cf{idx}][ch{idx}]amix=inputs=2:duration=first:normalize=0,"
+            f"afade=t=in:st=0:d=0.01:curve=qsin,"
+            f"afade=t=out:st=0.04:d=1.16:curve=exp,"
+            f"volume=-20dB,"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"adelay={delay_samps}S:all=1[chime{idx}]"
+        )
+        mix_inputs.append(f"[chime{idx}]")
+
+    if len(mix_inputs) == 1:
+        filter_parts.append(f"{mix_inputs[0]}apad,atrim=end_sample={total_samples}[mixed]")
+    else:
+        weights = " ".join("1" for _ in mix_inputs)
+        filter_parts.append(
+            f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:"
+            f"weights='{weights}':normalize=0,"
+            f"apad,atrim=end_sample={total_samples}[mixed]"
+        )
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            "[mixed]",
+            "-c:a",
+            "pcm_s24le",
+            "-ar",
+            str(MASTER_SAMPLE_RATE),
+            "-ac",
+            str(MASTER_CHANNELS),
+            str(pre_master_path),
+        ]
+    )
+    _run_cmd(cmd)
+    return pre_master_path
+
+
+# ---------------------------------------------------------------------------
+# Stage 3: Two-Pass Linear `loudnorm` -> `03_audio/master_audio.m4a`
+# ---------------------------------------------------------------------------
+
+
+def parse_loudnorm_json(stderr_text: str) -> dict[str, Any]:
+    """Extract the trailing JSON block emitted by FFmpeg ``loudnorm=...:print_format=json``."""
+    matches = list(re.finditer(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr_text, re.DOTALL))
+    if not matches:
+        raise ValueError("Could not locate loudnorm JSON block in FFmpeg stderr.")
+    return json.loads(matches[-1].group(0))
+
+
+def run_two_pass_loudnorm(
+    pre_master_path: Path,
+    master_audio_path: Path,
+    *,
+    target_lufs: float = -14.0,
+    target_tp: float = -1.0,
+    target_lra: float = 11.0,
+    fast_draft: bool = False,
+) -> dict[str, Any]:
+    """Run mandatory two-pass linear ``loudnorm`` into 48 kHz stereo AAC ``.m4a``."""
+    if fast_draft:
+        _run_cmd(
+            [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(pre_master_path),
+                "-ar",
+                str(MASTER_SAMPLE_RATE),
+                "-ac",
+                str(MASTER_CHANNELS),
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                str(master_audio_path),
+            ]
+        )
+        return {"mode": "fast_draft_bypass", "pass1": None, "pass2": None}
+
+    # Pass 1: Measure loudness stats
+    p1 = _run_cmd(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-i",
+            str(pre_master_path),
+            "-af",
+            f"loudnorm=I={target_lufs}:TP={target_tp}:LRA={target_lra}:print_format=json",
+            "-f",
+            "null",
+            "-",
+        ]
+    )
+    stats1 = parse_loudnorm_json(p1.stderr)
+
+    # Edge-case guard: pure silence clip ("-inf")
+    if str(stats1.get("input_i", "")).strip().lower() in {"-inf", "inf", "nan", ""}:
+        logger.warning(
+            "Pass 1 loudnorm reported silent input_i=%r; bypassing Pass 2 loudnorm.",
+            stats1.get("input_i"),
+        )
+        _run_cmd(
+            [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(pre_master_path),
+                "-ar",
+                str(MASTER_SAMPLE_RATE),
+                "-ac",
+                str(MASTER_CHANNELS),
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                str(master_audio_path),
+            ]
+        )
+        return {"mode": "silent_bypass", "pass1": stats1, "pass2": None}
+
+    # Pass 2: Apply exact linear gain + true-peak limit
+    pass2_filter = (
+        f"loudnorm=I={target_lufs}:TP={target_tp}:LRA={target_lra}:"
+        f"measured_I={stats1['input_i']}:"
+        f"measured_TP={stats1['input_tp']}:"
+        f"measured_LRA={stats1['input_lra']}:"
+        f"measured_thresh={stats1['input_thresh']}:"
+        f"offset={stats1['target_offset']}:"
+        f"linear=true:print_format=json"
+    )
+    p2 = _run_cmd(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-i",
+            str(pre_master_path),
+            "-af",
+            pass2_filter,
+            "-ar",
+            str(MASTER_SAMPLE_RATE),
+            "-ac",
+            str(MASTER_CHANNELS),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(master_audio_path),
+        ]
+    )
+    try:
+        stats2 = parse_loudnorm_json(p2.stderr)
+    except ValueError:
+        stats2 = None
+
+    return {
+        "mode": "two_pass_linear",
+        "target_lufs": target_lufs,
+        "target_tp": target_tp,
+        "target_lra": target_lra,
+        "pass1": stats1,
+        "pass2": stats2,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Stage 4: Clean Captions (`.srt` & `.vtt`) & `FFMETADATA1` Chapters
+# ---------------------------------------------------------------------------
+
+
+def _break_oversize_token(token: str, max_len: int) -> list[str]:
+    if len(token) <= max_len:
+        return [token]
+    return [token[i : i + max_len] for i in range(0, len(token), max_len)]
+
+
+def wrap_caption_lines(
+    words: list[str],
+    *,
+    max_line_len: int = CAPTION_MAX_LINE_LEN,
+    max_lines: int = CAPTION_MAX_LINES,
+) -> tuple[str, ...] | None:
+    """Wrap ``words`` into at most ``max_lines`` balanced lines of ``<= max_line_len`` chars.
+
+    Returns ``None`` if ``words`` cannot fit cleanly inside ``max_lines * max_line_len``.
+    """
+    if not words:
+        return ()
+    joined = " ".join(words)
+    if len(joined) <= max_line_len:
+        return (joined,)
+    if max_lines < 2 or len(words) < 2:
+        return None
+
+    # Find best balanced 2-line split near len(joined) / 2, preferring punctuation splits
+    # and avoiding stranding a tiny lone orphan word on Line 2.
+    best_split: tuple[float, int] | None = None
+    half = len(joined) / 2.0
+    for split_idx in range(1, len(words)):
+        line1 = " ".join(words[:split_idx])
+        line2 = " ".join(words[split_idx:])
+        if len(line1) <= max_line_len and len(line2) <= max_line_len:
+            imbalance = abs(len(line1) - half)
+            # Bonus for splitting after clause punctuation
+            punct_bonus = -6.0 if line1 and line1[-1] in ".?!;:,—" else 0.0
+            # Penalty for stranding a lone short orphan word on line 2
+            orphan_penalty = (
+                8.0
+                if (len(words) - split_idx == 1 and len(line2) <= 5 and len(words) >= 4)
+                else 0.0
+            )
+            score = imbalance + punct_bonus + orphan_penalty
+            if best_split is None or score < best_split[0]:
+                best_split = (score, split_idx)
+
+    if best_split is None:
+        return None
+    idx = best_split[1]
+    return (" ".join(words[:idx]), " ".join(words[idx:]))
+
+
+def _beat_caption_word_stream(
+    beat: ReconciledBeat,
+    global_scene_start_s: float,
+) -> list[tuple[str, float, float]]:
+    """Return ``[(text, global_start_s, global_end_s), ...]`` strictly from ``caption_text``."""
+    sp_start = global_scene_start_s + beat.effective_speech_start_s
+    sp_end = global_scene_start_s + beat.effective_speech_end_s
+    if beat.caption_words:
+        raw_items = [
+            (
+                cw.text,
+                max(sp_start, min(sp_end, global_scene_start_s + cw.start_s)),
+                max(sp_start, min(sp_end, global_scene_start_s + cw.end_s)),
+            )
+            for cw in beat.caption_words
+            if cw.text.strip()
+        ]
+    else:
+        tokens = [t for t in beat.caption_text.split() if t]
+        if not tokens:
+            return []
+        step = max(0.01, (sp_end - sp_start) / len(tokens))
+        raw_items = [
+            (tok, sp_start + i * step, sp_start + (i + 1) * step) for i, tok in enumerate(tokens)
+        ]
+
+    # Guard against any pathological single token > 42 chars
+    normalized: list[tuple[str, float, float]] = []
+    for tok, s, e in raw_items:
+        pieces = _break_oversize_token(tok, CAPTION_MAX_LINE_LEN)
+        if len(pieces) == 1:
+            normalized.append((tok, s, max(s, e)))
+        else:
+            step = (max(s, e) - s) / len(pieces)
+            for k, piece in enumerate(pieces):
+                normalized.append((piece, s + k * step, s + (k + 1) * step))
+    return normalized
+
+
+def build_caption_cues(timeline: ReconciledTimeline) -> list[CaptionCue]:
+    """Segment synchronized captions strictly within each beat's active speech window."""
+    cues: list[CaptionCue] = []
+
+    for rs in timeline.scenes:
+        g_scene_start = rs.global_start_s
+        for beat in rs.beats:
+            tokens = _beat_caption_word_stream(beat, g_scene_start)
+            if not tokens:
+                continue
+
+            beat_sp_end = g_scene_start + beat.effective_speech_end_s
+            cur_words: list[tuple[str, float, float]] = []
+
+            def _flush(buf: list[tuple[str, float, float]], cap_end_s: float) -> None:
+                if not buf:
+                    return
+                texts = [t[0] for t in buf]
+                lines = wrap_caption_lines(texts)
+                if lines is None:
+                    # Fallback greedy split guarantees <=42 chars/line, <=2 lines
+                    mid = max(1, len(texts) // 2)
+                    _flush(buf[:mid], cap_end_s)
+                    _flush(buf[mid:], cap_end_s)
+                    return
+                s = buf[0][1]
+                e = max(s + 0.05, min(cap_end_s, buf[-1][2]))
+                cues.append(CaptionCue(index=len(cues) + 1, start_s=s, end_s=e, lines=lines))
+
+            for tok, s, e in tokens:
+                if not cur_words:
+                    cur_words = [(tok, s, e)]
+                    continue
+
+                prev_tok, _, prev_e = cur_words[-1]
+                gap = s - prev_e
+                cand_words = [w[0] for w in cur_words] + [tok]
+                cand_dur = e - cur_words[0][1]
+                cur_dur = prev_e - cur_words[0][1]
+                cur_chars = len(" ".join(w[0] for w in cur_words))
+
+                # Must break on natural pause, max duration, or 2x42 line fit failure
+                must_break = (
+                    gap >= CAPTION_GAP_SPLIT_S
+                    or cand_dur > CAPTION_MAX_DURATION_S
+                    or wrap_caption_lines(cand_words) is None
+                )
+                # Prefer clean break at sentence/clause punctuation once cue is mature
+                punct_break = (prev_tok[-1] in ".?!;" and (cur_dur >= 1.5 or cur_chars >= 36)) or (
+                    prev_tok[-1] in ",:—" and (cur_dur >= 2.6 or cur_chars >= 52)
+                )
+
+                if must_break or punct_break:
+                    _flush(cur_words, beat_sp_end)
+                    cur_words = [(tok, s, e)]
+                else:
+                    cur_words.append((tok, s, e))
+
+            _flush(cur_words, beat_sp_end)
+
+    # Enforce strict monotonicity & non-overlap without extending across scene/beat boundaries
+    final_cues: list[CaptionCue] = []
+    for idx, cue in enumerate(cues):
+        start_s = cue.start_s
+        end_s = cue.end_s
+        if final_cues and start_s < final_cues[-1].end_s:
+            start_s = final_cues[-1].end_s
+        if idx + 1 < len(cues) and end_s > cues[idx + 1].start_s:
+            end_s = cues[idx + 1].start_s
+        if end_s <= start_s:
+            end_s = start_s + 0.05
+        final_cues.append(
+            CaptionCue(
+                index=len(final_cues) + 1,
+                start_s=round(start_s, 3),
+                end_s=round(end_s, 3),
+                lines=cue.lines,
+            )
+        )
+    return final_cues
+
+
+def _format_srt_ts(seconds: float) -> str:
+    ms_total = max(0, round(seconds * 1000))
+    hrs, rem = divmod(ms_total, 3_600_000)
+    mins, rem = divmod(rem, 60_000)
+    secs, ms = divmod(rem, 1_000)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+
+def _format_vtt_ts(seconds: float) -> str:
+    ms_total = max(0, round(seconds * 1000))
+    hrs, rem = divmod(ms_total, 3_600_000)
+    mins, rem = divmod(rem, 60_000)
+    secs, ms = divmod(rem, 1_000)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d}.{ms:03d}"
+
+
+def write_captions(cues: list[CaptionCue], srt_path: Path, vtt_path: Path) -> None:
+    """Write synchronized UTF-8 (no BOM) ``captions.srt`` and ``captions.vtt``."""
+    srt_path.parent.mkdir(parents=True, exist_ok=True)
+    srt_blocks: list[str] = []
+    vtt_blocks: list[str] = ["WEBVTT", ""]
+
+    for cue in cues:
+        body = "\n".join(cue.lines)
+        srt_blocks.append(
+            f"{cue.index}\n{_format_srt_ts(cue.start_s)} --> {_format_srt_ts(cue.end_s)}\n{body}"
+        )
+        vtt_blocks.append(
+            f"{_format_vtt_ts(cue.start_s)} --> {_format_vtt_ts(cue.end_s)}\n{body}\n"
+        )
+
+    srt_content = ("\n\n".join(srt_blocks) + "\n") if srt_blocks else ""
+    vtt_content = "\n".join(vtt_blocks)
+    if not vtt_content.endswith("\n"):
+        vtt_content += "\n"
+
+    srt_path.write_text(srt_content, encoding="utf-8", newline="\n")
+    vtt_path.write_text(vtt_content, encoding="utf-8", newline="\n")
+
+
+def _escape_ffmetadata(value: str) -> str:
+    cleaned = value.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    for ch in ("\\", "=", ";", "#"):
+        cleaned = cleaned.replace(ch, f"\\{ch}")
+    return cleaned
+
+
+def build_chapters(timeline: ReconciledTimeline) -> list[ChapterMarker]:
+    """Group adjacent scenes sharing ``chapter_marker_label`` into GOP-aligned chapters."""
+    markers: list[ChapterMarker] = []
+    for rs in timeline.scenes:
+        label = (rs.scene.chapter_marker_label or rs.scene.title).strip()
+        if markers and markers[-1].title == label:
+            prev = markers[-1]
+            markers[-1] = ChapterMarker(
+                title=prev.title,
+                start_frame=prev.start_frame,
+                end_frame=rs.global_end_frame,
+                start_ms=round(prev.start_frame * 1000 / timeline.fps),
+                end_ms=round(rs.global_end_frame * 1000 / timeline.fps),
+            )
+        else:
+            markers.append(
+                ChapterMarker(
+                    title=label,
+                    start_frame=rs.global_start_frame,
+                    end_frame=rs.global_end_frame,
+                    start_ms=round(rs.global_start_frame * 1000 / timeline.fps),
+                    end_ms=round(rs.global_end_frame * 1000 / timeline.fps),
+                )
+            )
+    return markers
+
+
+def write_ffmetadata(title: str, chapters: list[ChapterMarker], path: Path) -> None:
+    """Write ``FFMETADATA1`` chapter marker file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        ";FFMETADATA1",
+        f"title={_escape_ffmetadata(title)}",
+    ]
+    for ch in chapters:
+        lines.extend(
+            [
+                "[CHAPTER]",
+                "TIMEBASE=1/1000",
+                f"START={ch.start_ms}",
+                f"END={ch.end_ms}",
+                f"title={_escape_ffmetadata(ch.title)}",
+            ]
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+# ---------------------------------------------------------------------------
+# Stage 5: Stream Parity Gate, Lossless `-c:v copy` Concat & Post-Mux Verify
+# ---------------------------------------------------------------------------
+
+
+def _escape_concat_path(path: Path) -> str:
+    return path.resolve().as_posix().replace("'", r"'\''")
+
+
+def check_stream_parity(
+    timeline: ReconciledTimeline,
+) -> tuple[bool, list[str]]:
+    """Verify all scene MP4s are color-graded and share identical stream parameters."""
+    reasons: list[str] = []
+    if not timeline.scenes:
+        return False, ["No scenes in timeline."]
+
+    ref = timeline.scenes[0].video_probe
+    for rs in timeline.scenes:
+        sid = rs.scene.scene_id
+        p = rs.video_probe
+        if rs.render_meta is not None and not rs.render_meta.color_graded:
+            reasons.append(f"{sid}: render_meta.color_graded is False")
+        if p.codec_name != "h264":
+            reasons.append(f"{sid}: codec={p.codec_name!r} (expected 'h264')")
+        if p.pix_fmt != "yuv420p":
+            reasons.append(f"{sid}: pix_fmt={p.pix_fmt!r} (expected 'yuv420p')")
+        if (p.width, p.height) != (ref.width, ref.height):
+            reasons.append(f"{sid}: resolution {p.width}x{p.height} != {ref.width}x{ref.height}")
+        if p.profile != ref.profile:
+            reasons.append(f"{sid}: profile={p.profile!r} != {ref.profile!r}")
+        if p.r_frame_rate != ref.r_frame_rate:
+            reasons.append(f"{sid}: r_frame_rate={p.r_frame_rate!r} != {ref.r_frame_rate!r}")
+        if p.time_base != ref.time_base:
+            reasons.append(f"{sid}: time_base={p.time_base!r} != {ref.time_base!r}")
+        if p.color_primaries != ref.color_primaries:
+            reasons.append(
+                f"{sid}: color_primaries={p.color_primaries!r} != {ref.color_primaries!r}"
+            )
+
+    return len(reasons) == 0, reasons
+
+
+def mux_final_mp4(
+    workspace: Path,
+    timeline: ReconciledTimeline,
+    master_audio_path: Path,
+    ffmetadata_path: Path,
+    captions_srt_path: Path,
+    output_mp4_path: Path,
+    *,
+    has_captions: bool,
+) -> tuple[bool, list[str]]:
+    """Run lossless ``-c:v copy`` concat & mux (or defensive normalizing fallback)."""
+    output_mp4_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = workspace / "05_output" / ".tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    concat_list = tmp_dir / "concat_list.txt"
+    concat_list.write_text(
+        "\n".join(f"file '{_escape_concat_path(rs.video_probe.path)}'" for rs in timeline.scenes)
+        + "\n",
+        encoding="utf-8",
+    )
+
+    parity_ok, fallback_reasons = check_stream_parity(timeline)
+    needs_grade = any(
+        rs.render_meta is not None and not rs.render_meta.color_graded for rs in timeline.scenes
+    )
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(concat_list),
+        "-i",
+        str(master_audio_path),
+        "-i",
+        str(ffmetadata_path),
+    ]
+    if has_captions:
+        cmd.extend(["-i", str(captions_srt_path)])
+
+    cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
+    if has_captions:
+        cmd.extend(["-map", "3:s:0"])
+    cmd.extend(["-map_metadata", "2", "-map_chapters", "2"])
+
+    if parity_ok:
+        cmd.extend(["-c:v", "copy"])
+    else:
+        logger.warning(
+            "Stream parity check failed (%s); using defensive single-pass normalizing transcode.",
+            "; ".join(fallback_reasons),
+        )
+        target_w, target_h = (1920, 1080) if timeline.quality == "final" else (854, 480)
+        timescale = 30000 if timeline.quality == "final" else 15000
+        vf_chain = (
+            f"eq=saturation=1.30,scale={target_w}:{target_h}:flags=bicubic,format=yuv420p"
+            if needs_grade
+            else f"scale={target_w}:{target_h}:flags=bicubic,format=yuv420p"
+        )
+        cmd.extend(
+            [
+                "-vf",
+                vf_chain,
+                "-r",
+                str(timeline.fps),
+                "-fps_mode",
+                "cfr",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "18",
+                "-profile:v",
+                "high",
+                "-level",
+                "4.1",
+                "-g",
+                str(timeline.fps * 2),
+                "-keyint_min",
+                str(timeline.fps * 2),
+                "-sc_threshold",
+                "0",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-colorspace",
+                "bt709",
+                "-video_track_timescale",
+                str(timescale),
+            ]
+        )
+
+    cmd.extend(["-c:a", "copy", "-metadata:s:a:0", "language=eng"])
+    if has_captions:
+        cmd.extend(
+            [
+                "-c:s",
+                "mov_text",
+                "-metadata:s:s:0",
+                "language=eng",
+                "-metadata:s:s:0",
+                "title=English",
+            ]
+        )
+    cmd.extend(["-movflags", "+faststart", str(output_mp4_path)])
+
+    _run_cmd(cmd)
+    return parity_ok, fallback_reasons
+
+
+def verify_muxed_output(
+    output_mp4_path: Path,
+    timeline: ReconciledTimeline,
+    *,
+    expect_captions: bool,
+) -> dict[str, Any]:
+    """Run post-mux ``ffprobe`` integrity gate on the final mastered MP4."""
+    proc = _run_cmd(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_streams",
+            "-show_chapters",
+            "-show_format",
+            str(output_mp4_path),
+        ]
+    )
+    data = json.loads(proc.stdout)
+    streams = data.get("streams") or []
+    chapters = data.get("chapters") or []
+
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    s_stream = next((s for s in streams if s.get("codec_type") == "subtitle"), None)
+
+    errors: list[str] = []
+    if v_stream is None:
+        errors.append("Missing video stream.")
+    if a_stream is None:
+        errors.append("Missing audio stream.")
+    if expect_captions and (s_stream is None or s_stream.get("codec_name") != "mov_text"):
+        errors.append("Missing mov_text subtitle stream.")
+    if len(chapters) < 1:
+        errors.append("Expected at least 1 embedded chapter marker.")
+
+    v_dur = float(v_stream.get("duration") or 0.0) if v_stream else 0.0
+    a_dur = float(a_stream.get("duration") or 0.0) if a_stream else 0.0
+    sync_delta = abs(v_dur - a_dur)
+    if sync_delta > 0.15:
+        errors.append(
+            f"A/V duration mismatch ({sync_delta:.4f}s > 0.15s): video={v_dur:.4f}s, "
+            f"audio={a_dur:.4f}s."
+        )
+
+    if v_stream is not None:
+        if v_stream.get("codec_name") != "h264":
+            errors.append(f"Unexpected video codec: {v_stream.get('codec_name')!r}")
+        if v_stream.get("pix_fmt") != "yuv420p":
+            errors.append(f"Unexpected pix_fmt: {v_stream.get('pix_fmt')!r}")
+    if a_stream is not None:
+        if a_stream.get("codec_name") != "aac":
+            errors.append(f"Unexpected audio codec: {a_stream.get('codec_name')!r}")
+        if int(a_stream.get("sample_rate") or 0) != MASTER_SAMPLE_RATE:
+            errors.append(f"Unexpected audio sample_rate: {a_stream.get('sample_rate')!r}")
+        if int(a_stream.get("channels") or 0) != MASTER_CHANNELS:
+            errors.append(f"Unexpected audio channels: {a_stream.get('channels')!r}")
+
+    if errors:
+        raise RuntimeError("Post-mux integrity check failed: " + "; ".join(errors))
+
+    return {
+        "video_codec": v_stream.get("codec_name") if v_stream else None,
+        "width": int(v_stream.get("width") or 0) if v_stream else 0,
+        "height": int(v_stream.get("height") or 0) if v_stream else 0,
+        "r_frame_rate": v_stream.get("r_frame_rate") if v_stream else None,
+        "pix_fmt": v_stream.get("pix_fmt") if v_stream else None,
+        "video_duration_s": round(v_dur, 6),
+        "audio_codec": a_stream.get("codec_name") if a_stream else None,
+        "audio_sample_rate": int(a_stream.get("sample_rate") or 0) if a_stream else 0,
+        "audio_channels": int(a_stream.get("channels") or 0) if a_stream else 0,
+        "audio_duration_s": round(a_dur, 6),
+        "av_sync_delta_s": round(sync_delta, 6),
+        "subtitle_codec": s_stream.get("codec_name") if s_stream else None,
+        "chapters_count": len(chapters),
+    }
+
+
+def _compute_global_pacing_summary(timeline: ReconciledTimeline) -> dict[str, Any]:
+    total_words = 0
+    active_speech_s = 0.0
+    for rs in timeline.scenes:
+        for beat in rs.beats:
+            total_words += len(beat.words) if beat.words else len(beat.spoken_text.split())
+            active_speech_s += max(0.0, beat.effective_speech_end_s - beat.effective_speech_start_s)
+    total_dur = timeline.total_duration_s
+    silence_s = max(0.0, total_dur - active_speech_s)
+    return {
+        "spoken_words": total_words,
+        "total_duration_s": round(total_dur, 6),
+        "active_speech_s": round(active_speech_s, 6),
+        "silence_s": round(silence_s, 6),
+        "silence_ratio": round(silence_s / total_dur, 6) if total_dur > 0 else 0.0,
+        "overall_wpm": round(total_words / (total_dur / 60.0), 2) if total_dur > 0 else 0.0,
+        "active_wpm": round(total_words / (active_speech_s / 60.0), 2)
+        if active_speech_s > 0
+        else 0.0,
+    }
+
+
+def _update_project_manifest_after_assembly(
+    workspace: Path,
+    *,
+    quality: Literal["final", "draft"],
+    output_mp4_path: Path,
+    timeline: ReconciledTimeline,
+    music_bed_path: Path | None,
+    target_lufs: float,
+) -> None:
+    proj_path = workspace / "project.json"
+    if not proj_path.is_file():
+        return
+    try:
+        proj = schemas.load_project_manifest(proj_path)
+    except (OSError, ValueError, ValidationError) as exc:
+        logger.warning("Skipping project.json assembly update: %s", exc)
+        return
+
+    now = datetime.now(UTC)
+    music_cfg_hash = schemas.canonical_sha256(
+        {
+            "music_enabled": music_bed_path is not None,
+            "music_bed_sha256": (
+                schemas.file_sha256_or_none(music_bed_path) if music_bed_path is not None else None
+            ),
+        }
+    )
+    input_hash = schemas.compute_assembly_input_hash(
+        scene_mp4_hashes=[
+            (
+                rs.scene.scene_id,
+                rs.render_meta.mp4_sha256
+                if rs.render_meta
+                else schemas.file_sha256(rs.video_probe.path),
+            )
+            for rs in timeline.scenes
+        ],
+        audio_manifest_hashes=[
+            (
+                rs.scene.scene_id,
+                schemas.file_sha256_or_none(
+                    workspace / "03_audio" / f"{rs.scene.scene_id}_audio_manifest.json"
+                ),
+            )
+            for rs in timeline.scenes
+        ],
+        beat_offset_hashes=[
+            (
+                rs.scene.scene_id,
+                schemas.file_sha256_or_none(
+                    workspace / "04_scenes" / rs.scene.scene_id / "actual_beat_offsets.json"
+                ),
+            )
+            for rs in timeline.scenes
+        ],
+        music_cfg_hash=music_cfg_hash,
+        target_lufs=target_lufs,
+        quality=quality,
+    )
+    rel_out = output_mp4_path.resolve().relative_to(workspace.resolve()).as_posix()
+    stage_rec = schemas.StageRecord(
+        status="done",
+        input_hash=input_hash,
+        output_hash=schemas.file_sha256(output_mp4_path),
+        artifact_path=rel_out,
+        updated_at=now,
+        error_message=None,
+    )
+    if quality == "final":
+        proj.stages.assembly_final = stage_rec
+    else:
+        proj.stages.assembly_draft = stage_rec
+    proj.updated_at = now
+    schemas.save_project_manifest(proj, proj_path)
+
+
+# ---------------------------------------------------------------------------
+# End-to-End Orchestrator & CLI
+# ---------------------------------------------------------------------------
+
+
+def assemble_lecture(
+    workspace: Path,
+    storyboard: schemas.DirectorStoryboard,
+    *,
+    quality: Literal["final", "draft"] = "final",
+    no_music: bool = False,
+    no_ponder_chime: bool = False,
+    target_lufs: float = -14.0,
+    target_tp: float = -1.0,
+    target_lra: float = 11.0,
+    strict_timing: bool = False,
+    fast_draft: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Execute Stages 0-5 of FFmpeg mastering and lossless MP4 assembly."""
+    t0 = time.monotonic()
+    timeline = build_reconciled_timeline(
+        workspace,
+        storyboard,
+        quality=quality,
+        strict_timing=strict_timing,
+    )
+    use_soxr = detect_soxr_support()
+    music_bed_candidate = workspace / "03_audio" / "music_bed_48k.wav"
+    music_bed_path = (
+        None if no_music else (music_bed_candidate if music_bed_candidate.is_file() else None)
+    )
+
+    out_dir = workspace / "05_output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output_mp4_name = "lecture_final.mp4" if quality == "final" else "lecture_draft.mp4"
+    output_mp4_path = out_dir / output_mp4_name
+    srt_path = out_dir / "captions.srt"
+    vtt_path = out_dir / "captions.vtt"
+    ffmeta_path = out_dir / "chapters.ffmetadata"
+    report_path = out_dir / "assembly_report.json"
+
+    cues = build_caption_cues(timeline)
+    chapters = build_chapters(timeline)
+
+    if dry_run:
+        parity_ok, fallback_reasons = check_stream_parity(timeline)
+        return {
+            "schema_version": "1.0",
+            "dry_run": True,
+            "quality": quality,
+            "fps": timeline.fps,
+            "total_frames": timeline.total_frames,
+            "total_duration_s": round(timeline.total_duration_s, 6),
+            "use_soxr": use_soxr,
+            "music_enabled": music_bed_path is not None,
+            "stream_parity_ok": parity_ok,
+            "fallback_reasons": fallback_reasons,
+            "chapters_count": len(chapters),
+            "captions_count": len(cues),
+            "warnings": timeline.warnings,
+            "overrun_audit": timeline.overrun_audit,
+        }
+
+    # Stage 1: Frame-locked per-scene voice stems & voice master concat
+    voice_master_path, voice_placements = render_scene_voice_stems_and_concat(
+        workspace,
+        timeline,
+        use_soxr=use_soxr,
+    )
+
+    # Stage 2: Vocal conditioning, optional music ducking, optional ponder chime
+    pre_master_path = mix_pre_master(
+        workspace,
+        timeline,
+        voice_master_path,
+        music_bed_path=music_bed_path,
+        enable_ponder_chime=not no_ponder_chime,
+    )
+
+    # Stage 3: Two-pass linear loudnorm -> master_audio.m4a
+    master_audio_path = workspace / "03_audio" / "master_audio.m4a"
+    loudness_info = run_two_pass_loudnorm(
+        pre_master_path,
+        master_audio_path,
+        target_lufs=target_lufs,
+        target_tp=target_tp,
+        target_lra=target_lra,
+        fast_draft=(fast_draft and quality == "draft"),
+    )
+
+    # Stage 4: Captions & FFMETADATA1 chapters
+    write_captions(cues, srt_path, vtt_path)
+    write_ffmetadata(storyboard.title, chapters, ffmeta_path)
+
+    # Stage 5: Stream parity gate -> lossless -c:v copy concat & mux
+    used_stream_copy, fallback_reasons = mux_final_mp4(
+        workspace,
+        timeline,
+        master_audio_path,
+        ffmeta_path,
+        srt_path,
+        output_mp4_path,
+        has_captions=len(cues) > 0,
+    )
+
+    probe_summary = verify_muxed_output(
+        output_mp4_path,
+        timeline,
+        expect_captions=len(cues) > 0,
+    )
+
+    elapsed = round(time.monotonic() - t0, 3)
+    report: dict[str, Any] = {
+        "schema_version": "1.0",
+        "quality": quality,
+        "output_mp4": output_mp4_path.resolve().relative_to(workspace.resolve()).as_posix(),
+        "captions_srt": srt_path.resolve().relative_to(workspace.resolve()).as_posix(),
+        "captions_vtt": vtt_path.resolve().relative_to(workspace.resolve()).as_posix(),
+        "chapters_ffmetadata": ffmeta_path.resolve().relative_to(workspace.resolve()).as_posix(),
+        "used_stream_copy": used_stream_copy,
+        "fallback_reasons": fallback_reasons,
+        "use_soxr": use_soxr,
+        "music_enabled": music_bed_path is not None,
+        "ponder_chime_enabled": not no_ponder_chime,
+        "fps": timeline.fps,
+        "samples_per_frame": timeline.samples_per_frame,
+        "total_frames": timeline.total_frames,
+        "total_duration_s": round(timeline.total_duration_s, 6),
+        "probe": probe_summary,
+        "loudness": loudness_info,
+        "pacing_summary": _compute_global_pacing_summary(timeline),
+        "voice_placements": voice_placements,
+        "chapters": [
+            {
+                "title": ch.title,
+                "start_frame": ch.start_frame,
+                "end_frame": ch.end_frame,
+                "start_ms": ch.start_ms,
+                "end_ms": ch.end_ms,
+            }
+            for ch in chapters
+        ],
+        "captions_count": len(cues),
+        "overrun_audit": timeline.overrun_audit,
+        "warnings": timeline.warnings,
+        "elapsed_wall_s": elapsed,
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    schemas.save_json_atomic(report_path, report)
+    _update_project_manifest_after_assembly(
+        workspace,
+        quality=quality,
+        output_mp4_path=output_mp4_path,
+        timeline=timeline,
+        music_bed_path=music_bed_path,
+        target_lufs=target_lufs,
+    )
+    return report
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="assemble.py",
+        description="Stage 6: Overrun-reconciled FFmpeg audio mastering & lossless MP4 assembly.",
+    )
+    parser.add_argument(
+        "--workspace", type=Path, required=True, help="Chapter workspace directory."
+    )
+    parser.add_argument(
+        "--quality",
+        choices=("final", "draft"),
+        default="final",
+        help="Target render quality (final=1080p30, draft=480p15).",
+    )
+    parser.add_argument(
+        "--storyboard",
+        default="02_pedagogy/director_storyboard.json",
+        help="Storyboard JSON path (relative to workspace or absolute).",
+    )
+    parser.add_argument("--no-music", action="store_true", help="Omit music bed cleanly.")
+    parser.add_argument(
+        "--no-ponder-chime",
+        action="store_true",
+        help="Disable procedural Pause & Ponder diegetic chime.",
+    )
+    parser.add_argument("--target-lufs", type=float, default=-14.0, help="Target integrated LUFS.")
+    parser.add_argument("--target-tp", type=float, default=-1.0, help="Target true peak dBTP.")
+    parser.add_argument("--target-lra", type=float, default=11.0, help="Target loudness range LRA.")
+    parser.add_argument(
+        "--strict-timing",
+        action="store_true",
+        help="Abort with exit code 2 on severe timing overruns or video/audio frame mismatches.",
+    )
+    parser.add_argument(
+        "--fast-draft",
+        action="store_true",
+        help="In draft mode, skip two-pass loudnorm and encode pre-master directly to AAC 128k.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate timeline, parity, captions & chapters without invoking FFmpeg muxing.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    parser = _build_arg_parser()
+    args = parser.parse_args(argv)
+    workspace = args.workspace.resolve()
+
+    try:
+        sb_path = Path(args.storyboard)
+        if not sb_path.is_absolute():
+            sb_path = workspace / sb_path
+        if not sb_path.is_file():
+            raise AssemblyInputError(f"Storyboard not found: {sb_path}")
+
+        storyboard = schemas.DirectorStoryboard.model_validate_json(
+            sb_path.read_text(encoding="utf-8")
+        )
+        report = assemble_lecture(
+            workspace,
+            storyboard,
+            quality=args.quality,
+            no_music=args.no_music,
+            no_ponder_chime=args.no_ponder_chime,
+            target_lufs=args.target_lufs,
+            target_tp=args.target_tp,
+            target_lra=args.target_lra,
+            strict_timing=args.strict_timing,
+            fast_draft=args.fast_draft,
+            dry_run=args.dry_run,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return EXIT_OK
+    except (StrictTimingError, AssemblyInputError, ValueError, ValidationError) as exc:
+        print(f"VALIDATION/TIMING ERROR: {exc}", file=sys.stderr)
+        return EXIT_VALIDATION_ERROR
+    except (RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        print(f"RUNTIME ERROR: {exc}", file=sys.stderr)
+        return EXIT_RUNTIME_ERROR
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
