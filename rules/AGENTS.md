@@ -11,22 +11,22 @@ These always-on invariants govern all work inside the `chapter-to-lecture` plugi
 - **Standardized `uv run` invocation:** Keep `$PLUGIN_ROOT` immutable. Always bind `UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv"` (Windows: `%LOCALAPPDATA%\chapter-to-lecture\venv`) when running `uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/<script>.py" ...`.
 - **Stdlib-only fast paths:** Run `doctor.py --preflight` and `lint_scene.py` via `uv run --no-project` so they never trigger `pyproject.toml` dependency resolution or `.venv` creation.
 - **Workspace boundary:** Store all user lecture workspaces strictly under gitignored `./lectures/<book_id>/<chapter_id>/`, with shared multi-chapter state at `./lectures/<book_id>/book_memory.json` (`../book_memory.json`). Never write generated artifacts inside `$PLUGIN_ROOT`.
-- **Host native vision for Stage 1:** Read `inputs/normalized/*.png` directly using the host agent's native `view_file` tool (zero extra OCR API spend). `GEMINI_API_KEY` is used strictly for Stage 3 audio (`gemini-3.8-flash-tts`, optional `gemini-transcribe-1`, one-time cached `lyria-4`).
-- **Final deliverable:** Standard YouTube-ready `05_output/lecture_final.mp4` (`1920×1080 @ 30fps` CFR H.264/AAC) with embedded `FFMETADATA1` chapter markers and `.srt`/`.vtt` captions.
+- **Host native vision for Stage 1:** Read `inputs/normalized/*.png` directly using the host agent's native `view_file` tool (zero extra OCR API spend). `GEMINI_API_KEY` is used strictly for Stage 3 audio (`gemini-3.8-flash-tts` / Voice Design, optional `gemini-transcribe-1`, one-time cached `lyria-4`).
+- **Final deliverable:** Standard YouTube-ready `05_output/lecture_final.mp4` (`1920×1080 @ 30fps` CFR H.264/AAC) with embedded `FFMETADATA1` chapter markers, `.srt`/`.vtt` captions, and standard `05_output/companion_study_sheet.md` aligned 1:1 with `deferred_to_book[]`.
 
 ---
 
 ## 2. 3Blue1Brown Pedagogy & Visual Design Guardrails
 
-- **7-Act Textbook Inversion:** Never open with textbook definitions or symbols. Start with a concrete hook/puzzle (`>= 150` jargon-free opening words), build intuition visually, reveal formalism only at `>= 30%` runtime (never Act 1), and thread **one persistent running example** across the chapter.
-- **Single warm narrator (viewer = student):** Target **165–185 overall WPM**, **185–200 active WPM**, and **10–15% silence** across 4 pause tiers (`0.4s` comma, `0.8s` beat, `1.5s` reveal, `2.5–3.5s` `pause_and_ponder`). Budget `>= 150` spoken words per newly introduced term. Address misconceptions explicitly and never regress to them (Grover rule).
+- **Stage-Setting Opening, 70/30 Distillation & 7-Act Inversion:** Open with a **60–120s Stage-Setting Opening** (`act0_stage_setting` / opening `act1_hook`: welcome, chapter arc/stakes, 3-question roadmap & book co-pilot contract; `<= 2` plain framing terms in first 150w, `0` equations) before launching the **single persistent running example**; reveal formalism only at `>= 30%` runtime. Enforce **~70/30 textbook distillation**: teach the ~70% conceptual spine visually (`15–22 min`, `6–9` scenes for 3–5 pillars) and record the ~30% code/tables/SOPs in `deferred_to_book[]` with printed page signposts & `companion_study_sheet.md`.
+- **Narrator, Pacing & Conversational Craft:** Default narrator is **`Whiteboard Peer Educator`** (`whiteboard-peer` Voice Design preset, persisted per book via `<BOOK_DIR>/voice_config.json` & `book_memory.json`; auto-bootstrapped with **zero CP-1 voice menu**; offline fallback `Sadaltager`). Target **165–185 overall WPM**, **175–205 planned speech WPM**, and **8–14% silence** (`<= 2.0s` non-ponder holds, `>= 50%` beats `<= 1.2s`, `>= 3.0s` `pause_and_ponder` only at cognitive joints). Use dyadic peer voice (`"you and I"`, contractions `>= 0.5/100w`, organic `<short pause>`/`<breath>`, avg sentence `<= 19w`, `>= 1` `?` per 4 min), `>= 150` words/new term, and the Grover anti-misconception rule.
 - **Triple-track beat text (`spoken_text` / `caption_text` / `display_latex`):**
   - `spoken_text` must be pure natural speech: zero raw LaTeX (`\frac`, `$x$`), zero SSML, zero `[stage directions]`, and zero `<long pause>` tags (use `visual_hold_s`).
   - Ban condescending phrases: `"obviously"`, `"clearly"`, `"trivially"`, `"as is easily seen"`, `"simply memorize"`.
 - **Canonical `_C` palette (`<= 4` active semantic colors/frame, locked via `book_memory.json`):**
   - Hues: `BLUE #58C4DD`, `YELLOW #FFFF00`, `TEAL #5CD0B3`, `GREEN #83C167`, `RED #FC6255`, `ORANGE #FF862F`, `PURPLE #9A72AC`, `WHITE #FFFFFF`, `GREY_B #BBBBBB`, `GREY_D #444444`.
   - Surfaces & ink: canvas `#000000`, `CARD_BG #0D1117`, `CARD_BG_ELEVATED #161B22`, `CARD_BORDER #30363D`, `DARK_INK #010101`.
-- **Frame geometry & IDs:** Keep all visual elements inside `SafeZone` (`x ∈ [-6.6, 6.6], y ∈ [-2.85, 3.5]`); reserve the bottom 14% (`y ∈ [-4.0, -2.90]`) exclusively for captions. Enforce `>= 26pt` legibility at 1080p and `<= 25` display words per frame. Every `scene_id` must match `^scene_[0-9]{2}_[a-z0-9_]+$`.
+- **Frame geometry, Anti-Slide-Deck & IDs:** Keep all visual elements inside `SafeZone` (`x ∈ [-6.6, 6.6], y ∈ [-2.85, 3.5]`); reserve the bottom 14% (`y ∈ [-4.0, -2.90]`) exclusively for captions. Enforce `>= 26pt` legibility at 1080p and `<= 25` non-card display words/frame. Cap HTML cards at `<= 75` rendered words (`<= 100` error), speech-vs-card overlap `<= 45%` dense (`> 65w`) / `<= 65%` slim (`<= 65w`), `manim_card <= 40%` runtime (`<= 55%` error), and `<= 2` consecutive card scenes. Every `scene_id` must match `^scene_[0-9]{2}_[a-z0-9_]+$`.
 
 ---
 
@@ -45,7 +45,7 @@ These always-on invariants govern all work inside the `chapter-to-lecture` plugi
 ## 4. Audio-First TTS, Music, Sync & IP/License Guardrails
 
 - **Never use `manim-voiceover`.** Synthesize and align narration FIRST into frame-quantized (`fps=30`) `03_audio/<scene_id>_audio_manifest.json`; silent Manim scenes consume it read-only via `AudioTimeline` and emit `actual_beat_offsets.json` for sample-exact FFmpeg assembly (`adelay=<frame*1600>S:all=1`).
-- **Gemini 3.8 Flash TTS rules:** Pin `HttpOptions(api_version="v1beta")`, chunk into Goldilocks `75–150` word windows (`<= 90` RPD), write raw RIFF WAV directly (verify magic bytes, no double-WAV wrap), and share narrator config across chapters via `book_memory.json.voice_config_ref`.
+- **Gemini 3.8 Flash TTS rules:** Pin `HttpOptions(api_version="v1beta")`, chunk into multi-beat Goldilocks `75–150` word windows (2–4 rhythmic beats/chunk; warn monolithic single-beat `> 95w`; `<= 90` RPD), write raw RIFF WAV directly (verify magic bytes, no double-WAV wrap), share narrator config via canonical `<BOOK_DIR>/voice_config.json` & `book_memory.json.voice_config_ref`, and enforce v2 Audio QA (`chunk_wpm [135, 225]` / `125` dense math, `active_wpm [150, 255]` / `140` dense math, Check #4b `tail/head_active_speech_s <= 0.60s`).
 - **Music strictly via cached `lyria-4` or `--no-music`:** `music_bed.py` resolves persistent local app-data cache inside Python (`$PLUGIN_DATA/music` -> `${XDG_DATA_HOME:-$HOME/.local/share}/chapter-to-lecture/music` or `%LOCALAPPDATA%\chapter-to-lecture\music`), generating 4 mood stems once and reusing permanently. Never shell-expand unguarded `$PLUGIN_DATA/music`.
 - **IP & license hygiene:** Never clone 3Blue1Brown Pi creatures; never bundle Vincent Rubinetti's music; never depend on `manim-dsa`, `ManimML`, or AGPL `PyMuPDF` (use `pypdfium2`); default `figure_policy: "redraw_first"`; never commit raw textbook photos, PDFs, `lectures/`, or `.env` to Git.
 
@@ -53,6 +53,6 @@ These always-on invariants govern all work inside the `chapter-to-lecture` plugi
 
 ## 5. Workflow, Hook & Resumability Discipline
 
-- **Mandatory HITL checkpoints:** Stop at **CP-0** (capture sanity) and **CP-1** (pedagogical outline, runtime budget, triage & palette approval) before spending TTS or render compute; offer **CP-2** (480p15 draft + 3×3 contact sheets) before 1080p30 master.
+- **Mandatory HITL checkpoints:** Stop at **CP-0** (capture sanity) and **CP-1** (pedagogical outline, ~70/30 `DEFER TO BOOK` table, runtime budget & palette approval — **never** present a narrator voice choice menu at CP-1) before spending TTS or render compute; offer **CP-2** (480p15 draft + 3×3 contact sheets) before 1080p30 master.
 - **Zero-tolerance AST hook:** Fix every error reported by the `PostToolUse` hook on `04_scenes/<scene_id>/scene.py` before running `render_scene.py`.
 - **SHA-256 surgical rebuilds:** Respect `project.json` hashes — on targeted edits, rebuild only invalidated chunks, assets, or scenes and re-stitch via lossless `-c:v copy` `assemble.py`.

@@ -5,7 +5,7 @@
 <h1 align="center">Chapter-to-Lecture</h1>
 
 <p align="center">
-  <strong>Turn textbook chapter photos or PDFs into 20–30 minute 3Blue1Brown-style animated lecture videos — 100% locally as a native Antigravity Plugin.</strong>
+  <strong>Turn textbook chapter photos or PDFs into 15–22 minute 3Blue1Brown-style animated lecture videos — 100% locally as a native Antigravity Plugin.</strong>
 </p>
 
 ---
@@ -14,10 +14,10 @@
 
 - **Plugin-Native, Zero Separate CLI:** Install straight into Antigravity (`agy plugin install`). Internal helper scripts run transparently via `uv run` (`[tool.uv] package = false`, zero custom CLI entrypoints) inside an upgrade-safe persistent cache venv outside `$PLUGIN_ROOT`.
 - **100% Local, Zero Docker, Zero TeX Live:** Uses `manim[typst]==0.22.1` + `tex2typst` instead of a 2.5–4.5 GB TeX Live installation (~240–310 MB total Python footprint when reusing local Chrome).
-- **Host Agent Native Vision (Zero Extra OCR Spend):** Stage 1 reads normalized textbook pages directly via Antigravity's native `view_file` vision. `GEMINI_API_KEY` is used strictly for Stage 3 audio (`gemini-3.8-flash-tts`, optional `gemini-transcribe-1` word alignment/QA, and one-time cached `lyria-4` ambient stems).
-- **3Blue1Brown Pedagogy First:** Enforces the **7-Act Textbook Inversion** (hook -> sandbox -> visual discovery -> formalism `>= 30%` runtime -> nuance -> misconceptions -> synthesis), empirical pacing (**165–185 overall WPM**, **185–200 active WPM**, **10–15% deliberate silence**), and a single warm narrator.
-- **Hybrid Visual Architecture ("Architecture B"):** ManimCE `v0.22.1` master stage (`lecture_kit.py`) compositing 3× transparent RGBA PNGs + exact normalized `anchors.json` from **Playwright Chrome reuse** (trace cards, rubric diffs, Pygments code cards), **`d2lang` TALA** swimlanes, and **Matplotlib/Seaborn** dark charts — guarded by a 100% stdlib `PostToolUse` AST linter hook (`hooks.json`).
-- **YouTube-Ready Deliverable + Surgical Edits:** Outputs `1920×1080 @ 30fps` H.264/AAC `05_output/lecture_final.mp4` (`-14 LUFS`, lossless `-c:v copy` concat) with embedded `FFMETADATA1` chapters, `.srt`/`.vtt` captions, and optional `companion_study_sheet.md`. SHA-256 DAG caching lets you edit a single scene and re-stitch in seconds at `$0` TTS cost.
+- **Host Agent Native Vision (Zero Extra OCR Spend):** Stage 1 reads normalized textbook pages directly via Antigravity's native `view_file` vision. `GEMINI_API_KEY` is used strictly for Stage 3 audio (`gemini-3.8-flash-tts` with default **`Whiteboard Peer Educator`** Voice Design provisioned once per book at `~$0.01–$0.02` and `$0` synthesis surcharge — offline fallback `Sadaltager`, optional `gemini-transcribe-1` word alignment/QA with Check #4b boundary-speech guard, and one-time cached `lyria-4` ambient stems).
+- **3Blue1Brown Pedagogy & 70/30 Textbook Distillation First:** Enforces a **60–120s Stage-Setting Opening** + **70/30 textbook co-pilot split** (teach ~70% conceptual spine visually; park ~30% code/tables/SOPs in `deferred_to_book[]` + standard `companion_study_sheet.md`) + **7-Act Textbook Inversion** (stage-setting/hook -> sandbox -> visual discovery -> formalism `>= 30%` runtime -> nuance -> misconceptions -> synthesis), crisp empirical pacing (**165–185 overall WPM**, **175–205 planned speech WPM**, **8–14% deliberate silence**), and the automatic **`Whiteboard Peer Educator`** dyadic peer narrator (zero CP-1 voice choice menu).
+- **Hybrid Visual Architecture ("Architecture B"):** ManimCE `v0.22.1` master stage (`lecture_kit.py`) compositing 3× transparent RGBA PNGs + exact normalized `anchors.json` from **Playwright Chrome reuse** (slim trace cards, rubric diffs, Pygments code cards — capped at `<= 40%` runtime & `<= 75w`/card), **`d2lang` TALA** swimlanes, and **Matplotlib/Seaborn** dark charts — guarded by a 100% stdlib `PostToolUse` AST linter hook (`hooks.json`).
+- **YouTube-Ready Deliverable + Surgical Edits:** Outputs `1920×1080 @ 30fps` H.264/AAC `05_output/lecture_final.mp4` (`-14 LUFS`, lossless `-c:v copy` concat) with embedded `FFMETADATA1` chapters, `.srt`/`.vtt` captions, and standard `companion_study_sheet.md`. SHA-256 DAG caching lets you edit a single scene and re-stitch in seconds at `$0` TTS cost.
 
 ---
 
@@ -94,8 +94,8 @@ The playbook guides you through **Stages 0–6** with four crisp HITL checkpoint
 | :--- | :--- | :--- |
 | **Stage 0** | `doctor.py` preflight + `prep_photos.py` (EXIF orient, 2-page spread split, blur/glare check, PDF->PNG) | **CP-0:** Capture sanity check |
 | **Stage 1** | Host agent reads normalized pages via `view_file` -> validated `01_ingested/chapter_knowledge.json` | — |
-| **Stage 2** | 7-Act outline + 5-bucket triage -> `lesson_outline.md` -> `director_storyboard.json` + `lint_storyboard.py` (`L01`–`L10`) | **CP-1 (Mandatory Stop):** Approve runtime, cuts, running example & color locks before TTS spend |
-| **Stage 3** | `tts_align.py` (Goldilocks `gemini-3.8-flash-tts` + 5-point Audio QA + 30fps alignment) + `music_bed.py` (cached `lyria-4` stems or `--no-music`) | — |
+| **Stage 2** | Stage-Setting Opening + 70/30 distillation (`DEFER TO BOOK` table) -> `lesson_outline.md` -> `director_storyboard.json` + standard `companion_study_sheet.md` + `lint_storyboard.py` (`L01`–`L10`) | **CP-1 (Mandatory Stop):** Approve runtime, ~70/30 `DEFER TO BOOK` split, running example & color locks before TTS spend (auto-locked `Whiteboard Peer Educator`, zero voice menu) |
+| **Stage 3** | `tts_align.py` (auto `Whiteboard Peer Educator` Voice Design + multi-beat Goldilocks `gemini-3.8-flash-tts` + 5-point Audio QA w/ Check #4b boundary-speech guard + 30fps alignment; silent CLI voice overrides: `--adopt-voice-id`, `--voice`, `--voice-design-preset`, `--design-voice`, `--remix-from`, `--list-voices`, `--delete-voice`, `--audition-text`) + `music_bed.py` (cached `lyria-4` stems or `--no-music`) | — |
 | **Stage 4** | `render_assets.py` compiles HTML cards, D2 TALA diagrams & Matplotlib dark charts -> 3× PNG + `anchors.json` | — |
 | **Stage 5** | Author `scene.py` (guarded live by `hooks.json` `PostToolUse` AST linter) -> `render_scene.py` draft `480p15` + BBox QA + 3×3 contact sheets -> final `1080p30` | **CP-2 (Optional):** Review 480p15 draft & contact sheets before 1080p30 render |
 | **Stage 6** | `assemble.py` lossless `-c:v copy` concat + `-14 LUFS` mastering + `.srt`/`.vtt` captions + chapters + `../book_memory.json` update | **CP-3:** Delivery, grounded Q&A & surgical single-scene edits |

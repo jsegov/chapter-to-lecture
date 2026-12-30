@@ -1,11 +1,12 @@
 ---
 name: chapter-to-lecture
 description: >-
-  Convert textbook chapter photos or PDFs into 20-30 minute 3Blue1Brown-style
-  animated lecture videos locally (1080p30 H.264/AAC MP4 with chapter markers
-  and captions) using TeX-free ManimCE, Gemini 3.8 Flash TTS, Playwright/D2/Matplotlib
-  cards, and FFmpeg. Use when the user uploads textbook pages or a PDF and asks to
-  create, plan, inspect, edit, or re-render a video lecture.
+  Convert textbook chapter photos or PDFs into 15-22 minute 3Blue1Brown-style
+  animated lecture videos locally (1080p30 H.264/AAC MP4 with chapter markers,
+  captions, and companion study sheet) using TeX-free ManimCE, Gemini 3.8 Flash
+  TTS, Playwright/D2/Matplotlib cards, and FFmpeg. Use when the user uploads
+  textbook pages or a PDF and asks to create, plan, inspect, edit, or re-render
+  a video lecture.
 license: MIT
 compatibility: >-
   Requires local uv, ffmpeg/ffprobe, local Chrome (or Playwright chromium-headless-shell),
@@ -14,7 +15,7 @@ compatibility: >-
 
 # Chapter-to-Lecture Execution Playbook
 
-Convert raw textbook chapter photos or PDFs into a YouTube-ready **`1920×1080 @ 30fps` H.264/AAC `.mp4`** lecture (`05_output/lecture_final.mp4`) with embedded `FFMETADATA1` chapter markers, `.srt`/`.vtt` captions, and an optional `companion_study_sheet.md` — 100% locally with zero TeX Live, zero Docker, and zero separate CLI.
+Convert raw textbook chapter photos or PDFs into a YouTube-ready **`1920×1080 @ 30fps` H.264/AAC `.mp4`** lecture (`05_output/lecture_final.mp4`) with embedded `FFMETADATA1` chapter markers, `.srt`/`.vtt` captions, and a standard `companion_study_sheet.md` (covering ~30% deferred book reference material) — 100% locally with zero TeX Live, zero Docker, and zero separate CLI.
 
 ---
 
@@ -38,7 +39,7 @@ $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA "chapter-to-lecture\ve
 
 **Private Workspace Boundary (Strictly Gitignored):**
 - Per-chapter workspace: `./lectures/<book_id>/<chapter_id>/` (denoted `<CHAPTER_DIR>` below; NEVER inside `$PLUGIN_ROOT`).
-- Multi-chapter memory: `./lectures/<book_id>/book_memory.json` (`<CHAPTER_DIR>/../book_memory.json`).
+- Multi-chapter memory & canonical voice lock: `./lectures/<book_id>/book_memory.json` (`<CHAPTER_DIR>/../book_memory.json`) and canonical book-level `./lectures/<book_id>/voice_config.json` (+ `voice_preview.wav`), referenced by `book_memory.json.voice_config_ref` and mirrored into `<CHAPTER_DIR>/03_audio/`.
 - Never expand bare `$PLUGIN_DATA/music` in shell commands — `music_bed.py` resolves persistent local app-data caching inside Python.
 
 ---
@@ -98,22 +99,22 @@ $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA "chapter-to-lecture\ve
 ## Stage 2 — Pedagogical Direction (**HITL CP-1**) & Storyboard Compilation
 
 - Load [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md) and [`references/storyboard_schema.md`](./references/storyboard_schema.md).
-- Inspect `<CHAPTER_DIR>/../book_memory.json` (if present) for prior mastered concepts, `voice_config_ref`, and locked `global_symbol_color_ledger` hex colors (recording any notation collisions).
-- Draft `<CHAPTER_DIR>/02_pedagogy/lesson_outline.md` using the CP-1 template:
+- Inspect `<CHAPTER_DIR>/../book_memory.json` (if present) for **`learner_profile`** (`background_level`, `goal`, `preferred_runtime_band_min`, `known_concepts`, `focus_requests` — use it to calibrate depth/register, e.g., skip narrating trivial Python boilerplate for `practitioner_engineer`), prior mastered concepts, `voice_config_ref`, and locked `global_symbol_color_ledger` hex colors (recording any notation collisions).
+- Draft `<CHAPTER_DIR>/02_pedagogy/lesson_outline.md` using the v2 CP-1 template:
   - Prerequisite audit (`KNOWN` / `RECAP_INLINE` / `PRE_TRAINING_PRIMER`).
-  - 5-bucket content triage (`AMPLIFY ~60%`, `KEEP & VISUALIZE ~25%`, `COMPRESS ~15%`, `CUT 0%`, `OFFLOAD -> companion_study_sheet.md`) and adaptive runtime budget.
-  - Single persistent running example, canonical `_C` symbol color locks (`<= 4` active colors/frame), and 7-Act Textbook Inversion scene roadmap.
+  - **70/30 Textbook Distillation Triage:** `AMPLIFY (~50%)` + `KEEP & VISUALIZE (~20%)` (~70% Video Spine) vs. **`DEFER TO BOOK (~25–35%)`** (`deferred_to_book[]` + standard `companion_study_sheet.md`) + `CUT (~0%` boilerplate). Include an explicit **`DEFER TO BOOK` table** with printed page numbers and a 1-sentence spoken book signpost per deferred group, plus recalibrated runtime budget (`15–22 min`, `6–9` focused scenes for 3–5 core pillars).
+  - **60–120s Stage-Setting Opening** (welcome, chapter arc, 3-question aerial roadmap & book co-pilot contract -> framed persistent running example), **5-Altitude Progressive Deepening** with late "Build-Then-Break" reality check, **anti-slide-deck visual mix** (`manim_card <= 40%` runtime, `<= 2` consecutive card scenes, `<= 75w`/card), and canonical `_C` symbol color locks (`<= 4` active colors/frame).
 - **HITL Checkpoint CP-1 (MANDATORY STOP — Highest Leverage):**
-  - Present `lesson_outline.md` clearly to the user and wait for explicit approval or steering (runtime, cuts/offloads, prerequisites, running example, voice) before compiling `director_storyboard.json` or spending TTS budget.
+  - Present `lesson_outline.md` (runtime, ~70/30 `DEFER TO BOOK` table, prerequisites, running example, scene roadmap & palette) and wait for explicit approval or steering before compiling `director_storyboard.json` or spending TTS budget. **Do NOT present a narrator voice choice menu at CP-1** — the plugin automatically uses **`Whiteboard Peer Educator`** (`whiteboard-peer`), persisted per book.
 - After CP-1 approval:
-  - Write `<CHAPTER_DIR>/02_pedagogy/director_storyboard.json` and optional `<CHAPTER_DIR>/05_output/companion_study_sheet.md`.
-  - Run deterministic pedagogical, pacing, schema, and math linter (`L01`–`L10`, writes `02_pedagogy/storyboard_lint_report.json`) and iterate until exit `0`:
+  - Write `<CHAPTER_DIR>/02_pedagogy/director_storyboard.json` (populating `deferred_to_book[]`) and standard `<CHAPTER_DIR>/05_output/companion_study_sheet.md` (mirroring `deferred_to_book[]` 1:1 with printed pages & scene timestamps).
+  - Run deterministic pedagogical, pacing, schema, spoken-craft, anti-slide-deck, and math linter (`L01`–`L10`, writes `02_pedagogy/storyboard_lint_report.json`) and iterate until exit `0`:
     ```bash
     UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
       uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/lint_storyboard.py" \
         --workspace "<CHAPTER_DIR>" --strict --json
     ```
-    *(Omit `--strict` only if intentional non-blocking warnings are documented.)*
+    *(Enforces v2 70/30 deferral, multi-beat chunks, varied pause tiers, positive spoken-craft metrics, and anti-slide-deck card caps. Omit `--strict` only if intentional non-blocking warnings are documented.)*
 
 ---
 
@@ -121,14 +122,16 @@ $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA "chapter-to-lecture\ve
 
 Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
 
-1. **Synthesize Goldilocks TTS chunks, run 5-point Audio QA & frame-quantized (`fps=30`) word alignment:**
+1. **Synthesize multi-beat Goldilocks TTS chunks, run v2 5-point Audio QA (with Check #4b) & frame-quantized (`fps=30`) word alignment:**
    ```bash
    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/tts_align.py" \
        --workspace "<CHAPTER_DIR>" --scenes all --mode standard
    ```
-   - Outputs `03_audio/voice_config.json`, SHA-256 cached `03_audio/<scene_id>/<short_hash>.{wav,qa.json}`, and `03_audio/<scene_id>_audio_manifest.json`.
-   - Useful flags: `--mode flex` or `--mode batch` (discounted throughput), `--aligner gemini-transcribe-1|faster-whisper|mms-fa`, `--bootstrap-voice` (lock voice before batching), `--dry-run`, `--scenes <id1,id2>`.
+   - **Automatic Narrator Resolution (Zero User Prompts):** If `<BOOK_DIR>/voice_config.json` or `book_memory.json.voice_config_ref` already exists, `tts_align.py` inherits it automatically (mirroring into `<CHAPTER_DIR>/03_audio/`). Otherwise on a live first chapter it automatically provisions **`Whiteboard Peer Educator`** (`whiteboard-peer` Gemini Voice Design preset, `~$0.01–$0.02` once per book, `$0` synthesis surcharge thereafter) and persists canonically to `<BOOK_DIR>/voice_config.json` (+ `voice_preview.wav`) and `<CHAPTER_DIR>/03_audio/voice_config.json`. In `--dry-run` or offline mode without `GEMINI_API_KEY`, it falls back cleanly to prebuilt `Sadaltager` (zero disk write during `--dry-run`).
+   - Outputs `<BOOK_DIR>/voice_config.json` (when `book_memory.json` exists), `<CHAPTER_DIR>/03_audio/voice_config.json`, SHA-256 cached `03_audio/<scene_id>/<short_hash>.{wav,qa.json}`, and `03_audio/<scene_id>_audio_manifest.json`.
+   - Enforces v2 Audio QA bounds: `chunk_wpm [135, 225]` (`125` in `dense_math_mode`), `active_wpm [150, 255]` (`140` in `dense_math_mode`), WER `<= 8.0%`, and **Check #4b** acoustic boundary-speech guard (`tail_active_speech_s <= 0.60s` & `head_active_speech_s <= 0.60s`).
+   - **Silent Power-User CLI Overrides & Voice Management:** `--adopt-voice-id <voice_...>` (`$0` adoption of an existing stored voice), `--voice-design-preset whiteboard-peer|crisp-seminar`, `--voice Sadaltager|Sulafat|Charon`, `--design-voice "<prompt>"`, `--remix-from <voice_id|prebuilt>`, `--voice-gender male|female|neutral`, `--list-voices` (shows `N/200` quota), `--delete-voice <voice_id>`, `--audition-text "<text>"`, `--omit-language-on-synth`, `--no-auto-recover-voice`; workflow flags: `--mode flex|batch`, `--aligner gemini-transcribe-1|faster-whisper|mms-fa`, `--bootstrap-voice`, `--dry-run`, `--scenes <id1,id2>`.
 
 2. **Build act-aligned background music bed from cached `lyria-4` stems (or omit with `--no-music`):**
    ```bash
@@ -205,7 +208,7 @@ Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
      ```
 
 3. **HITL Checkpoint CP-3 (Delivery, Grounded Q&A & Surgical Single-Scene Revisions):**
-   - Present `05_output/lecture_final.mp4`, `05_output/captions.{srt,vtt}`, optional `05_output/companion_study_sheet.md`, chapter timestamps, and API cost summary from `project.json`.
+   - Present `05_output/lecture_final.mp4`, `05_output/captions.{srt,vtt}`, `05_output/companion_study_sheet.md`, chapter timestamps, and API cost summary from `project.json`.
    - For follow-up Q&A, resolve timestamps through `director_storyboard.json` + `source_grounding.source_pages`.
    - **Targeted Surgical Edits (SHA-256 Cache-Preserving):**
      - *Visual-only edit in Scene N:* edit `04_scenes/<scene_id>/scene.py` -> `render_scene.py --workspace "<CHAPTER_DIR>" --scenes <scene_id> --quality final` -> `assemble.py --workspace "<CHAPTER_DIR>" --quality final` (`0` TTS calls, `0` asset rebuilds).
@@ -216,7 +219,7 @@ Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
 
 ## Progressive-Disclosure References (Load On Demand)
 
-- [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md) — Empirical pacing, 7-Act Textbook Inversion, 7-domain translation matrix, spoken-math rules, canonical `_C` palette (Stage 2, Stage 5)
-- [`references/storyboard_schema.md`](./references/storyboard_schema.md) — Locked Pydantic v2 `StrictModel` JSON contracts, CP-1 outline template, `L01`–`L10` lint codes, SHA-256 DAG nodes (Stage 1, Stage 2)
+- [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md) — V2 pacing, 70/30 distillation, Stage-Setting Opening, 5-Altitude Wave, 7-Act Inversion, 7-domain matrix, anti-slide-deck rules, v2 style maps & canonical `_C` palette (Stage 2, Stage 5)
+- [`references/storyboard_schema.md`](./references/storyboard_schema.md) — Locked Pydantic v2 `StrictModel` JSON contracts (`deferred_to_book[]`, `act0_stage_setting`), CP-1 outline template, `L01`–`L10` lint codes, SHA-256 DAG nodes (Stage 1, Stage 2)
 - [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) — `lecture_kit.py` full API, HTML/D2/Matplotlib `render_assets.py` payloads, `CTL001`–`CTL012` AST rules, RITL-DOC recipes (Stage 4, Stage 5)
-- [`references/qa_rubric.md`](./references/qa_rubric.md) — 3-Gate QA pass/fail rubric (Pedagogy, BBox + 3×3 VLM Contact Sheet, Audio/Mix) and repair decision tree (Stage 5, Stage 6)
+- [`references/qa_rubric.md`](./references/qa_rubric.md) — 3-Gate QA pass/fail rubric (Pedagogy `L01`–`L10`, BBox + 3×3 VLM Contact Sheet, Stage 3 Audio QA w/ Check #4b & Mix) and repair decision tree (Stage 5, Stage 6)

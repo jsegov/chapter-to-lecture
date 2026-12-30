@@ -1,105 +1,150 @@
-# 3Blue1Brown Pedagogical & Visual Style Specification (`style_spec_3b1b_v1`)
+# 3Blue1Brown Pedagogical & Visual Style Specification (`style_spec_3b1b_v2`)
 
-Load this reference during **Stage 2 (Pedagogical Direction & Storyboard)** and **Stage 5 (Scene Authoring)**. Every numeric threshold here is enforced deterministically by `scripts/lint_storyboard.py` (`L01`–`L10`) and `scripts/lecture_kit.py`.
+Load this reference during **Stage 2 (Pedagogical Direction & Storyboard)** and **Stage 5 (Scene Authoring)**. Every numeric threshold here is enforced deterministically by `scripts/lint_storyboard.py` (`L01`–`L10`), `scripts/tts_align.py` (Gate C), and `scripts/lecture_kit.py`.
 
 ---
 
 ## 1. Empirical Pacing, Silence & Cognitive Load Budget
 
 ```yaml
-style_spec_3b1b_v1:
+style_spec_3b1b_v2:
   narrator:
-    persona: "single warm curious guide (viewer = student; no synthetic co-host)"
+    default_voice: "Whiteboard Peer Educator (whiteboard-peer Voice Design preset; offline fallback: Sadaltager)"
+    persona: "dyadic peer professor at a whiteboard ('you and I', viewer = smart collaborator; no synthetic co-host)"
     language: "en-US"
     tts_model: "gemini-3.8-flash-tts"   # HttpOptions(api_version="v1beta")
   pacing:
-    target_overall_wpm: [165, 185]      # warn outside [165, 185]; hard error outside [150, 200]
-    target_active_wpm: [185, 200]       # warn outside [185, 200]; hard error outside [165, 220] (TTS QA: [125, 225])
-    target_silence_ratio: [0.10, 0.15]  # dense_math_mode widens warn ceiling to [0.10, 0.18]; hard error outside [0.08, 0.25]
+    target_overall_wpm: [165, 185]      # warn outside [165, 185] ([150, 180] dense math); error outside [150, 200] ([135, 200] dense math)
+    target_active_wpm: [175, 205]       # planned speech-span WPM; warn outside [175, 205] ([160, 200] dense); error outside [160, 225] ([145, 225] dense)
+                                        # Stage 3 Audio QA: chunk_wpm [135, 225] (125 dense), active_wpm [150, 255] (140 dense; excludes >160ms pauses)
+    per_beat_speech_wpm: [130, 210]     # beats >= 15w; hard error outside [110, 240]
+    target_silence_ratio: [0.08, 0.14]  # dense_math_mode widens warn ceiling to [0.08, 0.16]; hard error outside [0.06, 0.20]
+    non_ponder_visual_hold_max_sec: 2.0 # warn > 2.0s; hard error > 3.0s
+    short_hold_beat_min_ratio: 0.50     # >= 50% of beats <= 1.2s in full lectures
     pause_tiers_sec:
       comma_micro: 0.4                  # clause breath via <short pause> or natural punctuation
-      beat_boundary: 0.8                # visual_hold_s after standard concept beat
-      visual_reveal: 1.5                # visual_hold_s after major diagram/formula reveal
-      pause_and_ponder: [3.0, 3.5]      # pause_and_ponder=true requires visual_hold_s >= 3.0 (enforced by L02)
+      beat_boundary: [0.6, 1.0]         # snappy visual_hold_s after standard concept beat
+      visual_reveal: [1.2, 2.0]         # visual_hold_s after major diagram/formula reveal (cap <= 2.0s)
+      pause_and_ponder: [3.0, 4.0]      # pause_and_ponder=true requires visual_hold_s >= 3.0 (cognitive joints only)
   cognitive_load:
-    min_words_per_new_term: 150         # total_words / count(new_technical_terms) >= 150
-    jargon_free_opening_words: 150      # first 150w of act1_hook contain zero new_technical_terms
-    formalism_min_arrival_pct: 0.30     # first introduces_formalism=true scene starts >= 30% runtime
-    act1_equations_allowed: 0           # zero display_latex in act1_hook
-    tts_chunk_word_window: [75, 150]    # Goldilocks chunking (<= 90 total chunks to beat Tier-1 100 RPD cap)
-    max_display_words_per_frame: 25
+    min_words_per_new_term: 150         # warn < 150; hard error < 130
+    opening_framing_terms_max: 2        # <= 2 plain-English framing terms across opening acts within first 150w (> 2 error)
+    opening_equations_allowed: 0        # zero display_latex & introduces_formalism=false in act0_stage_setting & act1_hook
+    formalism_min_arrival_pct: 0.30     # first introduces_formalism=true scene starts >= 30% runtime (vertical slice: >= scene_index 2)
+    tts_chunk_word_window: [75, 150]    # Goldilocks chunking (error outside [45, 175]; <= 65 warn / <= 90 error total chunks)
+    beats_per_chunk_target: [2, 4]      # 2-4 snappy beats (30-65w each) sharing one tts_chunk_id
+    monolithic_single_beat_warn_words: 95
+    max_display_words_per_frame: 25     # non-card Manim display text
+    max_html_card_words: 75             # warn > 75 rendered words; hard error > 100
+    max_card_speech_overlap:            # two-tier L09 content-token overlap (cards >= 12 content tokens)
+      dense_gt_65w: 0.45                # warn > 45% when card rendered words > 65
+      slim_le_65w: 0.65                 # warn > 65% when card rendered words <= 65
+    max_manim_card_runtime_share: 0.40  # warn > 40%; hard error > 55% (full lectures >= 3 scenes)
+    max_consecutive_card_scenes: 2      # hard error > 2 consecutive manim_card scenes
     max_active_equation_lines: 3
     max_active_semantic_colors: 4
+    spoken_craft_full_lecture:          # >= 1,000w full lectures (L03/L04 warnings)
+      min_contractions_per_100w: 0.5
+      vocal_tags_per_lecture_min: 1     # allowlisted <short pause>/<breath>/<chuckle>; warn > 6.0/100w
+      max_avg_sentence_words: 19.0      # aim <= 16w
+      min_direct_questions_per_4min: 1.0
 ```
 
-### Adaptive Runtime Formula & Five-Bucket Content Triage
+### Adaptive Runtime Formula & 70/30 Textbook Distillation Contract
 
 Compute core conceptual pillars (`is_core_pillar == true` in `chapter_knowledge.json` `concept_dag`):
-- **1–2 pillars:** `10–16 min` single video (`5–7` scenes)
-- **3–5 pillars:** `20–30 min` single video (`8–12` scenes, e.g. ~20.5 min / 10 scenes for a dense engineering chapter)
+- **1–2 pillars:** `10–14 min` single video (`4–6` scenes)
+- **3–5 pillars:** **`15–22 min`** single video (**`6–9` focused scenes**, e.g. ~18 min / 7 scenes for a dense engineering chapter)
 - **6+ pillars:** propose a **multi-part series** at HITL CP-1
 
-Allocate runtime strictly via the **5-Bucket Content Triage**:
-1. **AMPLIFY (~60%):** Motivating hook/puzzle, core visual proof/mechanism, explicit misconception confrontation, persistent running example.
-2. **KEEP & VISUALIZE (~25%):** Core definitions *after* intuition lands, flagship formula/workflow, decisive edge cases.
-3. **COMPRESS (~15%):** Secondary variants, brief conceptual bridges, inline prerequisite recaps.
-4. **CUT FROM VIDEO (0%):** Textbook boilerplate, repetitive plug-and-chug algebra, tangential historical footnotes.
-5. **OFFLOAD (`05_output/companion_study_sheet.md`):** Full multi-page code listings with docstrings, dense reference lookup tables, worked exercises with video timestamps.
+The lecture is a **~70/30 textbook co-pilot**, never a 100%-coverage slide recital. Allocate content via the **70/30 Distillation Triage**:
+1. **AMPLIFY (~50% — Video Spine):** Stage-setting motivation, single persistent running example, core visual mechanism/proof, and explicit misconception confrontation.
+2. **KEEP & VISUALIZE (~20% — Video Spine):** Core definitions *after* intuition lands, flagship formula/workflow, and decisive edge cases / late reality check.
+3. **DEFER TO BOOK (~25–35% -> `deferred_to_book[]` + standard `05_output/companion_study_sheet.md`):** Routine implementation listings, lookup tables, SOP checklists, secondary variants, and algebraic plumbing — never recited on video.
+4. **CUT FROM VIDEO (~0%):** Textbook boilerplate, repetitive plug-and-chug drills, and tangential footnotes.
+
+| Keep in Video (~70% Conceptual Spine) | Defer to Book + Study Sheet (~30% Reference Layer) |
+|---|---|
+| Motivating problem, stakes & why naive solutions fail | Routine code listings, boilerplate & syntax drills (`routine_code_or_drill`) |
+| Unifying causal lens, geometric/structural mechanism | Operational SOPs, step-by-step checklists & facilitation manuals (`sop_or_checklist`) |
+| Canonical symbols & flagship earned equation | Exhaustive sibling variant matrices & adjective lookup tables (`sibling_variant_or_table`) |
+| One deep worked intuition + "Build-Then-Break" reality check | Algebraic proof plumbing & secondary sidebar caveats (`algebraic_proof_plumbing`, `secondary_sidebar_or_caveat`, `offloaded_to_study_sheet`) |
+
+- **Spoken Book Signpost Pattern:** For each deferred cluster, give a crisp 1-sentence handoff (*name it -> state why it's parked -> give the exact printed page pointer & study-sheet reference*) and record it in `director_storyboard.json` `deferred_to_book[]`.
 
 ---
 
-## 2. Seven-Act Textbook Inversion
+## 2. Stage-Setting Opening, 5-Altitude Wave & 7-Act Textbook Inversion
 
 Textbooks present `Definition -> Theorem -> Proof -> Example`. Lectures invert that order completely and must maintain **strictly monotonic act progression** (`ACT_ORDER` in `schemas.py`):
 
 | Order | `ActName` Enum | Typical Share | Pedagogical Job | Formalism Allowed? |
 |---:|---|---:|---|---|
-| 1 | `act1_hook` | 6–10% | Concrete puzzle, paradox, or broken real-world case (`>= 150` jargon-free words); introduces the **single persistent running example** | **Never** (`0` equations) |
+| 0 | `act0_stage_setting` *(optional)* | 8–12% (60–120s) | **4-Move Stage-Setting Protocol:** (1) stakes/wonder, (2) series & chapter map, (3) 3-question roadmap & textbook co-pilot contract, (4) concrete running example *after* the question is felt (`<= 2` plain framing terms in first 150w; may merge with `act1_hook`) | **Never** (`0` equations) |
+| 1 | `act1_hook` | 6–10% | Concrete puzzle, paradox, or broken real-world case (`<= 2` plain framing terms in first 150w); introduces the **single persistent running example** | **Never** (`0` equations) |
 | 2 | `act2_toy_sandbox` | 12–16% | Stripped-down concrete toy case where the viewer can compute/see the failure mode by hand | Optional informal numbers only |
 | 3 | `act3_visual_discovery` | 18–22% | Geometric/structural mechanism built visually (unit square, swimlane loop, transformation) before naming it | Visual geometry first |
 | 4 | `act4_formalism_reveal` | 16–20% | Formal equation/definition lands as an *inevitable compression* of what the viewer already saw (`>= 30%` runtime) | **Yes** (primary reveal) |
 | 5 | `act5_scale_nuance` | 14–18% | Stress-test on skew, edge cases, multi-rater extensions, or code-to-formula bridge | Yes |
 | 6 | `act6_caveats_misconceptions` | 10–14% | Confront classic practitioner traps head-on (Grover rule: never regress to the misconception after refuting it) | Yes |
-| 7 | `act7_synthesis_callback` | 8–12% | Resolve the Act 1 running example end-to-end; zoom out to the reusable mental model | Summary only |
+| 7 | `act7_synthesis_callback` | 8–12% | Resolve the opening running example end-to-end; zoom out to the reusable mental model & textbook handoff | Summary only |
 
-*(Full lectures [`is_vertical_slice: false`] must include at least `act1_hook`, `act2_toy_sandbox`, `act3_visual_discovery`, `act4_formalism_reveal`, and `act7_synthesis_callback`. Vertical slices [`is_vertical_slice: true`] may sample a strictly monotonic subset of acts.)*
+**5-Altitude Progressive Deepening Wave** *(explicitly narrate each zoom transition)*:
+`30k ft (chapter stakes & book arc)` -> `10k ft (3-question aerial preview)` -> `3k ft (toy anchor & running example)` -> `500 ft (visual mechanics)` -> `0 ft (earned formula)` -> `Build-Then-Break reality check` -> `Zoom-out synthesis & book handoff`.
+
+*(Full lectures [`is_vertical_slice: false`] must include at least one opening act [`act0_stage_setting` or `act1_hook`] plus `act2_toy_sandbox`, `act3_visual_discovery`, `act4_formalism_reveal`, and `act7_synthesis_callback` — `act6` may merge into `act7` on compact 7-scene blueprints. Vertical slices [`is_vertical_slice: true`] may sample a strictly monotonic subset of acts.)*
 
 ---
 
-## 3. Seven-Domain Translation Matrix
+## 3. Seven-Domain Translation Matrix & Anti-Slide-Deck Rules
 
 Map `ChapterKnowledge.domain` to primary visual metaphors and `VisualModality` (`manim`, `manim_card`, `manim_diagram`, `manim_chart`, `manim_figure_overlay`):
 
 | `domain` | Signature Visual Metaphors | Primary Architecture B Modalities |
 |---|---|---|
 | `pure_math` | Moving grid/basis transforms, area/volume dissections, dynamic `SafeAxes` & `SafeNumberLine` sweeps, `morph_formula` derivations | `manim` (85%), `manim_chart` (15%) |
-| `cs_ml_engineering` | Annotated trace cards, before/after rubric diffs, distilled `code_card` <-> `Formula` arrows, D2 TALA workflow swimlanes, metric heatmaps | `manim_card`, `manim_diagram`, `manim`, `manim_chart` |
+| `cs_ml_engineering` | Native Manim failure-mode animations, D2 TALA workflow swimlanes, metric heatmaps/charts, sparse slim trace/diff cards | `manim`, `manim_diagram`, `manim_chart`, `manim_card` |
 | `physics_ee` | Vector/field lines, phase-space trajectories, conservation balances, circuit/signal block diagrams | `manim`, `manim_diagram`, `manim_chart` |
 | `economics_finance` | Supply/demand equilibrium shifts, payoff matrices (`SafeMatrix`), game trees, empirical distribution CIs | `manim`, `manim_chart`, `manim_card` |
 | `biology_chem` | Pathway swimlanes (D2), concentration kinetics curves, state-transition networks, comparative tables | `manim_diagram`, `manim_chart`, `manim` |
 | `history_law_humanities` | Causal timelines, primary-source excerpt spotlight cards, multi-factor comparison cards, institutional flow diagrams | `manim_card`, `manim_diagram` |
 | `mixed` | Blend domain metaphors consistently; lock one running example across all acts | Hybrid per scene |
 
+**Anti-Slide-Deck Rules (`L09`):**
+- Keep `manim_card` runtime `<= 40%` of the lecture (hard error `> 55%`) and **never** schedule `> 2` consecutive `manim_card` scenes (hard error `> 2`).
+- Open with native Manim motion from **`0:00`** (even in a `manim_card` opening scene, stage-set in Manim first before mounting the card).
+- Cap every `html_card` at **`<= 75` rendered words** (hard error `> 100w`; aim `<= 55–65w` of crisp visual shorthand while narration tells the conversational story).
+- Two-tier speech-vs-card content-token overlap cap (cards with `>= 12` content tokens): warn `> 45%` on dense cards (`> 65w`) and `> 65%` on slim cards (`<= 65w`).
+
 ---
 
-## 4. Five Spoken-Math Rules, Vocal Tags & Anti-Misconception Discipline
+## 4. Spoken-Math, Positive Conversational Voice & V2 Style Maps
 
 Every beat carries **triple-track text** (`spoken_text`, `caption_text`, `display_latex`):
 
 1. **Visual Deixis (`±0.25s` lock):** Pair deictic words (*"this numerator"*, *"that red loop"*) with explicit `<anchor id="..."/>` cues matched 1:1 to `visual_events[].trigger = "anchor:<id>"`.
 2. **Inside-Out / Meaning-First Narration:** Speak what symbols *mean* before or alongside reading structure (*"observed agreement minus chance agreement, divided by the remaining headroom above chance"* — never *"backslash frac open paren P underscore o..."*).
 3. **Phonetic Respellings & Glossary:** Write pure spoken English in `spoken_text` (e.g., `"P sub oh"`, `"kappa"`, `"ninety-five percent"`) and record domain acronyms/symbols in `pronunciation_glossary` and `custom_vocabulary` (for `gemini-transcribe-1`). Keep clean readable punctuation/symbols in `caption_text` (zero `<anchor/>` or vocal tags).
-4. **Strict Tag Hygiene (`L03` & `tts_align.py`):**
+4. **Strict Tag Hygiene (`L03` & `tts_align.py`) & V2 Style Maps:**
    - **Allowed vocal tags (only 3 by default):** `<short pause>`, `<breath>`, `<chuckle>`.
    - **Hard bans in `spoken_text`:** `<long pause>` (always use `visual_hold_s`), raw LaTeX (`\frac`, `$x$`, `P_o`, `{}`), Unicode math symbols (`κ`, `∑`, `≤`, `→`, etc.), SSML (`<break>`, `<prosody>`), `[stage directions]`, and literal syntax prose (`"backslash"`, `"open paren"`, `"subscript"`).
-   - **4 `style_cue` values (`STYLE_CUE_TO_GEMINI_STYLE`):**
-     - `exposition` -> `"calm, clear, curious educational narration"`
-     - `puzzle` -> `"engaged, conversational, lightly inquisitive"`
-     - `wonder` -> `"warm, slightly slower, thoughtful wonder"`
-     - `recap` -> `"steady, grounded, reassuring"`
+   - **Default `Whiteboard Peer Educator` / designed voices (`DESIGNED_STYLE_MAP` in `tts_align.py`):**
+     - `exposition` -> `""` *(empty — the Voice Design prompt carries warm, brisk whiteboard cadence)*
+     - `puzzle` -> `"engaged, lightly inquisitive"`
+     - `wonder` -> `"warm, bright realization"`
+     - `recap` -> `"crisp, confident, grounded"`
+   - **Prebuilt voice fallback (`STYLE_CUE_TO_GEMINI_STYLE` in `schemas.py`, e.g., `Sadaltager`):**
+     - `exposition` -> `"warm, brisk, conversational college lecturer explaining clearly at a whiteboard, natural lively cadence"`
+     - `puzzle` -> `"engaged, curious, upbeat peer posing an intriguing puzzle, crisp conversational pace"`
+     - `wonder` -> `"warm, bright realization, expressive and clear without dragging"`
+     - `recap` -> `"crisp, energetic, confident synthesis with warm forward momentum"`
 5. **Anti-Condescension & Grover Anti-Misconception Rule (`L04`):**
    - **Banned words/phrases:** `"obviously"`, `"clearly"`, `"trivially"`, `"trivial"`, `"simply memorize"`, `"as is easily seen"`, `"it is easy to see"`, `"needless to say"`.
    - **Grover (2025) Misconception Rule:** Whenever a beat raises a tempting wrong intuition (e.g., *"90% raw agreement sounds great!"*), explicitly test and break it on screen, and **never** revert to loose phrasing that validates the misconception in later scenes.
+6. **Positive Conversational Voice & Multi-Beat Rhythm (`L03`, `L04`, `L07`):**
+   - Speak in a **dyadic `"you and I"` peer register** from the builder's chair — never dry textbook prose.
+   - Full lectures (`>= 1,000w`) must hit natural contractions (`>= 0.5/100w`; explicit English contractions like `we're`, `it's`, `don't` — possessives like `"Cohen's"` do not count), organic `<short pause>`/`<breath>`/`<chuckle>` tags (`>= 1` total, `<= 6.0/100w`, aim ~1–2/100w), punchy sentences (avg `<= 19.0w`, aim `<= 16w`), and direct questions or voiced objections (`>= 1.0` `?` per 4 min, aim every 2–3 min).
+   - Split every Goldilocks `75–150w` `tts_chunk_id` across **2–4 rhythmic beats (`30–65w` each)** with varied pause tiers (`>= 50%` beats `<= 1.2s`); avoid monolithic single-beat chunks (`> 95w` triggers `L07` warning).
 
 ---
 
