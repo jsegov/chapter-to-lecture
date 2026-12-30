@@ -283,3 +283,49 @@ def test_audio_timeline_quantization_and_overrun_ledger() -> None:
     assert validated.max_overrun_s >= 0.49
     assert len(validated.beats[0].cue_misses) == 1
     assert validated.beats[0].cue_misses[0]["cue_id"] == "c2"
+
+
+def test_zoomed_card_verify_frame_and_caption_safe_zoom(tmp_path: Path) -> None:
+    png_path = tmp_path / "zoom_card.png"
+    anc_path = tmp_path / "zoom_card.anchors.json"
+    Image.new("RGBA", (1400, 900), (13, 17, 23, 255)).save(png_path)
+    anc_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "asset_id": "zoom_card",
+                "producer": "d2_diagram",
+                "spec_hash": "sha256:" + "2" * 64,
+                "canvas_px": {
+                    "width": 700,
+                    "height": 450,
+                    "dpr": 2,
+                    "physical_width": 1400,
+                    "physical_height": 900,
+                },
+                "anchors": {
+                    "top_lane": {"x": 0.05, "y": 0.10, "w": 0.55, "h": 0.22},
+                },
+                "routes": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    scene = lk.LectureScene()
+    scene.setup()
+    card = lk.AnchorOverlayCard(png_path, anc_path, zone=lk.MAIN_STAGE)
+    offscreen_lbl = lk.ProseText("Far Above").move_to(np.array([0.0, 5.0, 0.0]))
+    scene.add(card, offscreen_lbl)
+
+    # Zoom camera frame tightly onto top_lane (simulating MovingCameraScene zoom)
+    zoom_anim = card.camera_zoom_to("top_lane", scene.camera.frame, pad_factor=1.2).build()
+    target_frame = zoom_anim.target_mobject
+    assert target_frame.width < config.frame_width
+    # Camera center shifted slightly below anchor center so anchor stays above caption band
+    anchor_center = card.point_at(0.05 + 0.275, 0.10 + 0.11)
+    assert target_frame.get_center()[1] < anchor_center[1]
+
+    scene.camera.frame.set(width=target_frame.width).move_to(target_frame.get_center())
+    violations = scene.verify_frame("zoomed_check")
+    assert violations == [], f"Unexpected violations during zoomed AnchorOverlayCard: {violations}"

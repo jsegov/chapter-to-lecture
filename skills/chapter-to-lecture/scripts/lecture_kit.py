@@ -1602,15 +1602,25 @@ class AnchorOverlayCard(ImageMobject):
         pad_factor: float = 1.35,
         min_frame_width: float = 3.2,
     ) -> Animation:
-        """Return a ``MovingCameraScene`` zoom keeping the full 16:9 anchor visible."""
+        """Return a ``MovingCameraScene`` zoom keeping the full 16:9 anchor above the caption band."""
         box = self._get_anchor_box(anchor_name)
         _, _, len_u, len_v, _ = self._card_basis()
         anchor_w = box["w"] * len_u
         anchor_h = box["h"] * len_v
         aspect = float(config.frame_width) / float(config.frame_height)
-        target_w = max(min_frame_width, anchor_w * pad_factor, anchor_h * pad_factor * aspect)
+        target_w = min(
+            float(config.frame_width),
+            max(
+                min_frame_width,
+                anchor_w * pad_factor,
+                (anchor_h * pad_factor / 0.84) * aspect,
+            ),
+        )
+        target_h = target_w / aspect
         center = self.point_at(box["x"] + box["w"] / 2.0, box["y"] + box["h"] / 2.0)
-        return camera_frame.animate.set(width=target_w).move_to(center)
+        # Shift camera slightly down so zoomed anchor sits centered in the upper 86% safe band
+        shifted = center - np.array([0.0, 0.07 * target_h, 0.0])
+        return camera_frame.animate.set(width=target_w).move_to(shifted)
 
     def route_mobject(
         self,
@@ -1952,6 +1962,11 @@ class LectureScene(MovingCameraScene):
     def verify_frame(self, label: str = "check") -> list[dict[str, Any]]:
         """Run programmatic safe-frame, caption-band, overlap, and image-budget QA checks."""
         cam_frame = getattr(self.camera, "frame", None)
+        is_zoomed = (
+            cam_frame is not None and float(cam_frame.width) < float(config.frame_width) - 0.1
+        )
+        half_w = float(config.frame_width) / 2.0
+        half_h = float(config.frame_height) / 2.0
         now_s = round(self.timeline.now(), 4)
         found: list[dict[str, Any]] = []
 
@@ -1961,19 +1976,28 @@ class LectureScene(MovingCameraScene):
         for idx, mob in enumerate(self.mobjects):
             if mob is cam_frame or isinstance(mob, ValueTracker):
                 continue
+            has_card = isinstance(mob, AnchorOverlayCard)
             for sub in mob.get_family():
                 if isinstance(sub, ImageMobject):
                     image_ids.add(id(sub))
+                if isinstance(sub, AnchorOverlayCard):
+                    has_card = True
             wbbox = _mobject_world_bbox(mob)
             if wbbox is None:
                 continue
             vbbox = _project_bbox_to_viewport(wbbox, cam_frame)
+            vx0, vy0, vx1, vy1 = vbbox
+            if is_zoomed and (vx1 < -half_w or vx0 > half_w or vy1 < -half_h or vy0 > half_h):
+                continue
             name = getattr(mob, "_ctl_name", None) or f"{type(mob).__name__}_{idx}"
             visible.append((name, mob, vbbox))
 
             if getattr(mob, "_ctl_is_dim_mask", False):
                 continue
-            x0, y0, x1, y1 = vbbox
+            # When intentionally zoomed into a detail anchor of an AnchorOverlayCard,
+            # check the card's world-space safe bounds rather than flagging zoomed canvas bleed.
+            check_box = wbbox if (is_zoomed and has_card) else vbbox
+            x0, y0, x1, y1 = check_box
             if (
                 x0 < SAFE_FRAME.x_min - 0.05
                 or x1 > SAFE_FRAME.x_max + 0.05
@@ -1986,7 +2010,7 @@ class LectureScene(MovingCameraScene):
                         "label": label,
                         "time_s": now_s,
                         "mobject": name,
-                        "bbox": [round(v, 3) for v in vbbox],
+                        "bbox": [round(v, 3) for v in check_box],
                         "message": f"`{name}` extends outside SAFE_FRAME at {label} (t={now_s}s).",
                     }
                 )
@@ -1998,7 +2022,7 @@ class LectureScene(MovingCameraScene):
                         "label": label,
                         "time_s": now_s,
                         "mobject": name,
-                        "bbox": [round(v, 3) for v in vbbox],
+                        "bbox": [round(v, 3) for v in check_box],
                         "message": (
                             f"`{name}` bottom y={y0:.3f} intrudes into reserved "
                             f"BOTTOM_CAPTION_SAFE (y < {BOTTOM_CAPTION_SAFE.y_max}) at {label}."

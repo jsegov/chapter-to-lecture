@@ -426,15 +426,16 @@ def _annotate_tile(
     base = frame.resize((tile_w, tile_h), Image.Resampling.BICUBIC).convert("RGBA")
     overlay = Image.new("RGBA", (tile_w, tile_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    font_small = _load_pil_font(11)
-    font_hdr = _load_pil_font(13)
+    font_small = _load_pil_font(10)
+    font_hdr = _load_pil_font(11)
+    hdr_h = 18  # Maps to y in [3.60, 4.00], strictly above TOP_HEADER (y_max=3.60)
 
     # Coordinate ruler grid every 2.0 Manim units
     for gx in (-6, -4, -2, 0, 2, 4, 6):
         px, _ = _manim_to_tile_px(gx, 0.0, tile_w, tile_h)
-        draw.line([(px, 24), (px, tile_h)], fill=(255, 255, 255, 42), width=1)
+        draw.line([(px, hdr_h), (px, tile_h)], fill=(255, 255, 255, 42), width=1)
         draw.text(
-            (px + 2, tile_h - 14),
+            (px + 2, tile_h - 13),
             f"{gx:+d}" if gx else "0",
             fill=(200, 200, 200, 150),
             font=font_small,
@@ -463,15 +464,15 @@ def _annotate_tile(
     draw.rectangle([(0, cap_y0), (tile_w, tile_h)], fill=(252, 98, 85, 40))
     for hx in range(-tile_h, tile_w, 16):
         draw.line([(hx, tile_h), (hx + (tile_h - cap_y0), cap_y0)], fill=(252, 98, 85, 75), width=1)
-    draw.text((tile_w - 102, cap_y0 + 4), "CAPTION SAFE", fill=(252, 98, 85, 220), font=font_small)
+    draw.text((tile_w - 96, cap_y0 + 4), "CAPTION SAFE", fill=(252, 98, 85, 220), font=font_small)
 
-    # Top header status bar
-    draw.rectangle([(0, 0), (tile_w, 24)], fill=(0, 0, 0, 210))
+    # Top header status bar (18px, above TOP_HEADER)
+    draw.rectangle([(0, 0), (tile_w, hdr_h)], fill=(0, 0, 0, 215))
     status_color = (131, 193, 103, 255) if geo_ok else (252, 98, 85, 255)
     left_txt = f"[#{tile_index}] {beat_id} | t={timestamp_s:.2f}s | "
-    draw.text((8, 5), left_txt, fill=(240, 246, 252, 255), font=font_hdr)
-    bbox = draw.textbbox((8, 5), left_txt, font=font_hdr)
-    draw.text((bbox[2], 5), geo_status, fill=status_color, font=font_hdr)
+    draw.text((6, 2), left_txt, fill=(240, 246, 252, 255), font=font_hdr)
+    bbox = draw.textbbox((6, 2), left_txt, font=font_hdr)
+    draw.text((bbox[2], 2), geo_status, fill=status_color, font=font_hdr)
 
     # Crisp tile border
     draw.rectangle([(0, 0), (tile_w - 1, tile_h - 1)], outline=(48, 54, 61, 255), width=1)
