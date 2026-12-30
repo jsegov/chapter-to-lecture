@@ -1,0 +1,138 @@
+{% extends "_base_card.html" %}
+
+{% block extra_css %}
+  .hunks-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .hunk-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+  }
+  .hunk-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .hunk-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--blue);
+  }
+  .hunk-pills {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .diff-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .diff-pane {
+    background: rgba(13, 17, 23, 0.72);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .diff-pane.pane-before {
+    border-top: 3px solid var(--red);
+  }
+  .diff-pane.pane-after {
+    border-top: 3px solid var(--green);
+  }
+  .diff-pane-label {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+  .pane-before .diff-pane-label { color: var(--red); }
+  .pane-after .diff-pane-label { color: var(--green); }
+  .diff-body {
+    margin: 0;
+    font-size: 15.5px;
+    line-height: 1.55;
+    color: var(--text);
+    overflow-wrap: break-word;
+  }
+  .diff-unified {
+    background: rgba(13, 17, 23, 0.72);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+    font-size: 16px;
+    line-height: 1.6;
+    overflow-wrap: break-word;
+  }
+  del.diff-del {
+    background: rgba(252, 98, 85, 0.24);
+    color: #FFB4AD;
+    text-decoration: line-through;
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+  ins.diff-ins {
+    background: rgba(131, 193, 103, 0.24);
+    color: #C9F0B6;
+    text-decoration: none;
+    font-weight: 600;
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+{% endblock %}
+
+{% block content %}
+  <div class="card-header">
+    <div>
+      <h1 class="card-title">{{ spec.title }}</h1>
+      {% if spec.subtitle %}
+        <p class="card-subtitle">{{ spec.subtitle }}</p>
+      {% endif %}
+    </div>
+    {% if spec.badge %}
+      <span class="pill pill-blue">{{ spec.badge }}</span>
+    {% endif %}
+  </div>
+
+  <div class="hunks-stack">
+    {% for hunk in spec.rendered_hunks %}
+      <div class="hunk-card" {% if hunk.anchor_id %}data-anchor="{{ hunk.anchor_id }}"{% endif %}>
+        {% if hunk.section_title or hunk.pills %}
+          <div class="hunk-header">
+            <h2 class="hunk-title">{{ hunk.section_title or "" }}</h2>
+            {% if hunk.pills %}
+              <div class="hunk-pills">
+                {% for pill in hunk.pills %}
+                  <span class="pill pill-{{ (pill.tone or 'muted')|lower }}">{{ pill.label }}</span>
+                {% endfor %}
+              </div>
+            {% endif %}
+          </div>
+        {% endif %}
+
+        {% if (spec.mode or 'side_by_side') == 'unified' %}
+          <div class="diff-unified">{{ hunk.unified_html|safe }}</div>
+        {% else %}
+          <div class="diff-columns">
+            <div class="diff-pane pane-before">
+              <div class="diff-pane-label">{{ spec.before_label or 'Before' }}</div>
+              <p class="diff-body">{{ hunk.before_html|safe }}</p>
+            </div>
+            <div class="diff-pane pane-after">
+              <div class="diff-pane-label">{{ spec.after_label or 'After' }}</div>
+              <p class="diff-body">{{ hunk.after_html|safe }}</p>
+            </div>
+          </div>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+{% endblock %}

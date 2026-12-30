@@ -1,0 +1,242 @@
+{% extends "_base_card.html" %}
+
+{% block extra_css %}
+  #card-root {
+    padding: 0;
+    overflow: hidden;
+  }
+  .ui-chrome {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 13px 20px;
+    background: var(--bg-elevated);
+    border-bottom: 1px solid var(--border);
+  }
+  .traffic-dots {
+    display: flex;
+    gap: 8px;
+  }
+  .traffic-dots span {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .dot-r { background: #FC6255; }
+  .dot-y { background: #F0AC5F; }
+  .dot-g { background: #83C167; }
+  .app-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .ui-body {
+    display: grid;
+    grid-template-columns: 240px minmax(0, 1fr);
+    min-height: 300px;
+  }
+  .ui-sidebar {
+    background: rgba(22, 27, 34, 0.55);
+    border-right: 1px solid var(--border);
+    padding: 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sidebar-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-size: 14px;
+    color: var(--muted);
+  }
+  .sidebar-item.active {
+    background: rgba(88, 196, 221, 0.14);
+    color: var(--text);
+    font-weight: 600;
+    border: 1px solid rgba(88, 196, 221, 0.35);
+  }
+  .status-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .status-green, .status-pass { background: var(--green); }
+  .status-red, .status-fail { background: var(--red); }
+  .status-yellow, .status-warn { background: var(--gold); }
+  .status-blue { background: var(--blue); }
+
+  .ui-main {
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .main-header {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .ui-block {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+    font-size: 14.5px;
+    line-height: 1.5;
+    overflow-wrap: break-word;
+  }
+  .kv-grid {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 6px 14px;
+  }
+  .kv-key {
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .kv-val {
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 13.5px;
+  }
+  .ui-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+  }
+  .ui-table th, .ui-table td {
+    text-align: left;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .ui-table th { color: var(--blue); font-weight: 600; }
+  .ui-code {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 13.5px;
+    color: var(--teal);
+    white-space: pre-wrap;
+  }
+  .badge-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .ui-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 12px 20px;
+    background: var(--bg-elevated);
+    border-top: 1px solid var(--border);
+  }
+  .ui-btn {
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    font-weight: 700;
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+    color: var(--text);
+  }
+  .ui-btn.btn-primary {
+    background: var(--blue);
+    color: var(--dark-ink);
+    border-color: var(--blue);
+  }
+  .ui-btn.btn-danger {
+    background: var(--red);
+    color: var(--dark-ink);
+    border-color: var(--red);
+  }
+  .ui-btn.btn-ghost {
+    background: transparent;
+    color: var(--muted);
+  }
+{% endblock %}
+
+{% block content %}
+  <div class="ui-chrome">
+    <div class="traffic-dots">
+      <span class="dot-r"></span><span class="dot-y"></span><span class="dot-g"></span>
+    </div>
+    <div class="app-title">{{ spec.app_title }}</div>
+    <div style="width: 49px;"></div>
+  </div>
+
+  <div class="ui-body">
+    <div class="ui-sidebar">
+      {% for item in spec.sidebar_items or [] %}
+        <div class="sidebar-item {% if item.active %}active{% endif %}" {% if item.anchor_id %}data-anchor="{{ item.anchor_id }}"{% endif %}>
+          <span>{{ item.label }}</span>
+          {% if item.status_dot %}
+            <span class="status-dot status-{{ item.status_dot|lower }}"></span>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+
+    <div class="ui-main">
+      {% if spec.main_pane and spec.main_pane.header %}
+        <h2 class="main-header">{{ spec.main_pane.header }}</h2>
+      {% endif %}
+      {% for blk in (spec.main_pane.blocks if spec.main_pane else []) %}
+        <div class="ui-block" {% if blk.anchor_id %}data-anchor="{{ blk.anchor_id }}"{% endif %}>
+          {% if blk.kind == 'kv' and blk.content is mapping %}
+            <div class="kv-grid">
+              {% for k, v in blk.content.items() %}
+                <span class="kv-key">{{ k }}</span>
+                <span class="kv-val">{{ v }}</span>
+              {% endfor %}
+            </div>
+          {% elif blk.kind == 'table' and blk.content is mapping %}
+            <table class="ui-table">
+              <thead>
+                <tr>
+                  {% for col in blk.content.columns or [] %}<th>{{ col }}</th>{% endfor %}
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in blk.content.rows or [] %}
+                  <tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% elif blk.kind == 'code' %}
+            <pre class="ui-code">{{ blk.content }}</pre>
+          {% elif blk.kind == 'badge_row' %}
+            <div class="badge-row">
+              {% for badge in blk.content %}
+                {% if badge is mapping %}
+                  <span class="pill pill-{{ (badge.tone or 'blue')|lower }}">{{ badge.label }}</span>
+                {% else %}
+                  <span class="pill pill-blue">{{ badge }}</span>
+                {% endif %}
+              {% endfor %}
+            </div>
+          {% else %}
+            <div>{{ blk.content }}</div>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if spec.action_bar %}
+    <div class="ui-footer">
+      {% for btn in spec.action_bar %}
+        <span class="ui-btn btn-{{ (btn.style or 'ghost')|lower }}" {% if btn.anchor_id %}data-anchor="{{ btn.anchor_id }}"{% endif %}>
+          {{ btn.label }}
+        </span>
+      {% endfor %}
+    </div>
+  {% endif %}
+{% endblock %}

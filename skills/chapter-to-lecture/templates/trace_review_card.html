@@ -1,0 +1,159 @@
+{% extends "_base_card.html" %}
+
+{% block extra_css %}
+  .context-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 16px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .context-chip {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    color: var(--grey-b);
+  }
+  .turns-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+  .turn-box {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--blue);
+    border-radius: 10px;
+    padding: 14px 18px;
+  }
+  .turn-box.role-assistant { border-left-color: var(--teal); }
+  .turn-box.role-system { border-left-color: var(--purple); }
+  .turn-box.role-tool { border-left-color: var(--gold); }
+  .turn-label {
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--blue);
+    margin-bottom: 6px;
+  }
+  .turn-box.role-assistant .turn-label { color: var(--teal); }
+  .turn-box.role-system .turn-label { color: var(--purple); }
+  .turn-box.role-tool .turn-label { color: var(--gold); }
+  .turn-text {
+    margin: 0;
+    font-size: 17px;
+    line-height: 1.55;
+    color: var(--text);
+    overflow-wrap: break-word;
+  }
+  .hl {
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-weight: 600;
+    color: var(--text);
+    background: rgba(255, 255, 0, 0.16);
+    border-bottom: 2px solid var(--yellow);
+  }
+  .hl-red, .hl-fail {
+    background: rgba(252, 98, 85, 0.18);
+    border-bottom-color: var(--red);
+  }
+  .hl-green, .hl-pass {
+    background: rgba(131, 193, 103, 0.18);
+    border-bottom-color: var(--green);
+  }
+  .hl-blue {
+    background: rgba(88, 196, 221, 0.18);
+    border-bottom-color: var(--blue);
+  }
+  .annotators-grid {
+    display: grid;
+    grid-template-columns: repeat({{ [spec.annotators|length, 1]|max }}, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .annotator-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .annotator-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .annotator-name {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .annotator-rationale {
+    margin: 0;
+    font-size: 14.5px;
+    line-height: 1.48;
+    color: var(--muted);
+    overflow-wrap: break-word;
+  }
+{% endblock %}
+
+{% block content %}
+  <div class="card-header">
+    <div>
+      <h1 class="card-title">{{ spec.title }}</h1>
+      {% if spec.subtitle %}
+        <p class="card-subtitle">{{ spec.subtitle }}</p>
+      {% endif %}
+    </div>
+    {% if spec.badge %}
+      <span class="pill pill-blue">{{ spec.badge }}</span>
+    {% endif %}
+  </div>
+
+  {% if spec.context_meta %}
+    <div class="context-meta">
+      {% if spec.context_meta is mapping %}
+        {% for k, v in spec.context_meta.items() %}
+          <span class="context-chip">{{ k }}: {{ v }}</span>
+        {% endfor %}
+      {% else %}
+        <span class="context-chip">{{ spec.context_meta }}</span>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  <div class="turns-stack">
+    {% for turn in spec.rendered_turns %}
+      <div class="turn-box role-{{ turn.role|lower }}" {% if turn.anchor_id %}data-anchor="{{ turn.anchor_id }}"{% endif %}>
+        <div class="turn-label">{{ turn.label or turn.role }}</div>
+        <p class="turn-text">{{ turn.rendered_html|safe }}</p>
+      </div>
+    {% endfor %}
+  </div>
+
+  {% if spec.annotators %}
+    <div class="annotators-grid">
+      {% for ann in spec.annotators %}
+        {% set v_lower = ann.verdict|lower %}
+        <div class="annotator-card" {% if ann.anchor_id %}data-anchor="{{ ann.anchor_id }}"{% endif %}>
+          <div class="annotator-top">
+            <span class="annotator-name">{{ ann.name }}</span>
+            <span class="pill pill-{{ v_lower }}">{{ ann.verdict }}</span>
+          </div>
+          {% if ann.rationale %}
+            <p class="annotator-rationale">{{ ann.rationale }}</p>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,131 @@
+{% extends "_base_card.html" %}
+
+{% block extra_css %}
+  .cmp-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: auto;
+  }
+  .cmp-table th {
+    text-align: left;
+    padding: 12px 14px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--blue);
+    background: var(--bg-elevated);
+    border-bottom: 2px solid var(--border);
+  }
+  .cmp-table td {
+    padding: 12px 14px;
+    font-size: 15.5px;
+    line-height: 1.48;
+    color: var(--text);
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+    overflow-wrap: break-word;
+  }
+  .cmp-table tr:last-child td {
+    border-bottom: none;
+  }
+  .cell-mono { font-family: var(--font-mono); font-size: 14.5px; }
+  .tone-blue { color: var(--blue); font-weight: 600; }
+  .tone-green, .tone-pass { color: var(--green); font-weight: 600; }
+  .tone-red, .tone-fail { color: var(--red); font-weight: 600; }
+  .tone-yellow, .tone-gold, .tone-warn { color: var(--gold); font-weight: 600; }
+  .tone-purple { color: #C9A4E0; font-weight: 600; }
+  .tone-muted { color: var(--muted); }
+
+  .panels-grid {
+    display: grid;
+    grid-template-columns: repeat({{ [spec.panels|length, 1]|max if spec.panels else 1 }}, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .cmp-panel {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--blue);
+    border-radius: 10px;
+    padding: 16px 18px;
+  }
+  .cmp-panel.panel-green { border-top-color: var(--green); }
+  .cmp-panel.panel-red { border-top-color: var(--red); }
+  .cmp-panel.panel-yellow, .cmp-panel.panel-gold { border-top-color: var(--gold); }
+  .cmp-panel.panel-purple { border-top-color: var(--purple); }
+  .cmp-panel.panel-teal { border-top-color: var(--teal); }
+  .panel-heading {
+    margin: 0 0 12px 0;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .panel-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--grey-b);
+  }
+{% endblock %}
+
+{% block content %}
+  <div class="card-header">
+    <div>
+      <h1 class="card-title">{{ spec.title }}</h1>
+      {% if spec.subtitle %}
+        <p class="card-subtitle">{{ spec.subtitle }}</p>
+      {% endif %}
+    </div>
+    {% if spec.badge %}
+      <span class="pill pill-blue">{{ spec.badge }}</span>
+    {% endif %}
+  </div>
+
+  {% if spec.columns and spec.rows %}
+    <table class="cmp-table">
+      <thead>
+        <tr>
+          {% for col in spec.columns %}
+            <th>{{ col }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in spec.rows %}
+          <tr {% if row.anchor_id %}data-anchor="{{ row.anchor_id }}"{% endif %}>
+            {% for cell in row.cells %}
+              {% if cell is mapping %}
+                <td
+                  class="{% if cell.mono %}cell-mono{% endif %} {% if cell.tone %}tone-{{ cell.tone|lower }}{% endif %}"
+                  {% if cell.anchor_id %}data-anchor="{{ cell.anchor_id }}"{% endif %}
+                >{{ cell.text }}</td>
+              {% else %}
+                <td>{{ cell }}</td>
+              {% endif %}
+            {% endfor %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% elif spec.panels %}
+    <div class="panels-grid">
+      {% for panel in spec.panels %}
+        <div
+          class="cmp-panel {% if panel.tone %}panel-{{ panel.tone|lower }}{% endif %}"
+          {% if panel.anchor_id %}data-anchor="{{ panel.anchor_id }}"{% endif %}
+        >
+          <h2 class="panel-heading">{{ panel.heading }}</h2>
+          <ul class="panel-list">
+            {% for item in panel.bullets or [] %}
+              <li>{{ item }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+{% endblock %}

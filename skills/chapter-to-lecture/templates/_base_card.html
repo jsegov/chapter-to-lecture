@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  /* Bundled offline SIL-OFL static .ttf fonts (zero remote requests) */
+  @font-face {
+    font-family: 'CMU Serif';
+    src: url('{{ font_uris["cmunrm.ttf"] }}') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'CMU Serif';
+    src: url('{{ font_uris["cmunbx.ttf"] }}') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'CMU Serif';
+    src: url('{{ font_uris["cmunti.ttf"] }}') format('truetype');
+    font-weight: 400;
+    font-style: italic;
+  }
+  @font-face {
+    font-family: 'CMU Serif';
+    src: url('{{ font_uris["cmunbi.ttf"] }}') format('truetype');
+    font-weight: 700;
+    font-style: italic;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('{{ font_uris["Inter-Regular.ttf"] }}') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('{{ font_uris["Inter-Medium.ttf"] }}') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('{{ font_uris["Inter-SemiBold.ttf"] }}') format('truetype');
+    font-weight: 600;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('{{ font_uris["Inter-Bold.ttf"] }}') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('{{ font_uris["Inter-Italic.ttf"] }}') format('truetype');
+    font-weight: 400;
+    font-style: italic;
+  }
+  @font-face {
+    font-family: 'JetBrainsMonoNL';
+    src: url('{{ font_uris["JetBrainsMonoNL-Regular.ttf"] }}') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrainsMonoNL';
+    src: url('{{ font_uris["JetBrainsMonoNL-Medium.ttf"] }}') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrainsMonoNL';
+    src: url('{{ font_uris["JetBrainsMonoNL-Bold.ttf"] }}') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrainsMonoNL';
+    src: url('{{ font_uris["JetBrainsMonoNL-Italic.ttf"] }}') format('truetype');
+    font-weight: 400;
+    font-style: italic;
+  }
+
+  :root {
+    --bg-canvas: #000000;
+    --bg-card: #0D1117;
+    --bg-elevated: #161B22;
+    --border: #30363D;
+    --text: #F0F6FC;
+    --muted: #9BA3B0;
+    --dark-ink: #010101;
+    --blue: #58C4DD;
+    --yellow: #FFFF00;
+    --teal: #5CD0B3;
+    --green: #83C167;
+    --red: #FC6255;
+    --orange: #FF862F;
+    --gold: #F0AC5F;
+    --purple: #9A72AC;
+    --pink: #D147BD;
+    --grey-b: #BBBBBB;
+    --grey-d: #444444;
+    --font-sans: 'Inter', sans-serif;
+    --font-serif: 'CMU Serif', serif;
+    --font-mono: 'JetBrainsMonoNL', monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  #card-root {
+    width: {{ width_px }}px;
+    background: var(--bg-card);
+    border: 1.5px solid var(--border);
+    border-radius: 14px;
+    padding: 24px 28px;
+    position: relative;
+  }
+
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 16px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .card-title {
+    margin: 0;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+
+  .card-subtitle {
+    margin: 4px 0 0 0;
+    font-size: 15px;
+    color: var(--muted);
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .pill-pass, .pill-green {
+    background: var(--green);
+    color: var(--dark-ink);
+  }
+  .pill-fail, .pill-red {
+    background: var(--red);
+    color: var(--dark-ink);
+  }
+  .pill-warn, .pill-gold, .pill-yellow {
+    background: var(--gold);
+    color: var(--dark-ink);
+  }
+  .pill-blue {
+    background: rgba(88, 196, 221, 0.16);
+    color: var(--blue);
+    border: 1px solid rgba(88, 196, 221, 0.45);
+  }
+  .pill-purple {
+    background: rgba(154, 114, 172, 0.20);
+    color: #D4B5E8;
+    border: 1px solid rgba(154, 114, 172, 0.50);
+  }
+  .pill-muted {
+    background: var(--bg-elevated);
+    color: var(--muted);
+    border: 1px solid var(--border);
+  }
+
+  {% block extra_css %}{% endblock %}
+</style>
+</head>
+<body>
+  <div id="card-root">
+    {% block content %}{% endblock %}
+  </div>
+</body>
+</html>
