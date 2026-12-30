@@ -18,12 +18,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
 
-    env:
-      UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/ctl-venv
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Configure uv venv outside repository
+        run: echo "UV_PROJECT_ENVIRONMENT=${RUNNER_TEMP}/ctl-venv" >> "$GITHUB_ENV"
 
       - name: Set up uv and Python 3.12
         uses: astral-sh/setup-uv@v5
@@ -40,7 +40,7 @@ jobs:
       - name: Install native system prerequisites (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install cairo pkg-config ffmpeg
+          brew install cairo pango pkg-config ffmpeg
 
       - name: Bootstrap-safe preflight (stdlib only, zero .venv in repo)
         run: |
