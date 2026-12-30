@@ -161,7 +161,9 @@ def check_platform_python_uv(
     if not uv_bin or not uv_version:
         issues.append("uv not found on PATH")
         if system == "Darwin":
-            remediations.append("brew install uv  # or: curl -LsSf https://astral.sh/uv/install.sh | sh")
+            remediations.append(
+                "brew install uv  # or: curl -LsSf https://astral.sh/uv/install.sh | sh"
+            )
         elif system == "Windows":
             remediations.append("winget install astral-sh.uv")
         else:
@@ -173,14 +175,17 @@ def check_platform_python_uv(
 
     if not writable:
         issues.append(f"UV_PROJECT_ENVIRONMENT parent not writable: {venv_path}")
-        remediations.append(f"Set UV_PROJECT_ENVIRONMENT to a writable directory (currently {venv_path})")
+        remediations.append(
+            f"Set UV_PROJECT_ENVIRONMENT to a writable directory (currently {venv_path})"
+        )
 
     if issues:
         return (
             CheckResult(
                 id="platform_python_uv",
                 status="fail",
-                detail=f"{system}/{arch}, Python {py_str}, uv={uv_version or 'missing'}: " + "; ".join(issues),
+                detail=f"{system}/{arch}, Python {py_str}, uv={uv_version or 'missing'}: "
+                + "; ".join(issues),
                 remediation=" && ".join(remediations),
             ),
             uv_version,
@@ -209,7 +214,9 @@ def check_ffmpeg_toolchain(*, system: str) -> CheckResult:
     ffmpeg_bin = shutil.which("ffmpeg")
     ffprobe_bin = shutil.which("ffprobe")
     if not ffmpeg_bin or not ffprobe_bin:
-        missing = [name for name, path in (("ffmpeg", ffmpeg_bin), ("ffprobe", ffprobe_bin)) if not path]
+        missing = [
+            name for name, path in (("ffmpeg", ffmpeg_bin), ("ffprobe", ffprobe_bin)) if not path
+        ]
         return CheckResult(
             id="ffmpeg_toolchain",
             status="fail",
@@ -351,8 +358,12 @@ def _probe_system_browsers(system: str) -> tuple[str | None, bool]:
         ]
         for base in program_files:
             if base:
-                candidates.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
-                candidates.append(str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+                candidates.append(
+                    str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
+                )
+                candidates.append(
+                    str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
+                )
         which_names = ("chrome", "msedge")
     else:
         which_names = (
@@ -495,14 +506,20 @@ def check_browser_playwright(
                     browser = p.chromium.launch(**kwargs)
                     try:
                         page = browser.new_page()
-                        page.set_content("<div id='ctl-probe' style='width:120px;height:40px'>ok</div>")
+                        page.set_content(
+                            "<div id='ctl-probe' style='width:120px;height:40px'>ok</div>"
+                        )
                         rect = page.eval_on_selector(
                             "#ctl-probe",
                             "el => el.getBoundingClientRect().toJSON()",
                         )
                     finally:
                         browser.close()
-                    if not isinstance(rect, dict) or rect.get("width") != 120 or rect.get("height") != 40:
+                    if (
+                        not isinstance(rect, dict)
+                        or rect.get("width") != 120
+                        or rect.get("height") != 40
+                    ):
                         raise RuntimeError(f"Unexpected getBoundingClientRect() result: {rect!r}")
                     if label == "chrome":
                         return CheckResult(
@@ -515,7 +532,7 @@ def check_browser_playwright(
                         id="browser_playwright",
                         status="warn",
                         detail=(
-                            f'Local Chrome unavailable ({chrome_err}); Playwright fell back to '
+                            f"Local Chrome unavailable ({chrome_err}); Playwright fell back to "
                             "chromium-headless-shell and verified getBoundingClientRect()"
                         ),
                         remediation=None,
@@ -610,7 +627,9 @@ def check_tex_free_info() -> CheckResult:
 
 
 def _find_d2_binary() -> str | None:
-    venv_d2 = Path(sys.executable).resolve().parent / ("d2.exe" if platform.system() == "Windows" else "d2")
+    venv_d2 = Path(sys.executable).resolve().parent / (
+        "d2.exe" if platform.system() == "Windows" else "d2"
+    )
     if venv_d2.is_file():
         return str(venv_d2)
     return shutil.which("d2")

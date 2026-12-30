@@ -53,11 +53,15 @@ def test_doctor_top_level_imports_are_stdlib_only() -> None:
 
 
 def test_native_cairo_pango_macos_failure_remediation(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/pkg-config" if name == "pkg-config" else None)
+    monkeypatch.setattr(
+        doctor.shutil, "which", lambda name: "/usr/bin/pkg-config" if name == "pkg-config" else None
+    )
     monkeypatch.setattr(
         doctor,
         "_run_cmd",
-        lambda args, **kw: subprocess.CompletedProcess(args, returncode=1, stdout="", stderr="not found"),
+        lambda args, **kw: subprocess.CompletedProcess(
+            args, returncode=1, stdout="", stderr="not found"
+        ),
     )
     res = doctor.check_native_cairo_pango(system="Darwin")
     assert res.status == "fail"
@@ -65,7 +69,9 @@ def test_native_cairo_pango_macos_failure_remediation(monkeypatch: pytest.Monkey
 
 
 def test_native_cairo_pango_linux_missing_pango(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/pkg-config" if name == "pkg-config" else None)
+    monkeypatch.setattr(
+        doctor.shutil, "which", lambda name: "/usr/bin/pkg-config" if name == "pkg-config" else None
+    )
 
     def fake_run(args: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
         pkg = args[-1]
@@ -77,7 +83,10 @@ def test_native_cairo_pango_linux_missing_pango(monkeypatch: pytest.MonkeyPatch)
     res = doctor.check_native_cairo_pango(system="Linux")
     assert res.status == "fail"
     assert "pango" in res.detail
-    assert res.remediation is not None and "libcairo2-dev libpango1.0-dev pkg-config ffmpeg" in res.remediation
+    assert (
+        res.remediation is not None
+        and "libcairo2-dev libpango1.0-dev pkg-config ffmpeg" in res.remediation
+    )
 
 
 def test_native_cairo_pango_windows_skips_pkg_config(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,7 +157,9 @@ def test_browser_preflight_snap_warning_and_missing_fail(
 ) -> None:
     monkeypatch.setattr(doctor, "_probe_playwright_headless_shell", lambda system: None)
 
-    monkeypatch.setattr(doctor, "_probe_system_browsers", lambda system: ("/snap/bin/chromium", True))
+    monkeypatch.setattr(
+        doctor, "_probe_system_browsers", lambda system: ("/snap/bin/chromium", True)
+    )
     warn_res = doctor.check_browser_playwright(
         system="Linux",
         mode="preflight",
@@ -227,7 +238,9 @@ def test_tex_free_info_passes_with_or_without_latex(monkeypatch: pytest.MonkeyPa
     assert without_tex.status == "pass"
     assert "NOT required" in without_tex.detail
 
-    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/usr/bin/latex" if name == "latex" else None)
+    monkeypatch.setattr(
+        doctor.shutil, "which", lambda name: "/usr/bin/latex" if name == "latex" else None
+    )
     with_tex = doctor.check_tex_free_info()
     assert with_tex.status == "pass"
     assert "escape hatch" in with_tex.detail
