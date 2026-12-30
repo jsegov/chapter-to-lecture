@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    env:
+      UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/ctl-venv
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install native system prerequisites (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libcairo2-dev libpango1.0-dev pkg-config
+
+      - name: Install native system prerequisites (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install cairo pkg-config ffmpeg
+
+      - name: Bootstrap-safe preflight (stdlib only, zero .venv in repo)
+        run: |
+          uv run --no-project python skills/chapter-to-lecture/scripts/doctor.py --preflight --json
+          test ! -d .venv
+
+      - name: Sync uv runtime & dev dependencies
+        run: uv sync --group dev
+
+      - name: Ensure Playwright browser is available (fallback only if Chrome absent)
+        run: |
+          if ! command -v google-chrome >/dev/null 2>&1 \
+             && ! command -v google-chrome-stable >/dev/null 2>&1 \
+             && [ ! -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
+            uv run --project . playwright install chromium-headless-shell
+          fi
+
+      - name: Ruff lint & format check
+        run: |
+          uv run --project . --group dev ruff check .
+          uv run --project . --group dev ruff format --check .
+
+      - name: Plugin hygiene & AGENTS.md byte budget audit
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+
+          agents_bytes = Path("rules/AGENTS.md").read_bytes()
+          assert len(agents_bytes) < 10_000, f"rules/AGENTS.md is {len(agents_bytes)} bytes (>= 10,000)"
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          forbidden_prefixes = ("lectures/", ".venv/", ".manim_media/", "inputs/", "01_ingested/", "02_pedagogy/", "03_audio/", "04_scenes/", "05_output/")
+          forbidden_suffixes = (".pdf", ".heic", ".mp4", ".wav", ".mp3", ".srt", ".vtt")
+          bad = [
+              p for p in tracked
+              if p.startswith(forbidden_prefixes)
+              or p.lower().endswith(forbidden_suffixes)
+              or Path(p).name in (".env", "project.json", "book_memory.json")
+          ]
+          assert not bad, f"Forbidden private/generated files tracked in git: {bad}"
+          print(f"Hygiene OK: rules/AGENTS.md={len(agents_bytes)} bytes, tracked={len(tracked)} files")
+          PY
+
+      - name: Run full offline pytest suite (TeX-free PATH)
+        run: |
+          PATH_NO_TEX="$(python3 -c 'import os; from pathlib import Path; print(os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if p and not (Path(p) / "latex").exists()))')"
+          PATH="$PATH_NO_TEX" uv run --project . --group dev pytest -v -m "not live_gemini"
+
+      - name: Verify clean repository working tree
+        run: |
+          test ! -d .venv
+          test -z "$(git status --porcelain)"
