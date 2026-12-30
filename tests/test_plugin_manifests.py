@@ -236,7 +236,9 @@ def test_rules_agents_md_size_and_guardrails() -> None:
         "^scene_[0-9]{2}_[a-z0-9_]+$",
         "CP-1",
     ):
-        assert required_token in text, f"Missing guardrail token {required_token!r} in rules/AGENTS.md"
+        assert required_token in text, (
+            f"Missing guardrail token {required_token!r} in rules/AGENTS.md"
+        )
 
 
 def test_skill_md_frontmatter_and_skeleton() -> None:
@@ -257,6 +259,18 @@ def test_skill_md_frontmatter_and_skeleton() -> None:
     assert "lint_storyboard.py" in text
     assert "music_bed.py" in text
     assert "--music-dir" not in text, "Stale --music-dir flag must not appear in SKILL.md"
+    assert "M0 Skeleton Notice" not in text, "Finalized SKILL.md must remove M0 skeleton notice"
+
+    refs_dir = skill_path.parent / "references"
+    for ref_name in (
+        "3b1b_style_spec.md",
+        "storyboard_schema.md",
+        "lecture_kit_api.md",
+        "qa_rubric.md",
+    ):
+        ref_path = refs_dir / ref_name
+        assert ref_path.is_file() and ref_path.stat().st_size > 500, f"Missing/empty {ref_path}"
+        assert f"references/{ref_name}" in text, f"SKILL.md does not link references/{ref_name}"
 
 
 def test_license_file() -> None:
@@ -274,7 +288,9 @@ def test_bundled_static_ttf_fonts_and_ofl_licenses() -> None:
 
     for font_name in EXPECTED_FONTS:
         font_path = fonts_dir / font_name
-        assert font_path.is_file() and font_path.stat().st_size > 0, f"Missing/empty font {font_name}"
+        assert font_path.is_file() and font_path.stat().st_size > 0, (
+            f"Missing/empty font {font_name}"
+        )
 
         # Must load cleanly in Pillow FreeType renderer
         pil_font = ImageFont.truetype(str(font_path), size=24)
@@ -291,9 +307,13 @@ def test_bundled_static_ttf_fonts_and_ofl_licenses() -> None:
 
     for ofl_name in EXPECTED_OFL_FILES:
         ofl_path = fonts_dir / ofl_name
-        assert ofl_path.is_file() and ofl_path.stat().st_size > 0, f"Missing/empty license {ofl_name}"
+        assert ofl_path.is_file() and ofl_path.stat().st_size > 0, (
+            f"Missing/empty license {ofl_name}"
+        )
         content = ofl_path.read_text(encoding="utf-8", errors="replace")
-        assert "SIL OPEN FONT LICENSE" in content.upper(), f"{ofl_name} does not contain SIL OFL text"
+        assert "SIL OPEN FONT LICENSE" in content.upper(), (
+            f"{ofl_name} does not contain SIL OFL text"
+        )
 
 
 @pytest.mark.parametrize(

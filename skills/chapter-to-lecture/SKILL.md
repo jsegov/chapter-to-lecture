@@ -14,15 +14,13 @@ compatibility: >-
 
 # Chapter-to-Lecture Execution Playbook
 
-Convert raw textbook chapter photos or PDFs into a polished, YouTube-ready **`1920×1080 @ 30fps` H.264/AAC `.mp4`** lecture video (`05_output/lecture_final.mp4`) with embedded `FFMETADATA1` chapters, `.srt`/`.vtt` captions, and an optional `companion_study_sheet.md`.
-
-> **M0 Skeleton Notice:** Stage 0 preflight (`doctor.py`) and schema validation (`schemas.py`) are active in M0. Stages 0–6 helper scripts and `references/*.md` files lock in Milestones M1a–M1d.
+Convert raw textbook chapter photos or PDFs into a YouTube-ready **`1920×1080 @ 30fps` H.264/AAC `.mp4`** lecture (`05_output/lecture_final.mp4`) with embedded `FFMETADATA1` chapter markers, `.srt`/`.vtt` captions, and an optional `companion_study_sheet.md` — 100% locally with zero TeX Live, zero Docker, and zero separate CLI.
 
 ---
 
-## 0. Mandatory Path Binding (`PLUGIN_ROOT` & Persistent `uv` Venv)
+## 0. Mandatory Path Binding & Workspace Layout
 
-Bind `PLUGIN_ROOT` two directories above `[Skill directory: <SKILL_DIR>]` and keep the `uv` virtual environment outside `$PLUGIN_ROOT` so the plugin directory stays clean across upgrades.
+Bind `PLUGIN_ROOT` two directories above `[Skill directory: <SKILL_DIR>]` and keep the `uv` virtual environment outside `$PLUGIN_ROOT` so plugin upgrades stay clean.
 
 **macOS / Linux:**
 ```bash
@@ -38,7 +36,10 @@ $Scripts = Join-Path $PluginRoot "skills\chapter-to-lecture\scripts"
 $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA "chapter-to-lecture\venv"
 ```
 
-Store every chapter workspace strictly under gitignored `./lectures/<book_id>/<chapter_id>/` (with book-level continuity at `./lectures/<book_id>/book_memory.json`). Never write outputs inside `$PLUGIN_ROOT`.
+**Private Workspace Boundary (Strictly Gitignored):**
+- Per-chapter workspace: `./lectures/<book_id>/<chapter_id>/` (denoted `<CHAPTER_DIR>` below; NEVER inside `$PLUGIN_ROOT`).
+- Multi-chapter memory: `./lectures/<book_id>/book_memory.json` (`<CHAPTER_DIR>/../book_memory.json`).
+- Never expand bare `$PLUGIN_DATA/music` in shell commands — `music_bed.py` resolves persistent local app-data caching inside Python.
 
 ---
 
@@ -48,8 +49,8 @@ Store every chapter workspace strictly under gitignored `./lectures/<book_id>/<c
    ```bash
    uv run --no-project python "$SCRIPTS/doctor.py" --preflight --json
    ```
-   - If any system prerequisite (`uv`, `ffmpeg`/`ffprobe`, `cairo`/`pango` dev headers, bundled fonts) fails, stop immediately and give the user the exact OS remediation command from the JSON output.
-   - If only `gemini_api_key` is missing, warn the user that Stages 0–2 can proceed now (Stage 1 uses host native vision), while `GEMINI_API_KEY` is required before Stage 3.
+   - If any OS/toolchain check (`platform_python_uv`, `ffmpeg_toolchain`, `native_cairo_pango`, `browser_playwright`, `bundled_fonts`) reports `fail`, stop immediately and present its exact `remediation` command to the user.
+   - If only `gemini_api_key` warns, inform the user that Stages 0–2 can proceed immediately (Stage 1 uses host native vision), while `GEMINI_API_KEY` must be exported before Stage 3.
 
 2. **Full runtime verification (syncs `uv.lock` into persistent venv on first run):**
    ```bash
@@ -57,119 +58,165 @@ Store every chapter workspace strictly under gitignored `./lectures/<book_id>/<c
      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/doctor.py" --full --json
    ```
 
-3. **Normalize raw chapter photos or PDF:**
+3. **Normalize raw chapter photos or PDF into `<CHAPTER_DIR>/inputs/normalized/`:**
    ```bash
    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/prep_photos.py" \
        --workspace "<CHAPTER_DIR>" \
-       --inputs "<RAW_INPUT_PATHS_OR_DIR>"
+       --inputs "<RAW_INPUT_PATHS_OR_DIR>" \
+       --book-id "<book_id>" \
+       --chapter-id "<chapter_id>" \
+       --chapter-title "<Chapter Title>" \
+       --json
    ```
+   *(Optional flags: `--spread-aspect 1.20`, `--overlap-pct 0.04`, `--pdf-dpi 200`, `--no-split` | `--force-split`, `--force`.)*
 
-4. **HITL Checkpoint CP-0 (Capture Sanity):** Inspect `inputs/normalized/prep_report.json` (page count, 2-page spread splits, blur/glare flags). Pause if any page needs a retake; otherwise report page count and proceed to Stage 1.
+4. **HITL Checkpoint CP-0 (Capture Sanity Check):**
+   - Inspect `<CHAPTER_DIR>/inputs/normalized/prep_report.json` (normalized page count, 2-page spread splits, blur/glare/resolution warnings).
+   - If `has_critical_warnings` is `true` or pages look missing, pause and ask the user whether to retake/re-upload or proceed; if clean, briefly report page count & splits and continue to Stage 1.
 
 ---
 
 ## Stage 1 — Host Agent Native Vision Ingestion
 
-- Load `references/storyboard_schema.md` (locked in M1d).
-- Read `<CHAPTER_DIR>/inputs/normalized/*.png` directly using native **`view_file`** in batches of 4–6 pages (zero extra OCR API spend).
-- Emit `<CHAPTER_DIR>/01_ingested/chapter_knowledge.json` (`figure_policy: "redraw_first"`, typed blocks, verified LaTeX equations, acyclic `concept_dag`, `implicit_prerequisites`, `source_pages`) and `<CHAPTER_DIR>/01_ingested/chapter.md`.
-- Validate strictly before continuing:
+- Load [`references/storyboard_schema.md`](./references/storyboard_schema.md) before emitting JSON.
+- Read `<CHAPTER_DIR>/inputs/normalized/p*.png` directly via native **`view_file`** in batches of **3–4 pages per turn** (zero extra OCR API calls).
+- Extract & stitch across page breaks:
+  - Populate `source_pages[].printed_page` and flag any gaps in `source_provenance.missing_printed_pages`.
+  - Stitch split paragraphs, multi-page code listings, and lists into typed `KnowledgeBlock` objects preserving `provenance.printed_pages`.
+  - Decompose every figure/table into `figures[]` with `figure_policy: "redraw_first"`, normalized `[0, 1]` `regions[]`, and complete `extracted_data_or_spec`.
+  - Build acyclic `concept_dag` + `implicit_prerequisites` cross-checked against `<CHAPTER_DIR>/../book_memory.json`.
+- Write `<CHAPTER_DIR>/01_ingested/chapter_knowledge.json` and human-readable `<CHAPTER_DIR>/01_ingested/chapter.md`, then validate strictly (checks Pydantic v2 `StrictModel`, Kahn DAG acyclicity, referential integrity, and `tex2typst` + `typst.compile()` math dry-run):
   ```bash
   UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
     uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/schemas.py" validate chapter_knowledge \
-      "<CHAPTER_DIR>/01_ingested/chapter_knowledge.json"
+      "<CHAPTER_DIR>/01_ingested/chapter_knowledge.json" --json
   ```
 
 ---
 
 ## Stage 2 — Pedagogical Direction (**HITL CP-1**) & Storyboard Compilation
 
-- Load `references/3b1b_style_spec.md` and check `<CHAPTER_DIR>/../book_memory.json` (if present) for mastered concepts, shared `voice_config_ref`, and locked `symbol_palette` hex colors.
-- Draft `<CHAPTER_DIR>/02_pedagogy/lesson_outline.md` using the 7-Act Textbook Inversion, 5-bucket content triage, single persistent running example, and adaptive runtime budget.
-- **HITL Checkpoint CP-1 (MANDATORY STOP):** Present `lesson_outline.md` (runtime, scene arc, running example, cuts/offloads, palette locks) and wait for explicit user approval before compiling the full storyboard or spending TTS budget.
-- After CP-1 approval, write `<CHAPTER_DIR>/02_pedagogy/director_storyboard.json` (and optional `05_output/companion_study_sheet.md`) and lint until exit `0`:
-  ```bash
-  UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
-    uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/lint_storyboard.py" \
-      --workspace "<CHAPTER_DIR>" --json
-  ```
+- Load [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md) and [`references/storyboard_schema.md`](./references/storyboard_schema.md).
+- Inspect `<CHAPTER_DIR>/../book_memory.json` (if present) for prior mastered concepts, `voice_config_ref`, and locked `global_symbol_color_ledger` hex colors (recording any notation collisions).
+- Draft `<CHAPTER_DIR>/02_pedagogy/lesson_outline.md` using the CP-1 template:
+  - Prerequisite audit (`KNOWN` / `RECAP_INLINE` / `PRE_TRAINING_PRIMER`).
+  - 5-bucket content triage (`AMPLIFY ~60%`, `KEEP & VISUALIZE ~25%`, `COMPRESS ~15%`, `CUT 0%`, `OFFLOAD -> companion_study_sheet.md`) and adaptive runtime budget.
+  - Single persistent running example, canonical `_C` symbol color locks (`<= 4` active colors/frame), and 7-Act Textbook Inversion scene roadmap.
+- **HITL Checkpoint CP-1 (MANDATORY STOP — Highest Leverage):**
+  - Present `lesson_outline.md` clearly to the user and wait for explicit approval or steering (runtime, cuts/offloads, prerequisites, running example, voice) before compiling `director_storyboard.json` or spending TTS budget.
+- After CP-1 approval:
+  - Write `<CHAPTER_DIR>/02_pedagogy/director_storyboard.json` and optional `<CHAPTER_DIR>/05_output/companion_study_sheet.md`.
+  - Run deterministic pedagogical, pacing, schema, and math linter (`L01`–`L10`, writes `02_pedagogy/storyboard_lint_report.json`) and iterate until exit `0`:
+    ```bash
+    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/lint_storyboard.py" \
+        --workspace "<CHAPTER_DIR>" --strict --json
+    ```
+    *(Omit `--strict` only if intentional non-blocking warnings are documented.)*
 
 ---
 
 ## Stage 3 — Audio-First Narration, QA, Alignment & Cached Music
 
-1. **Synthesize narration, run 5-point Audio QA & word-level alignment (`fps=30`):**
+Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
+
+1. **Synthesize Goldilocks TTS chunks, run 5-point Audio QA & frame-quantized (`fps=30`) word alignment:**
    ```bash
    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/tts_align.py" \
        --workspace "<CHAPTER_DIR>" --scenes all --mode standard
    ```
-   *(Use `--mode flex` or `--mode batch` for discounted throughput; pass specific `<scene_id>`s on targeted edits.)*
+   - Outputs `03_audio/voice_config.json`, SHA-256 cached `03_audio/<scene_id>/<short_hash>.{wav,qa.json}`, and `03_audio/<scene_id>_audio_manifest.json`.
+   - Useful flags: `--mode flex` or `--mode batch` (discounted throughput), `--aligner gemini-transcribe-1|faster-whisper|mms-fa`, `--bootstrap-voice` (lock voice before batching), `--dry-run`, `--scenes <id1,id2>`.
 
-2. **Build background music bed from cached `lyria-4` stems (or omit with `--no-music`):**
+2. **Build act-aligned background music bed from cached `lyria-4` stems (or omit with `--no-music`):**
    ```bash
    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/music_bed.py" \
        --workspace "<CHAPTER_DIR>"
    ```
+   - Generates missing `lyria-4` mood stems (`curiosity`, `build`, `derivation`, `resolution`) once into persistent local app data and reuses them at `$0` across lectures. Pass `--no-music` for voice-only lectures or `--force-regenerate` to refresh cached stems.
 
 ---
 
-## Stage 4 — Local Asset Pre-Pass (`render_assets.py`)
+## Stage 4 — Build-Time Local Asset Pre-Pass (`render_assets.py`)
 
-- Load `references/lecture_kit_api.md`.
-- Compile HTML/CSS cards (Playwright Chrome + Pygments), D2 TALA swimlanes, and Matplotlib/Seaborn dark plots into 3× transparent RGBA PNGs + `anchors.json`:
+- Load [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) for exact HTML card, D2, and Matplotlib payload schemas.
+- Compile all declared `scenes[].assets[]` into SHA-256 cached 3× transparent RGBA PNGs + `AssetAnchorsManifest` (`<asset_id>.anchors.json` + `asset_index.json`) under `<CHAPTER_DIR>/04_scenes/<scene_id>/assets/`:
   ```bash
   UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
     uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/render_assets.py" \
-      --workspace "<CHAPTER_DIR>" --scenes all
+      --workspace "<CHAPTER_DIR>" --scenes all --json
+  ```
+- Inspect JSON stdout for any `CardOverflowError` or `MissingAnchorError` and fix asset specs before writing Manim scenes.
+
+---
+
+## Stage 5 — ManimCE Scene Authoring, Draft Visual QA (**HITL CP-2**) & Final 1080p30 Render
+
+- Load [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) and [`references/qa_rubric.md`](./references/qa_rubric.md).
+- For each scene `<scene_id>`:
+  1. Read `<CHAPTER_DIR>/03_audio/<scene_id>_audio_manifest.json` and `<CHAPTER_DIR>/04_scenes/<scene_id>/assets/*.anchors.json`.
+  2. Write `<CHAPTER_DIR>/04_scenes/<scene_id>/scene.py` subclassing `LectureScene` from `lecture_kit`.
+  3. **Automatic `PostToolUse` AST Gate (`hooks.json`):** Every write/edit to `04_scenes/<scene_id>/scene.py` automatically runs `lint_scene.py --hook` (`CTL001`–`CTL012`). Fix all reported errors immediately; optionally verify standalone with explicit manifest parity:
+     ```bash
+     uv run --no-project python "$SCRIPTS/lint_scene.py" \
+       "<CHAPTER_DIR>/04_scenes/<scene_id>/scene.py" \
+       --audio-manifest "<CHAPTER_DIR>/03_audio/<scene_id>_audio_manifest.json" --json
+     ```
+- **Draft Render (`480p15`, isolated `.manim_media/draft_480p15/`) + Programmatic BBox Gate + 3×3 Contact Sheet:**
+  ```bash
+  UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+    uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/render_scene.py" \
+      --workspace "<CHAPTER_DIR>" --scenes all --quality draft --workers 3 --json
+  ```
+- **Gate B Visual QA Loop (Max 3 Repair Iterations / Scene):**
+  - Inspect `<CHAPTER_DIR>/04_scenes/<scene_id>/geometry_report.json` (`passed == true`, `0` errors) and view `<CHAPTER_DIR>/04_scenes/<scene_id>/qa_contact_sheet.png` via `view_file` against [`references/qa_rubric.md`](./references/qa_rubric.md).
+  - Use any `docstring_hint` returned by `render_scene.py` and the RITL-DOC recipes in [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) to repair layout, timing, or API issues and re-render only affected scenes.
+- **HITL Checkpoint CP-2 (Optional 480p15 Draft Review):**
+  - Offer a fast preview assembly (`assemble.py --workspace "<CHAPTER_DIR>" --quality draft --fast-draft` -> `05_output/lecture_draft.mp4`) and contact-sheet summary before committing CPU to 1080p30.
+- **Final Production Render (`1080p30`, isolated `.manim_media/final_1080p30/`, single-pass `eq=saturation=1.30`):**
+  ```bash
+  UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+    uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/render_scene.py" \
+      --workspace "<CHAPTER_DIR>" --scenes all --quality final --workers 3 --json
   ```
 
 ---
 
-## Stage 5 — ManimCE Scene Authoring, Draft QA (**HITL CP-2**) & Final 1080p30 Render
+## Stage 6 — Lossless FFmpeg Assembly, Memory Commit & **HITL CP-3**
 
-- Load `references/lecture_kit_api.md` and `references/qa_rubric.md`.
-- Author `<CHAPTER_DIR>/04_scenes/<scene_id>/scene.py` subclassing `LectureScene` against `03_audio/<scene_id>_audio_manifest.json` and `assets/*.anchors.json`.
-- **Automatic AST Hook:** `hooks.json` runs `lint_scene.py --hook` after every edit to `04_scenes/<scene_id>/scene.py`. Fix all reported errors before rendering; optionally run standalone with audio-cue parity:
-  ```bash
-  uv run --no-project python "$SCRIPTS/lint_scene.py" \
-    "<CHAPTER_DIR>/04_scenes/<scene_id>/scene.py" \
-    --audio-manifest "<CHAPTER_DIR>/03_audio/<scene_id>_audio_manifest.json"
-  ```
-- **Draft render (`480p15`) + BBox check + 3×3 contact sheet:**
-  ```bash
-  UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
-    uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/render_scene.py" \
-      --workspace "<CHAPTER_DIR>" --scenes all --quality draft --workers 3
-  ```
-- Inspect each `qa_contact_sheet.png` via `view_file` and `geometry_report.json` (max 3 repair iterations/scene).
-- **HITL Checkpoint CP-2 (Optional):** Offer a fast draft preview (`assemble.py --quality draft`) and contact-sheet review before 1080p30 production rendering.
-- **Final 1080p30 render:**
-  ```bash
-  UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
-    uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/render_scene.py" \
-      --workspace "<CHAPTER_DIR>" --scenes all --quality final --workers 3
-  ```
-
----
-
-## Stage 6 — Lossless FFmpeg Assembly, Delivery & **HITL CP-3**
-
-1. **Assemble lossless `-c:v copy` video + `-14 LUFS` mastered audio + `.srt`/`.vtt` captions + `FFMETADATA1` chapters:**
+1. **Overrun-reconciled audio mastering (`-14 LUFS`, sidechain ducking) + lossless `-c:v copy` concat + captions (`.srt`/`.vtt`) + `FFMETADATA1` chapters:**
    ```bash
    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/assemble.py" \
        --workspace "<CHAPTER_DIR>" --quality final
    ```
-2. Audit Gate C metrics (`assembly_report.json`), commit mastered concepts and locked symbol colors to `<CHAPTER_DIR>/../book_memory.json`, and deliver `05_output/lecture_final.mp4` (**HITL CP-3**), supporting grounded Q&A and surgical single-scene rebuilds.
+   *(Optional flags: `--no-music`, `--no-ponder-chime`, `--strict-timing`, `--dry-run`, `--target-lufs -14.0`, `--target-tp -1.0`.)*
+
+2. **Gate C Audit & Multi-Chapter Memory Commit:**
+   - Audit `<CHAPTER_DIR>/05_output/assembly_report.json` against [`references/qa_rubric.md`](./references/qa_rubric.md) Gate C (`used_stream_copy == true`, loudness, sync delta, chapters, caption counts).
+   - Update `<CHAPTER_DIR>/../book_memory.json` with newly mastered concepts, visual metaphors, `voice_config_ref`, and locked symbol colors, then validate:
+     ```bash
+     UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+       uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/schemas.py" validate book_memory \
+         "<CHAPTER_DIR>/../book_memory.json" --json
+     ```
+
+3. **HITL Checkpoint CP-3 (Delivery, Grounded Q&A & Surgical Single-Scene Revisions):**
+   - Present `05_output/lecture_final.mp4`, `05_output/captions.{srt,vtt}`, optional `05_output/companion_study_sheet.md`, chapter timestamps, and API cost summary from `project.json`.
+   - For follow-up Q&A, resolve timestamps through `director_storyboard.json` + `source_grounding.source_pages`.
+   - **Targeted Surgical Edits (SHA-256 Cache-Preserving):**
+     - *Visual-only edit in Scene N:* edit `04_scenes/<scene_id>/scene.py` -> `render_scene.py --workspace "<CHAPTER_DIR>" --scenes <scene_id> --quality final` -> `assemble.py --workspace "<CHAPTER_DIR>" --quality final` (`0` TTS calls, `0` asset rebuilds).
+     - *Asset-card edit in Scene N:* update `assets[]` in `director_storyboard.json` -> `render_assets.py --workspace "<CHAPTER_DIR>" --scenes <scene_id>` -> `render_scene.py --scenes <scene_id> --quality final` -> `assemble.py --quality final`.
+     - *Narration edit in Scene N:* update beat in `director_storyboard.json` -> `lint_storyboard.py --workspace "<CHAPTER_DIR>" --json` -> `tts_align.py --workspace "<CHAPTER_DIR>" --scenes <scene_id>` (regenerates ONLY modified SHA-256 chunks; anchor-only moves cost `$0`) -> `render_scene.py --scenes <scene_id> --quality final` -> `assemble.py --quality final`.
 
 ---
 
-## Progressive-Disclosure References (Loaded On Demand)
+## Progressive-Disclosure References (Load On Demand)
 
-- `references/3b1b_style_spec.md` — Empirical pacing, 7-act inversion, `_C` palette, spoken-math rules (Stage 2, Stage 5)
-- `references/storyboard_schema.md` — Shared Pydantic v2 IR & manifest contracts (Stage 1, Stage 2)
-- `references/lecture_kit_api.md` — `lecture_kit.py` API, asset payloads & RITL-DOC recipes (Stage 4, Stage 5)
-- `references/qa_rubric.md` — 3-Gate QA rubric & repair loop criteria (Stage 5, Stage 6)
+- [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md) — Empirical pacing, 7-Act Textbook Inversion, 7-domain translation matrix, spoken-math rules, canonical `_C` palette (Stage 2, Stage 5)
+- [`references/storyboard_schema.md`](./references/storyboard_schema.md) — Locked Pydantic v2 `StrictModel` JSON contracts, CP-1 outline template, `L01`–`L10` lint codes, SHA-256 DAG nodes (Stage 1, Stage 2)
+- [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) — `lecture_kit.py` full API, HTML/D2/Matplotlib `render_assets.py` payloads, `CTL001`–`CTL012` AST rules, RITL-DOC recipes (Stage 4, Stage 5)
+- [`references/qa_rubric.md`](./references/qa_rubric.md) — 3-Gate QA pass/fail rubric (Pedagogy, BBox + 3×3 VLM Contact Sheet, Audio/Mix) and repair decision tree (Stage 5, Stage 6)
