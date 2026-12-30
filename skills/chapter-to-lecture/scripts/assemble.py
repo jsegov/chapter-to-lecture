@@ -438,15 +438,25 @@ def build_reconciled_timeline(
 
         reconciled_beats: list[ReconciledBeat] = []
         scene_cue_misses: list[dict[str, Any]] = []
+        audio_file_cursors: dict[str, float] = {}
         for beat in audio_manifest.beats:
             wav_path = workspace / beat.audio_file
+            speech_dur_s = max(0.05, beat.speech_end_s - beat.speech_start_s)
             wav_dur_s = (
-                _wav_duration_and_rms_dbfs(wav_path)[0]
-                if wav_path.is_file()
-                else max(0.1, beat.speech_end_s - beat.speech_start_s)
+                _wav_duration_and_rms_dbfs(wav_path)[0] if wav_path.is_file() else speech_dur_s
             )
-            chunk_start = beat.chunk_audio_start_s if beat.chunk_audio_start_s is not None else 0.0
-            chunk_end = beat.chunk_audio_end_s if beat.chunk_audio_end_s is not None else wav_dur_s
+            cursor_s = audio_file_cursors.get(beat.audio_file, 0.0)
+            chunk_start = (
+                beat.chunk_audio_start_s
+                if beat.chunk_audio_start_s is not None
+                else min(cursor_s, max(0.0, wav_dur_s - 0.02))
+            )
+            chunk_end = (
+                beat.chunk_audio_end_s
+                if beat.chunk_audio_end_s is not None
+                else min(wav_dur_s, chunk_start + speech_dur_s)
+            )
+            audio_file_cursors[beat.audio_file] = max(cursor_s, chunk_end)
 
             off_entry = offset_by_beat.get(beat.beat_id) if has_overrun else None
             if off_entry is not None:
@@ -1565,7 +1575,11 @@ def _compute_global_pacing_summary(timeline: ReconciledTimeline) -> dict[str, An
     active_speech_s = 0.0
     for rs in timeline.scenes:
         for beat in rs.beats:
-            total_words += len(beat.words) if beat.words else len(beat.spoken_text.split())
+            total_words += (
+                len(beat.words)
+                if beat.words
+                else len(re.sub(r"<[^>]+>", " ", beat.spoken_text).split())
+            )
             active_speech_s += max(0.0, beat.effective_speech_end_s - beat.effective_speech_start_s)
     total_dur = timeline.total_duration_s
     silence_s = max(0.0, total_dur - active_speech_s)

@@ -737,3 +737,24 @@ def test_detect_soxr_support_and_swr_fallback(
         use_soxr=True,
     )
     assert "aresample=48000:resampler=soxr," in fg_soxr
+
+
+def test_multi_beat_none_chunk_spans_slice_sequentially(tmp_path: Path) -> None:
+    """Beats sharing one WAV with None chunk_audio_start_s/end_s must slice sequentially."""
+    ws = _build_two_scene_workspace(tmp_path, overrun_s=0.0)
+    s1_manifest_path = ws / "03_audio" / "scene_01_trace23_hook_audio_manifest.json"
+    data = json.loads(s1_manifest_path.read_text(encoding="utf-8"))
+    for beat in data["beats"]:
+        beat["chunk_audio_start_s"] = None
+        beat["chunk_audio_end_s"] = None
+    s1_manifest_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    sb = schemas.DirectorStoryboard.model_validate_json(
+        (ws / "02_pedagogy" / "director_storyboard.json").read_text(encoding="utf-8")
+    )
+    tl = assemble.build_reconciled_timeline(ws, sb, quality="final")
+    s1_beats = tl.scenes[0].beats
+    assert s1_beats[0].chunk_audio_start_s == 0.0
+    assert s1_beats[0].chunk_audio_end_s == 2.0
+    assert s1_beats[1].chunk_audio_start_s == 2.0
+    assert s1_beats[1].chunk_audio_end_s == 4.0
