@@ -453,3 +453,20 @@ def test_matplotlib_heatmap_centroid_zero_drift_and_histogram_ci(tmp_path: Path)
         workspace_dir=tmp_path,
     )
     AssetAnchorsManifest.model_validate(manifest_h.model_dump(mode="json"))
+
+
+def test_mplstyle_parses_cleanly_with_dark_palette(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    import matplotlib as mpl
+
+    style_path = REPO_ROOT / "skills" / "chapter-to-lecture" / "templates" / "3b1b_dark.mplstyle"
+    with caplog.at_level(logging.WARNING, logger="matplotlib"):
+        rc = mpl.rc_params_from_file(str(style_path), use_default_template=False)
+
+    bad_msgs = [r.message for r in caplog.records if "Bad value" in r.getMessage()]
+    assert not bad_msgs, f"3b1b_dark.mplstyle emitted Matplotlib parse warnings: {bad_msgs}"
+    assert rc["text.color"].lower() in ("#ffffff", "ffffff")
+    assert rc["axes.facecolor"].lower() in ("#0b0e14", "0b0e14")
+    assert rc["axes.labelcolor"].lower() in ("#e6edf3", "e6edf3")
+    assert rc["xtick.color"].lower() in ("#bbbbbb", "bbbbbb")

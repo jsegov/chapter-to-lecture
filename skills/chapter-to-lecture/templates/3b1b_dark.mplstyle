@@ -1,10 +1,12 @@
 # 3Blue1Brown Dark-Mode Matplotlib / Seaborn Style Sheet
 # Shared by render_assets.py (300-DPI transparent RGBA PNG + ax.transData anchors)
+# Note: Matplotlib parses unquoted '#' as an inline comment in .mplstyle files,
+# so hex colors MUST omit the leading '#'.
 
 figure.facecolor: none
 figure.edgecolor: none
-axes.facecolor: #0B0E14
-axes.edgecolor: #555D66
+axes.facecolor: 0B0E14
+axes.edgecolor: 555D66
 axes.linewidth: 1.1
 axes.grid: True
 axes.axisbelow: True
@@ -14,23 +16,23 @@ axes.spines.right: False
 # Canonical 3b1b _C palette cycle
 axes.prop_cycle: cycler('color', ['58C4DD', 'FFFF00', '5CD0B3', '83C167', 'FC6255', 'FF862F', '9A72AC'])
 
-text.color: #FFFFFF
-axes.labelcolor: #E6EDF3
-axes.titlecolor: #FFFFFF
+text.color: FFFFFF
+axes.labelcolor: E6EDF3
+axes.titlecolor: FFFFFF
 axes.titlesize: 14
 axes.titleweight: bold
 axes.labelsize: 12
-xtick.color: #BBBBBB
-ytick.color: #BBBBBB
+xtick.color: BBBBBB
+ytick.color: BBBBBB
 xtick.labelsize: 10.5
 ytick.labelsize: 10.5
 
-grid.color: #2A2F37
+grid.color: 2A2F37
 grid.linewidth: 0.8
 grid.alpha: 0.75
 
-legend.facecolor: #161B22
-legend.edgecolor: #30363D
+legend.facecolor: 161B22
+legend.edgecolor: 30363D
 legend.framealpha: 0.92
 legend.fontsize: 10
 
