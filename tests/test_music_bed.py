@@ -338,3 +338,41 @@ def test_stem_looping_and_none_mood_exact_sample_count(tmp_path: Path) -> None:
         )
     )
     assert int(probe["streams"][0]["duration_ts"]) == 330 * 1600
+
+
+def test_act0_stage_setting_mood_and_interactions_error_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from google.genai import _interactions_errors as ie
+
+    # 1. ACT_TO_DEFAULT_MOOD covers act0_stage_setting and every act in schemas.ACT_ORDER
+    assert music_bed.ACT_TO_DEFAULT_MOOD["act0_stage_setting"] == "curiosity"
+    assert set(music_bed.ACT_TO_DEFAULT_MOOD.keys()) == set(schemas.ACT_ORDER)
+
+    ws = make_two_act_workspace(tmp_path)
+    sb_path = ws / "02_pedagogy" / "director_storyboard.json"
+    sb_data = json.loads(sb_path.read_text(encoding="utf-8"))
+    sb_data["scenes"][0]["act"] = "act0_stage_setting"
+    sb_path.write_text(json.dumps(sb_data, indent=2), encoding="utf-8")
+
+    sb = schemas.DirectorStoryboard.model_validate(sb_data)
+    rows = music_bed.resolve_scene_frames_and_moods(ws, sb)
+    assert rows[0][2] == "curiosity"
+
+    # 2. _interactions_errors.APIError subclasses map cleanly to EXIT_RUNTIME_ERROR
+    cache_root = tmp_path / "empty_cache"
+    monkeypatch.setenv("PLUGIN_DATA", str(cache_root))
+
+    fake_req = SimpleNamespace(
+        method="POST", url="https://generativelanguage.googleapis.com/v1beta/interactions"
+    )
+
+    class FailingInteractions:
+        def create(self, **_kwargs: Any) -> Any:
+            raise ie.APITimeoutError(request=fake_req)  # type: ignore[arg-type]
+
+    fake_client = SimpleNamespace(interactions=FailingInteractions())
+    rc = music_bed.main(["--workspace", str(ws)], client=fake_client)
+    assert rc == music_bed.EXIT_RUNTIME_ERROR
+    captured = capsys.readouterr()
+    assert "GEMINI API ERROR" in captured.err

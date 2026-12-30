@@ -88,10 +88,15 @@ PaletteColorName = Literal[
 StyleCue = Literal["exposition", "wonder", "puzzle", "recap"]
 
 STYLE_CUE_TO_GEMINI_STYLE: dict[str, str] = {
-    "exposition": "calm, clear, curious educational narration",
-    "puzzle": "engaged, conversational, lightly inquisitive",
-    "wonder": "warm, slightly slower, thoughtful wonder",
-    "recap": "steady, grounded, reassuring",
+    "exposition": (
+        "warm, brisk, conversational college lecturer explaining clearly at a whiteboard, "
+        "natural lively cadence"
+    ),
+    "puzzle": (
+        "engaged, curious, upbeat peer posing an intriguing puzzle, crisp conversational pace"
+    ),
+    "wonder": "warm, bright realization, expressive and clear without dragging",
+    "recap": "crisp, energetic, confident synthesis with warm forward momentum",
 }
 
 VisualModality = Literal[
@@ -103,6 +108,7 @@ VisualModality = Literal[
 ]
 
 ActName = Literal[
+    "act0_stage_setting",
     "act1_hook",
     "act2_toy_sandbox",
     "act3_visual_discovery",
@@ -113,6 +119,7 @@ ActName = Literal[
 ]
 
 ACT_ORDER: tuple[str, ...] = (
+    "act0_stage_setting",
     "act1_hook",
     "act2_toy_sandbox",
     "act3_visual_discovery",
@@ -121,6 +128,8 @@ ACT_ORDER: tuple[str, ...] = (
     "act6_caveats_misconceptions",
     "act7_synthesis_callback",
 )
+
+OPENING_ACTS: frozenset[str] = frozenset({"act0_stage_setting", "act1_hook"})
 
 MusicMood = Literal["curiosity", "build", "derivation", "resolution", "none"]
 
@@ -607,7 +616,7 @@ class LearnerProfile(StrictModel):
         "engineering_application",
         "full_rigor",
     ] = "deep_intuition"
-    preferred_runtime_band_min: tuple[int, int] = (18, 30)
+    preferred_runtime_band_min: tuple[int, int] = (15, 22)
     figure_policy: Literal["redraw_first", "embed_personal_only"] = "redraw_first"
     known_concepts: list[str] = Field(default_factory=list)
     focus_requests: list[str] = Field(default_factory=list)
@@ -660,8 +669,8 @@ class BookMemory(StrictModel):
 
 class PacingProfile(StrictModel):
     target_overall_wpm_range: tuple[int, int] = (165, 185)
-    target_active_wpm_range: tuple[int, int] = (185, 200)
-    target_silence_ratio_range: tuple[float, float] = (0.10, 0.15)
+    target_active_wpm_range: tuple[int, int] = (175, 205)
+    target_silence_ratio_range: tuple[float, float] = (0.08, 0.14)
     dense_math_mode: bool = False
     tts_chunk_word_range: tuple[int, int] = (75, 150)
     min_words_per_new_term: int = 150
@@ -761,6 +770,33 @@ class StoryboardScene(StrictModel):
     beats: list[StoryboardBeat] = Field(..., min_length=1)
 
 
+DeferredReason = Literal[
+    "routine_code_or_drill",
+    "sibling_variant_or_table",
+    "sop_or_checklist",
+    "algebraic_proof_plumbing",
+    "secondary_sidebar_or_caveat",
+    "offloaded_to_study_sheet",
+]
+
+
+class DeferredBookItem(StrictModel):
+    topic: str = Field(..., min_length=3)
+    source_blocks: list[str] = Field(default_factory=list)
+    source_pages: list[int] = Field(..., min_length=1)
+    reason: DeferredReason
+    spoken_signpost_scene_id: SceneIdStr | None = None
+    spoken_signpost_note: str = Field(..., min_length=5)
+    in_study_sheet: bool = True
+
+    @field_validator("source_pages")
+    @classmethod
+    def _check_positive_pages(cls, v: list[int]) -> list[int]:
+        if any(pg < 1 for pg in v):
+            raise ValueError(f"source_pages must all be >= 1, got {v}")
+        return v
+
+
 class DirectorStoryboard(StrictModel):
     schema_version: Literal["1.0"] = "1.0"
     book_id: SlugStr
@@ -775,6 +811,7 @@ class DirectorStoryboard(StrictModel):
     pronunciation_glossary: dict[str, str] = Field(default_factory=dict)
     custom_vocabulary: list[str] = Field(default_factory=list)
     scenes: list[StoryboardScene] = Field(..., min_length=1)
+    deferred_to_book: list[DeferredBookItem] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

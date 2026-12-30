@@ -1164,10 +1164,15 @@ def build_caption_cues(timeline: ReconciledTimeline) -> list[CaptionCue]:
             if not tokens:
                 continue
 
+            beat_sp_start = g_scene_start + beat.effective_speech_start_s
             beat_sp_end = g_scene_start + beat.effective_speech_end_s
             cur_words: list[tuple[str, float, float]] = []
 
-            def _flush(buf: list[tuple[str, float, float]], cap_end_s: float) -> None:
+            def _flush(
+                buf: list[tuple[str, float, float]],
+                cap_start_s: float,
+                cap_end_s: float,
+            ) -> None:
                 if not buf:
                     return
                 texts = [t[0] for t in buf]
@@ -1175,11 +1180,13 @@ def build_caption_cues(timeline: ReconciledTimeline) -> list[CaptionCue]:
                 if lines is None:
                     # Fallback greedy split guarantees <=42 chars/line, <=2 lines
                     mid = max(1, len(texts) // 2)
-                    _flush(buf[:mid], cap_end_s)
-                    _flush(buf[mid:], cap_end_s)
+                    _flush(buf[:mid], cap_start_s, cap_end_s)
+                    _flush(buf[mid:], cap_start_s, cap_end_s)
                     return
-                s = buf[0][1]
-                e = max(s + 0.05, min(cap_end_s, buf[-1][2]))
+                s = max(cap_start_s, min(cap_end_s, buf[0][1]))
+                e = min(cap_end_s, max(s + 0.05, buf[-1][2]))
+                if e - s < 0.05:
+                    s = max(cap_start_s, e - 0.05)
                 cues.append(CaptionCue(index=len(cues) + 1, start_s=s, end_s=e, lines=lines))
 
             for tok, s, e in tokens:
@@ -1206,12 +1213,12 @@ def build_caption_cues(timeline: ReconciledTimeline) -> list[CaptionCue]:
                 )
 
                 if must_break or punct_break:
-                    _flush(cur_words, beat_sp_end)
+                    _flush(cur_words, beat_sp_start, beat_sp_end)
                     cur_words = [(tok, s, e)]
                 else:
                     cur_words.append((tok, s, e))
 
-            _flush(cur_words, beat_sp_end)
+            _flush(cur_words, beat_sp_start, beat_sp_end)
 
     # Enforce strict monotonicity & non-overlap without extending across scene/beat boundaries
     final_cues: list[CaptionCue] = []

@@ -994,7 +994,10 @@ def test_compute_tts_chunk_hash_contract() -> None:
             "model": "gemini-3.8-flash-tts",
             "voice_id": "Charon",
             "language": "en-US",
-            "style": "calm, clear, curious educational narration",
+            "style": (
+                "warm, brisk, conversational college lecturer explaining clearly at a whiteboard, "
+                "natural lively cadence"
+            ),
             "tts_text_clean": "Suppose ninety-five percent of traces pass.",
         }
     )
@@ -1285,3 +1288,103 @@ def test_cli_validate_human_output_and_failure_modes(tmp_path: Path) -> None:
         check=False,
     )
     assert unknown_proc.returncode == 2
+
+
+# ---------------------------------------------------------------------------
+# 8. V2 Schema Contracts (Styles, act0_stage_setting, DeferredBookItem, Defaults)
+# ---------------------------------------------------------------------------
+
+
+def test_v2_style_cues_ban_tempo_dragging_adjectives() -> None:
+    expected = {
+        "exposition": (
+            "warm, brisk, conversational college lecturer explaining clearly at a whiteboard, "
+            "natural lively cadence"
+        ),
+        "puzzle": (
+            "engaged, curious, upbeat peer posing an intriguing puzzle, crisp conversational pace"
+        ),
+        "wonder": "warm, bright realization, expressive and clear without dragging",
+        "recap": "crisp, energetic, confident synthesis with warm forward momentum",
+    }
+    assert schemas.STYLE_CUE_TO_GEMINI_STYLE == expected
+
+    banned = ("calm", "slightly slower", "steady", "unhurried", "measured")
+    for cue, prompt in schemas.STYLE_CUE_TO_GEMINI_STYLE.items():
+        low = prompt.lower()
+        for word in banned:
+            assert word not in low, f"Banned tempo-dragging phrase {word!r} in cue {cue!r}"
+
+
+def test_act0_stage_setting_in_act_order_and_storyboard() -> None:
+    assert schemas.ACT_ORDER[0] == "act0_stage_setting"
+    assert len(schemas.ACT_ORDER) == 8
+    assert schemas.OPENING_ACTS == frozenset({"act0_stage_setting", "act1_hook"})
+
+    sb = make_storyboard_dict()
+    sb["scenes"][0]["act"] = "act0_stage_setting"
+    parsed = schemas.DirectorStoryboard.model_validate(sb)
+    assert parsed.scenes[0].act == "act0_stage_setting"
+
+    bad_sb = make_storyboard_dict()
+    bad_sb["scenes"][0]["act"] = "act9_nonexistent"
+    with pytest.raises(ValidationError):
+        schemas.DirectorStoryboard.model_validate(bad_sb)
+
+
+def test_deferred_book_item_validation_and_round_trip() -> None:
+    # Omitting deferred_to_book stays backwards-compatible (defaults to [])
+    sb_no_defer = make_storyboard_dict()
+    sb_no_defer.pop("deferred_to_book", None)
+    parsed_empty = schemas.DirectorStoryboard.model_validate(sb_no_defer)
+    assert parsed_empty.deferred_to_book == []
+
+    # Round-trip with populated deferred_to_book
+    item_payload = {
+        "topic": "Python cohens_kappa implementation listing",
+        "source_blocks": ["blk_001"],
+        "source_pages": [63, 64],
+        "reason": "routine_code_or_drill",
+        "spoken_signpost_scene_id": "scene_01_coin_puzzle",
+        "spoken_signpost_note": "Point viewer to pages 63-64 and study sheet for code listing.",
+        "in_study_sheet": True,
+    }
+    sb = make_storyboard_dict()
+    sb["deferred_to_book"] = [item_payload]
+    parsed = schemas.DirectorStoryboard.model_validate(sb)
+    assert len(parsed.deferred_to_book) == 1
+    assert parsed.deferred_to_book[0].reason == "routine_code_or_drill"
+    re_parsed = schemas.DirectorStoryboard.model_validate_json(parsed.model_dump_json())
+    assert re_parsed == parsed
+
+    # Reject empty source_pages
+    with pytest.raises(ValidationError):
+        schemas.DeferredBookItem.model_validate({**item_payload, "source_pages": []})
+
+    # Reject non-positive page number
+    with pytest.raises(ValidationError):
+        schemas.DeferredBookItem.model_validate({**item_payload, "source_pages": [0]})
+
+    # Reject invalid reason literal
+    with pytest.raises(ValidationError):
+        schemas.DeferredBookItem.model_validate({**item_payload, "reason": "unknown_reason"})
+
+    # Reject invalid spoken_signpost_scene_id pattern
+    with pytest.raises(ValidationError):
+        schemas.DeferredBookItem.model_validate(
+            {**item_payload, "spoken_signpost_scene_id": "bad_scene_name"}
+        )
+
+    # Reject extra key under StrictModel
+    with pytest.raises(ValidationError):
+        schemas.DeferredBookItem.model_validate({**item_payload, "unexpected_key": True})
+
+
+def test_pacing_and_learner_profile_v2_defaults() -> None:
+    pacing = schemas.PacingProfile()
+    assert pacing.target_overall_wpm_range == (165, 185)
+    assert pacing.target_active_wpm_range == (175, 205)
+    assert pacing.target_silence_ratio_range == (0.08, 0.14)
+
+    learner = schemas.LearnerProfile()
+    assert learner.preferred_runtime_band_min == (15, 22)

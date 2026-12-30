@@ -758,3 +758,291 @@ def test_multi_beat_none_chunk_spans_slice_sequentially(tmp_path: Path) -> None:
     assert s1_beats[0].chunk_audio_end_s == 2.0
     assert s1_beats[1].chunk_audio_start_s == 2.0
     assert s1_beats[1].chunk_audio_end_s == 4.0
+
+
+# ---------------------------------------------------------------------------
+# 5. V2 4-Beat Shared-Chunk Varied Holds & Strict Caption Boundary Clamp
+# ---------------------------------------------------------------------------
+
+
+def test_assemble_four_beat_shared_chunk_varied_holds_and_captions(tmp_path: Path) -> None:
+    """Real FFmpeg assembly of 4 beats sharing 1 WAV (0.8/1.2/0.8/3.2s holds) + caption clamp."""
+    ws = tmp_path / "ch04_four_beat"
+    ws.mkdir(parents=True)
+    now = datetime(2026, 12, 30, 0, 0, 0, tzinfo=UTC)
+    schemas.save_project_manifest(
+        schemas.ProjectManifest(
+            book_id="evals_for_ai_engineers",
+            chapter_id="ch04_four_beat",
+            chapter_title="Collaborative Evaluation Practices",
+            created_at=now,
+            updated_at=now,
+        ),
+        ws / "project.json",
+    )
+
+    s1_id = "scene_01_stage_and_hook"
+    s2_id = "scene_02_wrap"
+
+    beat_specs = [
+        ("s01_b01", 0.0, 2.0, 0.0, 2.0, 0.8, 2.8, False, "Welcome back to chapter four today."),
+        ("s01_b02", 2.0, 4.0, 2.8, 4.8, 1.2, 6.0, False, "We map three big evaluation questions."),
+        ("s01_b03", 4.0, 6.0, 6.0, 8.0, 0.8, 8.8, False, "Here is Trace twenty three right now."),
+        ("s01_b04", 6.0, 8.0, 8.8, 10.8, 3.2, 14.0, True, "So why did two experts disagree here?"),
+    ]
+
+    sb_s1_beats = [
+        {
+            "beat_id": bid,
+            "tts_chunk_id": "s01_chunk_01",
+            "pedagogical_intent": f"Step {idx + 1}",
+            "audio_track": {
+                "spoken_text": txt,
+                "caption_text": txt,
+                "style_cue": "puzzle",
+                "visual_hold_s": hold,
+                "pause_and_ponder": ponder,
+                "estimated_speech_sec": 2.0,
+            },
+            "visual_track": {
+                "on_screen_text_max_words": 8,
+                "visual_events": [{"trigger": "beat_start", "action": "Animate"}],
+            },
+        }
+        for idx, (bid, _cs, _ce, _ss, _se, hold, _te, ponder, txt) in enumerate(beat_specs)
+    ]
+
+    # Scene 2 ends with a 1-word final caption starting 0.02s before scene end (visual_hold_s=0.0)
+    s2_text = "This first phrase wraps cleanly before the very final word."
+    sb = schemas.DirectorStoryboard.model_validate(
+        {
+            "schema_version": "1.0",
+            "book_id": "evals_for_ai_engineers",
+            "chapter_id": "ch04_four_beat",
+            "lesson_id": "ch04_four_beat_v2",
+            "title": "Chapter 4 V2 Four-Beat Test",
+            "running_example": "Trace #23",
+            "target_duration_sec": 120,
+            "is_vertical_slice": True,
+            "scenes": [
+                {
+                    "scene_id": s1_id,
+                    "scene_index": 1,
+                    "act": "act0_stage_setting",
+                    "title": "Stage Setting & Trace #23",
+                    "chapter_marker_label": "Stage Setting & Trace #23",
+                    "music_mood": "curiosity",
+                    "visual_modality": "manim",
+                    "estimated_duration_sec": 14.0,
+                    "active_palette_keys": ["BLUE"],
+                    "source_grounding": {"source_pages": [55]},
+                    "canvas_entry_state": "blank",
+                    "canvas_exit_state": "trace_split",
+                    "audio_manifest_ref": f"03_audio/{s1_id}_audio_manifest.json",
+                    "beats": sb_s1_beats,
+                },
+                {
+                    "scene_id": s2_id,
+                    "scene_index": 2,
+                    "act": "act2_toy_sandbox",
+                    "title": "Sandbox Wrap",
+                    "chapter_marker_label": "Sandbox Wrap",
+                    "music_mood": "curiosity",
+                    "visual_modality": "manim",
+                    "estimated_duration_sec": 3.0,
+                    "active_palette_keys": ["TEAL"],
+                    "source_grounding": {"source_pages": [56]},
+                    "canvas_entry_state": "trace_split",
+                    "canvas_exit_state": "resolved",
+                    "audio_manifest_ref": f"03_audio/{s2_id}_audio_manifest.json",
+                    "beats": [
+                        {
+                            "beat_id": "s02_b01",
+                            "tts_chunk_id": "s02_chunk_01",
+                            "pedagogical_intent": "Verify strict caption clamp at zero-hold end",
+                            "audio_track": {
+                                "spoken_text": s2_text,
+                                "caption_text": s2_text,
+                                "style_cue": "exposition",
+                                "visual_hold_s": 0.0,
+                                "pause_and_ponder": False,
+                                "estimated_speech_sec": 3.0,
+                            },
+                            "visual_track": {
+                                "on_screen_text_max_words": 8,
+                                "visual_events": [{"trigger": "beat_start", "action": "Resolve"}],
+                            },
+                        }
+                    ],
+                },
+            ],
+        }
+    )
+    schemas.save_json_atomic(ws / "02_pedagogy" / "director_storyboard.json", sb)
+
+    s1_wav_rel = f"03_audio/{s1_id}/1111222233334444.wav"
+    s2_wav_rel = f"03_audio/{s2_id}/5555666677778888.wav"
+    _make_speech_wav_24k(ws / s1_wav_rel, duration_s=8.0, amplitude=0.25, base_freq=195.0)
+    _make_speech_wav_24k(ws / s2_wav_rel, duration_s=3.0, amplitude=0.25, base_freq=205.0)
+
+    s1_manifest = schemas.SceneAudioManifest.model_validate(
+        {
+            "schema_version": "1.0",
+            "scene_id": s1_id,
+            "fps": 30,
+            "sample_rate": 24000,
+            "total_frames": 420,
+            "total_scene_duration_s": 14.0,
+            "beats": [
+                {
+                    "beat_id": bid,
+                    "tts_chunk_id": "s01_chunk_01",
+                    "audio_file": s1_wav_rel,
+                    "style_cue": "puzzle",
+                    "chunk_audio_start_s": cs,
+                    "chunk_audio_end_s": ce,
+                    "chunk_rms_dbfs": -18.0,
+                    "timeline_start_s": ss,
+                    "speech_start_s": ss,
+                    "speech_end_s": se,
+                    "visual_hold_s": hold,
+                    "pause_and_ponder": ponder,
+                    "timeline_end_s": te,
+                    "spoken_text": txt,
+                    "caption_text": txt,
+                    "cues": {},
+                    "words": _word_timings(txt, ss, se),
+                    "caption_words": _caption_words(txt, ss, se),
+                }
+                for bid, cs, ce, ss, se, hold, te, ponder, txt in beat_specs
+            ],
+        }
+    )
+    schemas.save_json_atomic(ws / "03_audio" / f"{s1_id}_audio_manifest.json", s1_manifest)
+
+    # Craft Scene 2 caption_words so the last token starts at 2.98s (< 0.05s from 3.00s end)
+    # after a > CAPTION_GAP_SPLIT_S gap to force a flush of a 1-word cue right at beat_sp_end.
+    s2_toks = s2_text.split()
+    s2_cap_words = [
+        {"text": tok, "start_s": round(0.1 * i, 4), "end_s": round(0.1 * (i + 1), 4)}
+        for i, tok in enumerate(s2_toks[:-1])
+    ]
+    s2_cap_words.append({"text": s2_toks[-1], "start_s": 2.98, "end_s": 3.0})
+
+    s2_manifest = schemas.SceneAudioManifest.model_validate(
+        {
+            "schema_version": "1.0",
+            "scene_id": s2_id,
+            "fps": 30,
+            "sample_rate": 24000,
+            "total_frames": 90,
+            "total_scene_duration_s": 3.0,
+            "beats": [
+                {
+                    "beat_id": "s02_b01",
+                    "tts_chunk_id": "s02_chunk_01",
+                    "audio_file": s2_wav_rel,
+                    "style_cue": "exposition",
+                    "chunk_audio_start_s": 0.0,
+                    "chunk_audio_end_s": 3.0,
+                    "chunk_rms_dbfs": -18.0,
+                    "timeline_start_s": 0.0,
+                    "speech_start_s": 0.0,
+                    "speech_end_s": 3.0,
+                    "visual_hold_s": 0.0,
+                    "pause_and_ponder": False,
+                    "timeline_end_s": 3.0,
+                    "spoken_text": s2_text,
+                    "caption_text": s2_text,
+                    "cues": {},
+                    "words": _word_timings(s2_text, 0.0, 3.0),
+                    "caption_words": s2_cap_words,
+                }
+            ],
+        }
+    )
+    schemas.save_json_atomic(ws / "03_audio" / f"{s2_id}_audio_manifest.json", s2_manifest)
+
+    for sid, dur_s, color in ((s1_id, 14.0, "0x12263A"), (s2_id, 3.0, "0x1E1B3A")):
+        mp4_path = _make_canonical_scene_mp4(
+            ws / "04_scenes" / sid / "final_1080p30.mp4",
+            duration_s=dur_s,
+            color=color,
+        )
+        rm = schemas.RenderMeta.model_validate(
+            {
+                "schema_version": "1.0",
+                "scene_id": sid,
+                "quality": "final_1080p30",
+                "artifact_path": f"04_scenes/{sid}/final_1080p30.mp4",
+                "code_hash": SAMPLE_SHA,
+                "render_input_hash": SAMPLE_SHA,
+                "mp4_sha256": schemas.file_sha256(mp4_path),
+                "color_graded": True,
+                "saturation": 1.30,
+                "stream_spec": {
+                    "codec": "h264",
+                    "profile": "High",
+                    "level": 41,
+                    "width": 1920,
+                    "height": 1080,
+                    "fps": 30.0,
+                    "pix_fmt": "yuv420p",
+                    "video_track_timescale": 30000,
+                    "color_space": "bt709",
+                    "has_audio": False,
+                    "duration_s": dur_s,
+                    "frame_count": round(dur_s * 30),
+                },
+                "geometry_passed": True,
+                "geometry_error_count": 0,
+                "has_timing_overrun": False,
+                "max_overrun_s": 0.0,
+                "contact_sheet_paths": [],
+                "render_wall_s": 1.0,
+            }
+        )
+        schemas.save_json_atomic(ws / "04_scenes" / sid / "render_meta.json", rm)
+
+    _make_music_bed_48k(ws / "03_audio" / "music_bed_48k.wav", duration_s=17.0)
+
+    rc = assemble.main(["--workspace", str(ws), "--quality", "final"])
+    assert rc == 0
+
+    report = json.loads((ws / "05_output" / "assembly_report.json").read_text(encoding="utf-8"))
+    assert report["used_stream_copy"] is True
+    assert report["total_frames"] == 510  # 420 + 90
+    assert abs(report["total_duration_s"] - 17.0) < 1e-4
+
+    # Scene 1 MUST emit 4 independent sample-exact adelay placements (frames 0, 84, 180, 264)
+    s1_placements = report["voice_placements"][0]["placements"]
+    assert len(s1_placements) == 4
+    expected_frames = [0, 84, 180, 264]
+    for placement, exp_frame in zip(s1_placements, expected_frames, strict=True):
+        assert placement["start_frame"] == exp_frame
+        assert placement["adelay_expr"] == f"{exp_frame * 1600}S:all=1"
+    # Shared WAV -> identical gain_db across all 4 beat slices
+    assert len({p["gain_db"] for p in s1_placements}) == 1
+
+    # Verify strict caption window clamping: zero bleed into holds and zero overshoot past 17.0s
+    srt_cues = _parse_srt_cues((ws / "05_output" / "captions.srt").read_text(encoding="utf-8"))
+    assert len(srt_cues) >= 6
+    hold_windows = [(2.0, 2.8), (4.8, 6.0), (8.0, 8.8), (10.8, 14.0)]
+    for start_s, end_s, _lines in srt_cues:
+        assert start_s < end_s
+        assert end_s <= 17.0 + 1e-6, f"Caption cue overshot beat/scene end: {start_s}..{end_s}"
+        assert not (start_s < 14.0 < end_s), f"Cue straddles scene cut: {start_s}..{end_s}"
+        for h_lo, h_hi in hold_windows:
+            assert end_s <= h_lo + 1e-3 or start_s >= h_hi - 1e-3, (
+                f"Cue {start_s}..{end_s} bled into hold window {h_lo}..{h_hi}"
+            )
+    # Final 1-word cue in Scene 2 was pulled back to [16.95, 17.00] instead of overshooting 17.03!
+    assert abs(srt_cues[-1][1] - 17.0) <= 1e-3
+    assert srt_cues[-1][0] >= 16.949
+
+    # Real FFmpeg loudness measurement
+    loudness = _measure_mp4_loudness(ws / "05_output" / "lecture_final.mp4")
+    measured_i = float(loudness["input_i"])
+    measured_tp = float(loudness["input_tp"])
+    assert -15.0 <= measured_i <= -13.0, f"Measured LUFS {measured_i} outside [-15, -13]"
+    assert measured_tp <= -0.9, f"Measured True Peak {measured_tp} > -0.9 dBTP"

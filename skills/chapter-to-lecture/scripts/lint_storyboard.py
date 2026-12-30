@@ -1,16 +1,15 @@
 """Stage 2 deterministic pre-render storyboard linter (`lint_storyboard.py`).
 
-Enforces all 10 deterministic rules (`L01`-`L10`) from ``plan_ingestion_ir.md`` §3.5
-at $0 API cost before Stage 3 TTS synthesis begins:
-  - L01: Schema & Provenance Integrity (`DirectorStoryboard` + `chapter_knowledge.json`)
-  - L02: Empirical 3b1b WPM & Silence Budget (165-185 overall, 185-200 active, 10-15% silence)
-  - L03: Spoken-Math & TTS Tag Hygiene (bans LaTeX, Unicode math, SSML, `<long pause>`, caption leaks)
-  - L04: Forbidden Condescending Language (`obviously`, `clearly`, `trivially`, etc.)
-  - L05: Term Budget (`>= 150` w/term) & Jargon-Free Opening (`act1_hook` first 150w)
-  - L06: 7-Act Inversion & Formalism Gate (no Act-1 formalism/equations, `>= 30%` arrival, monotonic acts)
-  - L07: Goldilocks `tts_chunk_id` (75-150w, contiguous, uniform `style_cue`, `<= 90` RPD, `?` hold guard)
+Enforces all 10 deterministic v2 rules (`L01`-`L10`) at $0 API cost before Stage 3 TTS begins:
+  - L01: Schema, Provenance & 70/30 Distillation (`DirectorStoryboard`, `deferred_to_book[]`, `chapter_knowledge.json`)
+  - L02: Empirical 3b1b WPM, Per-Beat Sanity, Pause-Tier & Silence Budget (165-185 overall, 175-205 active, 8-14% silence)
+  - L03: Spoken-Math, Vocal-Tag Presence & TTS Tag Hygiene (bans LaTeX, Unicode math, SSML, `<long pause>`, caption leaks)
+  - L04: Spoken-Craft Positives & Condescending Language Ban (contractions, sentence length, `?` cadence, no `obviously`, etc.)
+  - L05: Term Budget (`>= 150` w/term) & Opening Framing Cap (`<= 2` terms in first 150w across `OPENING_ACTS`)
+  - L06: Stage-Setting Opening & 7-Act Inversion (`act0_stage_setting`/`act1_hook` formalism/equation ban, `>= 30%` arrival, monotonic acts)
+  - L07: Goldilocks Multi-Beat `tts_chunk_id` (75-150w, contiguous, uniform `style_cue`, warn single-beat `> 95w`, `<= 90` RPD, `?` guard)
   - L08: Audio <-> Visual Anchor & Asset Parity (strict 1:1 `<anchor/>` <-> `anchor:`, asset refs/anchors)
-  - L09: Visual Design, Safe Zone & Copyright Policy (`<= 4` colors, `RESERVED_EMPTY`, `redraw_first`)
+  - L09: Visual Design, Anti-Slide-Deck Caps & Copyright Policy (`<= 4` colors, `RESERVED_EMPTY`, `redraw_first`, HTML card caps & two-tier overlap)
   - L10: TeX-Free Math Dry-Run Gate (`tex2typst` + `typst.compile()` when `math_engine == "typst"`)
 
 CLI usage:
@@ -36,6 +35,7 @@ from schemas import (
     ACT_ORDER,
     ANCHOR_TAG_RE,
     CANONICAL_3B1B_PALETTE,
+    OPENING_ACTS,
     ChapterKnowledge,
     DirectorStoryboard,
     StrictModel,
@@ -63,6 +63,131 @@ _FORBIDDEN_WORDS_RE = re.compile(
 )
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 
+# Explicit conversational contraction allowlist (excludes possessives like "Cohen's" / "Fleiss's")
+_CONTRACTION_RE = re.compile(
+    r"\b(?:"
+    r"(?:don|doesn|didn|can|won|wouldn|shouldn|couldn|isn|aren|wasn|weren|haven|hasn|hadn)['’]t|"
+    r"(?:it|that|there|here|what|who|where|how|let|he|she)['’]s|"
+    r"(?:we|they|you)['’]re|"
+    r"i['’]m|"
+    r"(?:we|you|they|i)['’]ve|"
+    r"(?:we|you|they|it|i|he|she|that)['’]ll|"
+    r"(?:we|you|they|it|i|he|she)['’]d"
+    r")\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?]+(?:\s+|$)")
+
+# Metadata / structural / duplicate keys skipped when counting rendered html_card words
+_SPEC_NON_TEXT_KEYS: frozenset[str] = frozenset(
+    {
+        "anchor_id",
+        "tone",
+        "mode",
+        "role",
+        "style",
+        "kind",
+        "language",
+        "status_dot",
+        "active",
+        "mono",
+        "auto_word_diff",
+        "line_start",
+        "start_line",
+        "end_line",
+        "diff_lines",
+        "substring",  # prevents double-counting turns[].highlight_spans[].substring
+        "highlight_spans",
+    }
+)
+
+_OVERLAP_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "but",
+        "if",
+        "then",
+        "else",
+        "when",
+        "while",
+        "of",
+        "to",
+        "in",
+        "on",
+        "for",
+        "with",
+        "at",
+        "by",
+        "from",
+        "as",
+        "into",
+        "about",
+        "that",
+        "this",
+        "these",
+        "those",
+        "it",
+        "its",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "do",
+        "does",
+        "did",
+        "not",
+        "no",
+        "so",
+        "we",
+        "you",
+        "your",
+        "our",
+        "they",
+        "their",
+        "he",
+        "she",
+        "his",
+        "her",
+        "them",
+        "can",
+        "will",
+        "just",
+        "more",
+        "one",
+        "two",
+        "all",
+        "each",
+        "every",
+        "only",
+        "also",
+        "very",
+        "than",
+        "what",
+        "which",
+        "who",
+        "how",
+        "why",
+        "where",
+        "there",
+        "here",
+        "up",
+        "out",
+        "over",
+        "after",
+        "before",
+    }
+)
+
 _L09_SCHEMA_FIELDS: frozenset[str] = frozenset(
     {
         "bottom_caption_safe_zone",
@@ -71,9 +196,8 @@ _L09_SCHEMA_FIELDS: frozenset[str] = frozenset(
         "active_equation_lines",
     }
 )
-_REQUIRED_FULL_LECTURE_ACTS: frozenset[str] = frozenset(
+_REQUIRED_POST_OPENING_ACTS: frozenset[str] = frozenset(
     {
-        "act1_hook",
         "act2_toy_sandbox",
         "act3_visual_discovery",
         "act4_formalism_reveal",
@@ -98,6 +222,17 @@ class LintMetrics(StrictModel):
     total_chunks: int = 0
     words_per_new_term: float = 0.0
     first_formalism_pct: float | None = None
+    # v2 pedagogy, spoken-craft & anti-slide-deck telemetry
+    block_coverage_ratio: float | None = None
+    deferred_item_count: int = 0
+    short_hold_beat_ratio: float = 0.0
+    contractions_per_100w: float = 0.0
+    vocal_tag_count: int = 0
+    avg_sentence_words: float = 0.0
+    direct_questions_per_4min: float = 0.0
+    manim_card_runtime_ratio: float = 0.0
+    max_consecutive_card_scenes: int = 0
+    max_html_card_words: int = 0
 
 
 class StoryboardLintReport(StrictModel):
@@ -122,6 +257,37 @@ def count_spoken_words(text: str) -> int:
 
 def _tokenize_lower(text: str) -> set[str]:
     return {tok.lower() for tok in _WORD_TOKEN_RE.findall(text)}
+
+
+def _extract_html_card_text(obj: Any) -> str:
+    """Recursively extract rendered text from an ``html_card`` ``asset.spec`` dict."""
+    parts: list[str] = []
+
+    def _walk(val: Any) -> None:
+        if isinstance(val, str):
+            stripped = val.strip()
+            if stripped:
+                parts.append(stripped)
+        elif isinstance(val, dict):
+            for k, v in val.items():
+                if str(k) in _SPEC_NON_TEXT_KEYS:
+                    continue
+                _walk(v)
+        elif isinstance(val, list):
+            for item in val:
+                _walk(item)
+
+    _walk(obj)
+    return " ".join(parts)
+
+
+def _content_tokens(text: str) -> set[str]:
+    """Extract lowercase content-word tokens (>= 3 chars, excluding common stopwords)."""
+    return {
+        tok.lower()
+        for tok in _WORD_TOKEN_RE.findall(text)
+        if len(tok) >= 3 and tok.lower() not in _OVERLAP_STOPWORDS
+    }
 
 
 def _add(
@@ -186,7 +352,7 @@ def _check_l01_provenance(
     storyboard: DirectorStoryboard,
     knowledge: ChapterKnowledge | None,
     findings: list[LintFinding],
-) -> None:
+) -> tuple[float | None, int]:
     expected_indices = list(range(1, len(storyboard.scenes) + 1))
     actual_indices = [s.scene_index for s in storyboard.scenes]
     if actual_indices != expected_indices:
@@ -276,30 +442,167 @@ def _check_l01_provenance(
                         scene_id=scene.scene_id,
                     )
 
+    # Validate deferred_to_book[] references (always enforced, even on vertical slices)
+    page_range = knowledge.source_provenance.printed_page_range if knowledge is not None else None
+    for idx, item in enumerate(storyboard.deferred_to_book):
+        if (
+            item.spoken_signpost_scene_id is not None
+            and item.spoken_signpost_scene_id not in seen_scenes
+        ):
+            _add(
+                findings,
+                "L01",
+                "ERROR",
+                f"deferred_to_book[{idx}] ({item.topic!r}) references unknown "
+                f"spoken_signpost_scene_id {item.spoken_signpost_scene_id!r}.",
+            )
+        if knowledge is not None:
+            for blk_id in item.source_blocks:
+                if blk_id not in ck_blocks:
+                    _add(
+                        findings,
+                        "L01",
+                        "ERROR",
+                        f"deferred_to_book[{idx}] ({item.topic!r}) references dangling "
+                        f"source_blocks entry {blk_id!r} (not in chapter_knowledge.json).",
+                    )
+            if page_range is not None:
+                pg_lo, pg_hi = page_range
+                for pg in item.source_pages:
+                    if not (pg_lo <= pg <= pg_hi):
+                        _add(
+                            findings,
+                            "L01",
+                            "ERROR",
+                            f"deferred_to_book[{idx}] ({item.topic!r}) source_pages contains "
+                            f"page {pg} outside chapter printed_page_range [{pg_lo}, {pg_hi}].",
+                        )
+
+    deferred_item_count = len(storyboard.deferred_to_book)
+    block_coverage_ratio: float | None = None
+    covered_blocks: set[str] = set()
+    if knowledge is not None and ck_blocks:
+        covered_blocks = {
+            blk_id
+            for scene in storyboard.scenes
+            for blk_id in scene.source_grounding.blocks
+            if blk_id in ck_blocks
+        }
+        block_coverage_ratio = len(covered_blocks) / len(ck_blocks)
+
+    # 70/30 Distillation Gate (full lectures with >= 8 chapter blocks)
+    if not storyboard.is_vertical_slice and knowledge is not None and len(ck_blocks) >= 8:
+        if deferred_item_count == 0:
+            if block_coverage_ratio is not None and block_coverage_ratio > 0.85:
+                _add(
+                    findings,
+                    "L01",
+                    "WARNING",
+                    f"Full lecture covers {block_coverage_ratio * 100:.1f}% of chapter blocks "
+                    f"({len(covered_blocks)}/{len(ck_blocks)}) with empty deferred_to_book[]; "
+                    "apply 70/30 textbook distillation and record deferred code/tables/SOPs in "
+                    "deferred_to_book[].",
+                )
+            else:
+                _add(
+                    findings,
+                    "L01",
+                    "WARNING",
+                    f"Full lecture has empty deferred_to_book[] ({len(ck_blocks)} chapter blocks); "
+                    "explicitly document deferred book material in deferred_to_book[] for "
+                    "companion_study_sheet.md parity.",
+                )
+        elif block_coverage_ratio is not None and block_coverage_ratio > 0.90:
+            _add(
+                findings,
+                "L01",
+                "WARNING",
+                f"Full lecture covers {block_coverage_ratio * 100:.1f}% of chapter blocks "
+                f"({len(covered_blocks)}/{len(ck_blocks)} > 90% target); trim secondary blocks "
+                "into deferred_to_book[] to preserve 70/30 distillation.",
+            )
+
+    return block_coverage_ratio, deferred_item_count
+
 
 def _check_l02_pacing(
     storyboard: DirectorStoryboard,
     findings: list[LintFinding],
-) -> tuple[int, float, float, float]:
+) -> tuple[int, float, float, float, float, float]:
     total_words = 0
     total_speech_s = 0.0
     total_silence_s = 0.0
+    total_beats = 0
+    short_hold_beats = 0
     ponder_count = 0
 
     for scene in storyboard.scenes:
         for beat in scene.beats:
-            total_words += count_spoken_words(beat.audio_track.spoken_text)
-            total_speech_s += beat.audio_track.estimated_speech_sec
-            total_silence_s += beat.audio_track.visual_hold_s
+            beat_words = count_spoken_words(beat.audio_track.spoken_text)
+            speech_s = beat.audio_track.estimated_speech_sec
+            hold_s = beat.audio_track.visual_hold_s
+
+            total_words += beat_words
+            total_speech_s += speech_s
+            total_silence_s += hold_s
+            total_beats += 1
+            if hold_s <= 1.2:
+                short_hold_beats += 1
+
+            # Per-beat estimated_speech_sec WPM sanity cross-check (beats >= 15 words)
+            if beat_words >= 15 and speech_s > 0.0:
+                beat_wpm = beat_words / (speech_s / 60.0)
+                if beat_wpm < 110.0 or beat_wpm > 240.0:
+                    _add(
+                        findings,
+                        "L02",
+                        "ERROR",
+                        f"Beat estimated_speech_sec={speech_s:.2f}s for {beat_words} words "
+                        f"implies {beat_wpm:.1f} WPM (outside hard bounds [110, 240]).",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+                elif beat_wpm < 130.0 or beat_wpm > 210.0:
+                    _add(
+                        findings,
+                        "L02",
+                        "WARNING",
+                        f"Beat estimated_speech_sec={speech_s:.2f}s for {beat_words} words "
+                        f"implies {beat_wpm:.1f} WPM (outside target band [130, 210]).",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+
             if beat.audio_track.pause_and_ponder:
                 ponder_count += 1
-                if beat.audio_track.visual_hold_s < 3.0:
+                if hold_s < 3.0:
                     _add(
                         findings,
                         "L02",
                         "ERROR",
                         f"pause_and_ponder=True requires visual_hold_s >= 3.0s "
-                        f"(got {beat.audio_track.visual_hold_s:.2f}s).",
+                        f"(got {hold_s:.2f}s).",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+            else:
+                if hold_s > 3.0:
+                    _add(
+                        findings,
+                        "L02",
+                        "ERROR",
+                        f"Non-ponder beat visual_hold_s={hold_s:.2f}s exceeds 3.0s hard cap; "
+                        "trim hold or mark pause_and_ponder=True.",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+                elif hold_s > 2.0:
+                    _add(
+                        findings,
+                        "L02",
+                        "WARNING",
+                        f"Non-ponder beat visual_hold_s={hold_s:.2f}s exceeds 2.0s recommended "
+                        "cap (use 0.6-1.2s routine, 1.5-2.0s visual reveals).",
                         scene_id=scene.scene_id,
                         beat_id=beat.beat_id,
                     )
@@ -308,54 +611,78 @@ def _check_l02_pacing(
     overall_wpm = (total_words / (total_time_s / 60.0)) if total_time_s > 0 else 0.0
     active_wpm = (total_words / (total_speech_s / 60.0)) if total_speech_s > 0 else 0.0
     silence_ratio = (total_silence_s / total_time_s) if total_time_s > 0 else 0.0
+    short_hold_beat_ratio = (short_hold_beats / total_beats) if total_beats > 0 else 0.0
 
-    # Overall WPM: ERROR outside [150, 200], WARNING outside [165, 185]
-    if overall_wpm < 150.0 or overall_wpm > 200.0:
+    dense = storyboard.pacing_profile.dense_math_mode
+
+    # Overall WPM: ERROR outside [150, 200] ([135, 200] dense), WARNING outside [165, 185] ([150, 180] dense)
+    overall_lo_err = 135.0 if dense else 150.0
+    overall_hi_err = 200.0
+    overall_lo_warn = 150.0 if dense else 165.0
+    overall_hi_warn = 180.0 if dense else 185.0
+    if overall_wpm < overall_lo_err or overall_wpm > overall_hi_err:
         _add(
             findings,
             "L02",
             "ERROR",
-            f"Overall WPM {overall_wpm:.1f} outside hard bounds [150, 200].",
+            f"Overall WPM {overall_wpm:.1f} outside hard bounds "
+            f"[{overall_lo_err:.0f}, {overall_hi_err:.0f}].",
         )
-    elif overall_wpm < 165.0 or overall_wpm > 185.0:
+    elif overall_wpm < overall_lo_warn or overall_wpm > overall_hi_warn:
         _add(
             findings,
             "L02",
             "WARNING",
-            f"Overall WPM {overall_wpm:.1f} outside 3b1b target band [165, 185].",
+            f"Overall WPM {overall_wpm:.1f} outside 3b1b target band "
+            f"[{overall_lo_warn:.0f}, {overall_hi_warn:.0f}].",
         )
 
-    # Active WPM: ERROR outside [165, 220], WARNING outside [185, 200]
-    if active_wpm < 165.0 or active_wpm > 220.0:
+    # Active WPM: ERROR outside [160, 225] ([145, 225] dense), WARNING outside [175, 205] ([160, 200] dense)
+    active_lo_err = 145.0 if dense else 160.0
+    active_hi_err = 225.0
+    active_lo_warn = 160.0 if dense else 175.0
+    active_hi_warn = 200.0 if dense else 205.0
+    if active_wpm < active_lo_err or active_wpm > active_hi_err:
         _add(
             findings,
             "L02",
             "ERROR",
-            f"Active WPM {active_wpm:.1f} outside hard bounds [165, 220].",
+            f"Active WPM {active_wpm:.1f} outside hard bounds "
+            f"[{active_lo_err:.0f}, {active_hi_err:.0f}].",
         )
-    elif active_wpm < 185.0 or active_wpm > 200.0:
+    elif active_wpm < active_lo_warn or active_wpm > active_hi_warn:
         _add(
             findings,
             "L02",
             "WARNING",
-            f"Active WPM {active_wpm:.1f} outside 3b1b target band [185, 200].",
+            f"Active WPM {active_wpm:.1f} outside 3b1b target band "
+            f"[{active_lo_warn:.0f}, {active_hi_warn:.0f}].",
         )
 
-    # Silence ratio: ERROR < 0.08 or > 0.25; WARNING outside [0.10, 0.15] (or 0.18 dense math)
-    upper_warn = 0.18 if storyboard.pacing_profile.dense_math_mode else 0.15
-    if silence_ratio < 0.08 or silence_ratio > 0.25:
+    # Silence ratio: ERROR outside [0.06, 0.20]; WARNING outside [0.08, 0.14] (or 0.16 dense math)
+    upper_warn = 0.16 if dense else 0.14
+    if silence_ratio < 0.06 or silence_ratio > 0.20:
         _add(
             findings,
             "L02",
             "ERROR",
-            f"Silence ratio {silence_ratio:.3f} outside hard bounds [0.08, 0.25].",
+            f"Silence ratio {silence_ratio:.3f} outside hard bounds [0.06, 0.20].",
         )
-    elif silence_ratio < 0.10 or silence_ratio > upper_warn:
+    elif silence_ratio < 0.08 or silence_ratio > upper_warn:
         _add(
             findings,
             "L02",
             "WARNING",
-            f"Silence ratio {silence_ratio:.3f} outside target band [0.10, {upper_warn:.2f}].",
+            f"Silence ratio {silence_ratio:.3f} outside target band [0.08, {upper_warn:.2f}].",
+        )
+
+    if not storyboard.is_vertical_slice and total_beats >= 4 and short_hold_beat_ratio < 0.50:
+        _add(
+            findings,
+            "L02",
+            "WARNING",
+            f"Pause-tier variety too flat: only {short_hold_beat_ratio * 100:.1f}% of beats "
+            f"({short_hold_beats}/{total_beats}) have visual_hold_s <= 1.2s (target >= 50%).",
         )
 
     if not storyboard.is_vertical_slice and ponder_count == 0:
@@ -366,13 +693,21 @@ def _check_l02_pacing(
             "Full lecture has 0 pause_and_ponder beats; add at least one >= 3.0s reflection pause.",
         )
 
-    return total_words, overall_wpm, active_wpm, silence_ratio
+    return total_words, overall_wpm, active_wpm, silence_ratio, short_hold_beat_ratio, total_time_s
 
 
 def _check_l03_l04_text_hygiene(
     storyboard: DirectorStoryboard,
+    total_words: int,
+    total_time_s: float,
     findings: list[LintFinding],
-) -> None:
+) -> tuple[float, int, float, float]:
+    contraction_count = 0
+    vocal_tag_count = 0
+    sentence_word_sum = 0
+    sentence_count = 0
+    total_questions = 0
+
     for scene in storyboard.scenes:
         for beat in scene.beats:
             spoken = beat.audio_track.spoken_text
@@ -389,7 +724,16 @@ def _check_l03_l04_text_hygiene(
                     beat_id=beat.beat_id,
                 )
 
+            vocal_tag_count += len(_VOCAL_TAG_STRIP_RE.findall(spoken))
             stripped = strip_spoken_tags(_LONG_PAUSE_RE.sub(" ", spoken))
+
+            contraction_count += len(_CONTRACTION_RE.findall(stripped))
+            total_questions += stripped.count("?")
+            for sent in _SENTENCE_SPLIT_RE.split(stripped):
+                s_words = len(_WORD_TOKEN_RE.findall(sent))
+                if s_words > 0:
+                    sentence_word_sum += s_words
+                    sentence_count += 1
 
             # Remaining <...> tags (SSML, malformed anchor, non-allowlisted vocal tags)
             bad_tags = _ANY_ANGLE_TAG_RE.findall(stripped)
@@ -485,6 +829,60 @@ def _check_l03_l04_text_hygiene(
                         beat_id=beat.beat_id,
                     )
 
+    contractions_per_100w = (contraction_count / total_words * 100.0) if total_words > 0 else 0.0
+    avg_sentence_words = (sentence_word_sum / sentence_count) if sentence_count > 0 else 0.0
+    duration_min = (total_time_s / 60.0) if total_time_s > 0 else (total_words / 170.0)
+    direct_questions_per_4min = (
+        (total_questions / (duration_min / 4.0)) if duration_min > 0 else 0.0
+    )
+
+    # V2 Positive Spoken-Craft Checks (full lectures >= 1,000 spoken words)
+    if not storyboard.is_vertical_slice and total_words >= 1000:
+        if contractions_per_100w < 0.5:
+            _add(
+                findings,
+                "L04",
+                "WARNING",
+                f"Spoken prose sounds overly formal: {contractions_per_100w:.2f} "
+                "contractions/100 words (< 0.5 target; use natural contractions like "
+                "it's, let's, don't).",
+            )
+        if vocal_tag_count == 0:
+            _add(
+                findings,
+                "L03",
+                "WARNING",
+                "Full lecture has 0 allowlisted vocal tags (<short pause>, <breath>, <chuckle>); "
+                "sprinkle organic micro-pauses for conversational prosody.",
+            )
+        elif (vocal_tag_count / total_words * 100.0) > 6.0:
+            tags_per_100w = vocal_tag_count / total_words * 100.0
+            _add(
+                findings,
+                "L03",
+                "WARNING",
+                f"Excessive vocal tag density: {tags_per_100w:.2f} tags/100 words "
+                "(> 6.0 cap; keep micro-pauses organic).",
+            )
+        if avg_sentence_words > 19.0:
+            _add(
+                findings,
+                "L04",
+                "WARNING",
+                f"Average spoken sentence length is {avg_sentence_words:.1f} words "
+                "(> 19.0 target); break long academic sentences into crisp conversational clauses.",
+            )
+        if direct_questions_per_4min < 1.0:
+            _add(
+                findings,
+                "L04",
+                "WARNING",
+                f"Low listener-engagement cadence: {direct_questions_per_4min:.2f} direct '?' "
+                "questions per 4 min (< 1.0 target; invite the learner with periodic questions).",
+            )
+
+    return contractions_per_100w, vocal_tag_count, avg_sentence_words, direct_questions_per_4min
+
 
 def _check_l05_terms_and_opening(
     storyboard: DirectorStoryboard,
@@ -514,18 +912,25 @@ def _check_l05_terms_and_opening(
             )
 
     cumulative_words = 0
+    opening_early_terms: list[str] = []
+    last_opening_scene_id: str | None = None
     for scene in storyboard.scenes:
-        if scene.act == "act1_hook" and cumulative_words < 150 and scene.new_technical_terms:
-            _add(
-                findings,
-                "L05",
-                "ERROR",
-                f"act1_hook introduces technical terms {scene.new_technical_terms} within the "
-                "first 150 spoken words; keep opening jargon-free.",
-                scene_id=scene.scene_id,
-            )
+        if scene.act in OPENING_ACTS and cumulative_words < 150 and scene.new_technical_terms:
+            opening_early_terms.extend(scene.new_technical_terms)
+            last_opening_scene_id = scene.scene_id
         for beat in scene.beats:
             cumulative_words += count_spoken_words(beat.audio_track.spoken_text)
+
+    if len(opening_early_terms) > 2:
+        _add(
+            findings,
+            "L05",
+            "ERROR",
+            f"Opening acts introduce {len(opening_early_terms)} technical terms "
+            f"{opening_early_terms} within the first 150 spoken words (max 2 plain-English "
+            "framing terms allowed).",
+            scene_id=last_opening_scene_id,
+        )
 
     return words_per_new_term
 
@@ -558,13 +963,13 @@ def _check_l06_act_inversion(
         prev_rank = curr_rank
         prev_act = scene.act
 
-        if scene.act == "act1_hook":
+        if scene.act in OPENING_ACTS:
             if scene.introduces_formalism:
                 _add(
                     findings,
                     "L06",
                     "ERROR",
-                    "act1_hook scene must have introduces_formalism=False.",
+                    f"{scene.act} scene must have introduces_formalism=False.",
                     scene_id=scene.scene_id,
                 )
             for beat in scene.beats:
@@ -573,7 +978,7 @@ def _check_l06_act_inversion(
                         findings,
                         "L06",
                         "ERROR",
-                        "act1_hook beat must have zero display_latex equations.",
+                        f"{scene.act} beat must have zero display_latex equations.",
                         scene_id=scene.scene_id,
                         beat_id=beat.beat_id,
                     )
@@ -606,7 +1011,9 @@ def _check_l06_act_inversion(
             )
 
     if not storyboard.is_vertical_slice:
-        missing_acts = sorted(_REQUIRED_FULL_LECTURE_ACTS - seen_acts)
+        missing_acts = sorted(_REQUIRED_POST_OPENING_ACTS - seen_acts)
+        if not (seen_acts & OPENING_ACTS):
+            missing_acts.insert(0, "act0_stage_setting|act1_hook")
         if missing_acts:
             _add(
                 findings,
@@ -701,6 +1108,17 @@ def _check_l07_chunks(
                     "L07",
                     "WARNING",
                     f"Chunk {cid!r} has {w_chunk} words (outside Goldilocks target [75, 150]).",
+                    scene_id=scene.scene_id,
+                    beat_id=beats[0].beat_id,
+                )
+
+            if len(beats) == 1 and w_chunk > 95:
+                _add(
+                    findings,
+                    "L07",
+                    "WARNING",
+                    f"Chunk {cid!r} is a monolithic single beat ({w_chunk} words > 95); "
+                    "split into 2-4 rhythmic beats sharing one tts_chunk_id.",
                     scene_id=scene.scene_id,
                     beat_id=beats[0].beat_id,
                 )
@@ -857,7 +1275,7 @@ def _check_l09_visual_and_copyright(
     knowledge: ChapterKnowledge | None,
     figure_policy: str,
     findings: list[LintFinding],
-) -> None:
+) -> tuple[float, int, int]:
     for sym, entry in storyboard.symbol_palette.items():
         canonical_hex = CANONICAL_3B1B_PALETTE.get(entry.color_name)
         if canonical_hex and entry.hex.upper() != canonical_hex.upper():
@@ -871,7 +1289,21 @@ def _check_l09_visual_and_copyright(
 
     figures_by_id = {fig.fig_id: fig for fig in knowledge.figures} if knowledge is not None else {}
 
+    total_est_sec = 0.0
+    card_est_sec = 0.0
+    cur_card_run = 0
+    max_consecutive_card_scenes = 0
+    max_html_card_words = 0
+
     for scene in storyboard.scenes:
+        total_est_sec += scene.estimated_duration_sec
+        if scene.visual_modality == "manim_card":
+            card_est_sec += scene.estimated_duration_sec
+            cur_card_run += 1
+            max_consecutive_card_scenes = max(max_consecutive_card_scenes, cur_card_run)
+        else:
+            cur_card_run = 0
+
         if len(scene.active_palette_keys) > 4:
             _add(
                 findings,
@@ -912,6 +1344,56 @@ def _check_l09_visual_and_copyright(
                     f"figure_policy='redraw_first' for {detail}; reconstruct in Manim/D2/HTML/Mpl.",
                     scene_id=scene.scene_id,
                 )
+
+        # V2 Anti-Slide-Deck Checks 1 & 2: html_card word cap & two-tier speech-vs-card overlap
+        for asset in scene.assets:
+            if asset.producer != "html_card":
+                continue
+            card_text = _extract_html_card_text(asset.spec)
+            card_words = len(_WORD_TOKEN_RE.findall(card_text))
+            max_html_card_words = max(max_html_card_words, card_words)
+
+            if card_words > 100:
+                _add(
+                    findings,
+                    "L09",
+                    "ERROR",
+                    f"HTML card {asset.asset_id!r} has {card_words} rendered words "
+                    "(> 100 hard cap; trim to <= 75w scannable shorthand).",
+                    scene_id=scene.scene_id,
+                )
+            elif card_words > 75:
+                _add(
+                    findings,
+                    "L09",
+                    "WARNING",
+                    f"HTML card {asset.asset_id!r} has {card_words} rendered words "
+                    "(> 75 recommended cap; keep cards concise visual shorthand).",
+                    scene_id=scene.scene_id,
+                )
+
+            card_content = _content_tokens(card_text)
+            if len(card_content) >= 12:
+                ref_beats = [
+                    b for b in scene.beats if asset.asset_id in b.visual_track.asset_refs
+                ] or list(scene.beats)
+                spoken_blob = " ".join(
+                    strip_spoken_tags(b.audio_track.spoken_text) for b in ref_beats
+                )
+                spoken_content = _content_tokens(spoken_blob)
+                overlap = len(card_content & spoken_content) / len(card_content)
+                overlap_cap = 0.45 if card_words > 65 else 0.65
+                if overlap > overlap_cap:
+                    tier_label = "dense (> 65w)" if card_words > 65 else "slim (<= 65w)"
+                    _add(
+                        findings,
+                        "L09",
+                        "WARNING",
+                        f"HTML card {asset.asset_id!r} ({card_words}w, {tier_label}) has "
+                        f"{overlap * 100:.0f}% content-word overlap with referencing speech "
+                        f"(> {overlap_cap * 100:.0f}% cap; avoid reading slide cards verbatim).",
+                        scene_id=scene.scene_id,
+                    )
 
         asset_ids = {a.asset_id for a in scene.assets}
         for beat in scene.beats:
@@ -973,6 +1455,39 @@ def _check_l09_visual_and_copyright(
                             beat_id=beat.beat_id,
                         )
 
+    manim_card_runtime_ratio = (card_est_sec / total_est_sec) if total_est_sec > 0 else 0.0
+
+    # V2 Anti-Slide-Deck Check 3: manim_card runtime share (full lectures with >= 3 scenes)
+    if not storyboard.is_vertical_slice and len(storyboard.scenes) >= 3:
+        if manim_card_runtime_ratio > 0.55:
+            _add(
+                findings,
+                "L09",
+                "ERROR",
+                f"manim_card scenes account for {manim_card_runtime_ratio * 100:.1f}% of runtime "
+                "(> 55% hard cap; convert card scenes to native Manim/diagram/chart visuals).",
+            )
+        elif manim_card_runtime_ratio > 0.40:
+            _add(
+                findings,
+                "L09",
+                "WARNING",
+                f"manim_card scenes account for {manim_card_runtime_ratio * 100:.1f}% of runtime "
+                "(> 40% recommended cap; keep majority of lecture in native Manim/diagrams/charts).",
+            )
+
+    # V2 Anti-Slide-Deck Check 4: consecutive manim_card scenes cap (> 2 is ERROR)
+    if max_consecutive_card_scenes > 2:
+        _add(
+            findings,
+            "L09",
+            "ERROR",
+            f"{max_consecutive_card_scenes} consecutive manim_card scenes exceed the "
+            "maximum of 2; interleave native Manim, diagrams, or charts.",
+        )
+
+    return manim_card_runtime_ratio, max_consecutive_card_scenes, max_html_card_words
+
 
 def _check_l10_math_dry_run(
     storyboard: DirectorStoryboard,
@@ -1027,14 +1542,32 @@ def lint_storyboard_data(
             findings=findings,
         )
 
-    _check_l01_provenance(storyboard, knowledge, findings)
-    total_words, overall_wpm, active_wpm, silence_ratio = _check_l02_pacing(storyboard, findings)
-    _check_l03_l04_text_hygiene(storyboard, findings)
+    block_coverage_ratio, deferred_item_count = _check_l01_provenance(
+        storyboard, knowledge, findings
+    )
+    (
+        total_words,
+        overall_wpm,
+        active_wpm,
+        silence_ratio,
+        short_hold_beat_ratio,
+        total_time_s,
+    ) = _check_l02_pacing(storyboard, findings)
+    (
+        contractions_per_100w,
+        vocal_tag_count,
+        avg_sentence_words,
+        direct_questions_per_4min,
+    ) = _check_l03_l04_text_hygiene(storyboard, total_words, total_time_s, findings)
     words_per_new_term = _check_l05_terms_and_opening(storyboard, total_words, findings)
     first_formalism_pct = _check_l06_act_inversion(storyboard, findings)
     total_chunks = _check_l07_chunks(storyboard, findings)
     _check_l08_anchors_and_assets(storyboard, findings)
-    _check_l09_visual_and_copyright(storyboard, knowledge, figure_policy, findings)
+    (
+        manim_card_runtime_ratio,
+        max_consecutive_card_scenes,
+        max_html_card_words,
+    ) = _check_l09_visual_and_copyright(storyboard, knowledge, figure_policy, findings)
     _check_l10_math_dry_run(storyboard, math_engine, findings)
 
     error_count = sum(1 for f in findings if f.severity == "ERROR")
@@ -1051,6 +1584,18 @@ def lint_storyboard_data(
         first_formalism_pct=(
             round(first_formalism_pct, 4) if first_formalism_pct is not None else None
         ),
+        block_coverage_ratio=(
+            round(block_coverage_ratio, 4) if block_coverage_ratio is not None else None
+        ),
+        deferred_item_count=deferred_item_count,
+        short_hold_beat_ratio=round(short_hold_beat_ratio, 4),
+        contractions_per_100w=round(contractions_per_100w, 2),
+        vocal_tag_count=vocal_tag_count,
+        avg_sentence_words=round(avg_sentence_words, 2),
+        direct_questions_per_4min=round(direct_questions_per_4min, 2),
+        manim_card_runtime_ratio=round(manim_card_runtime_ratio, 4),
+        max_consecutive_card_scenes=max_consecutive_card_scenes,
+        max_html_card_words=max_html_card_words,
     )
 
     return StoryboardLintReport(

@@ -61,6 +61,7 @@ LYRIA_COST_PER_TRACK_USD = 0.10
 MOOD_STEMS: tuple[str, ...] = ("curiosity", "build", "derivation", "resolution")
 
 ACT_TO_DEFAULT_MOOD: dict[str, str] = {
+    "act0_stage_setting": "curiosity",
     "act1_hook": "curiosity",
     "act2_toy_sandbox": "curiosity",
     "act3_visual_discovery": "build",
@@ -848,6 +849,28 @@ def main(argv: list[str] | None = None, *, client: Any | None = None) -> int:
     except (RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         print(f"RUNTIME ERROR: {exc}", file=sys.stderr)
         return EXIT_RUNTIME_ERROR
+    except Exception as exc:
+        if _is_gemini_api_error(exc):
+            print(f"GEMINI API ERROR: {exc}", file=sys.stderr)
+            return EXIT_RUNTIME_ERROR
+        raise
+
+
+def _is_gemini_api_error(exc: BaseException) -> bool:
+    """Return True for google-genai Interactions or core APIError hierarchies."""
+    for mod_path, cls_names in (
+        ("google.genai._interactions_errors", ("GeminiNextGenAPIClientError", "APIError")),
+        ("google.genai.errors", ("APIError",)),
+    ):
+        try:
+            mod = __import__(mod_path, fromlist=list(cls_names))
+            for name in cls_names:
+                cls = getattr(mod, name, None)
+                if isinstance(cls, type) and isinstance(exc, cls):
+                    return True
+        except ImportError:
+            pass
+    return False
 
 
 if __name__ == "__main__":

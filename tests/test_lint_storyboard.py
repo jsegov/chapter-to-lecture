@@ -163,16 +163,22 @@ def _make_clean_chapter_knowledge() -> dict[str, Any]:
 
 
 def _make_clean_storyboard() -> dict[str, Any]:
-    """Construct a clean 5-scene full lecture passing ALL 10 rules L01-L10 with 0 errors/warnings.
+    """Construct a clean 5-scene full lecture passing ALL 10 v2 rules L01-L10 with 0 errors/warnings.
 
-    Pacing math (5 scenes x 100 words = 500 words):
-      - Speech time: 5 * 31.2s = 156.0s -> active WPM = 500 / (156/60) = 192.3 WPM (in [185, 200])
-      - Silence time: 4.5 + 4.5 + 4.5 + 4.5 + 4.5 = 22.5s -> total = 178.5s
-      - Silence ratio: 22.5 / 178.5 = 0.1261 (in [0.10, 0.15])
-      - Overall WPM: 500 / (178.5/60) = 168.1 WPM (in [165, 185])
+    Pacing math (5 scenes x 2 beats x 50 words = 500 words, 10 beats total):
+      - Speech time: 10 * 15.6s = 156.0s -> active WPM = 500 / (156/60) = 192.31 WPM (in [175, 205])
+      - Holds:
+          beats[0] = 1.2s across all 5 scenes (5 beats)
+          s02_b02 = 1.2s (6/10 = 60% <= 1.2s >= 50%)
+          s01_b02 = 4.2s (pause_and_ponder=True >= 3.0s)
+          s03_b02 / s04_b02 / s05_b02 = 2.0s (<= 2.0s non-ponder cap)
+      - Silence time: 5*1.2 + 4.2 + 1.2 + 3*2.0 = 17.4s -> total = 173.4s
+      - Silence ratio: 17.4 / 173.4 = 0.1003 (in [0.08, 0.14])
+      - Overall WPM: 500 / (173.4/60) = 173.01 WPM (in [165, 185])
       - New terms: 3 total -> 500 / 3 = 166.7 words/term (>= 150)
-      - Formalism first arrives in scene 4 (60% of runtime >= 30%)
-      - Chunks: 5 chunks of 100 words each (in [75, 150])
+      - Formalism first arrives in scene 4 (60.3% of runtime >= 30%)
+      - Chunks: 5 multi-beat chunks of 100 words each (2 x 50w, in [75, 150])
+      - manim_card runtime share: 36.6 / 173.4 = 21.1% (<= 40%)
     """
 
     def _scene(
@@ -184,14 +190,17 @@ def _make_clean_storyboard() -> dict[str, Any]:
         formalism: bool = False,
         terms: list[str] | None = None,
         ponder: bool = False,
+        b2_hold_s: float = 2.0,
         display_latex: list[dict[str, Any]] | None = None,
         assets: list[dict[str, Any]] | None = None,
         target_asset: str | None = None,
         target_anchor: str | None = None,
         caption_extra: str = "",
     ) -> dict[str, Any]:
-        spoken = _prose_with_words(100, anchor_id=anchor)
-        caption = _prose_with_words(100) + caption_extra
+        spoken_b1 = _prose_with_words(50, anchor_id=anchor)
+        caption_b1 = _prose_with_words(50) + caption_extra
+        spoken_b2 = _prose_with_words(50)
+        caption_b2 = _prose_with_words(50)
         ev_anchor: dict[str, Any] = {
             "trigger": f"anchor:{anchor}",
             "action": f"Highlight {anchor}",
@@ -202,6 +211,10 @@ def _make_clean_storyboard() -> dict[str, Any]:
         if target_anchor:
             ev_anchor["target_anchor"] = target_anchor
 
+        style = "puzzle" if idx == 1 else "exposition"
+        b1_hold_s = 1.2
+        est_dur = round(15.6 + b1_hold_s + 15.6 + b2_hold_s, 2)
+
         return {
             "scene_id": sid,
             "scene_index": idx,
@@ -210,7 +223,7 @@ def _make_clean_storyboard() -> dict[str, Any]:
             "chapter_marker_label": f"{idx}. Scene {idx}",
             "music_mood": "curiosity",
             "visual_modality": "manim_card" if assets else "manim",
-            "estimated_duration_sec": 35.7,
+            "estimated_duration_sec": est_dur,
             "introduces_formalism": formalism,
             "new_technical_terms": terms or [],
             "active_palette_keys": ["P_o", "P_e"],
@@ -228,14 +241,14 @@ def _make_clean_storyboard() -> dict[str, Any]:
                 {
                     "beat_id": f"s{idx:02d}_b01",
                     "tts_chunk_id": f"s{idx:02d}_chunk_01",
-                    "pedagogical_intent": f"Teach step {idx}",
+                    "pedagogical_intent": f"Teach step {idx} part A",
                     "audio_track": {
-                        "spoken_text": spoken,
-                        "caption_text": caption,
-                        "style_cue": "puzzle" if idx == 1 else "exposition",
-                        "visual_hold_s": 4.5,
-                        "pause_and_ponder": ponder,
-                        "estimated_speech_sec": 31.2,
+                        "spoken_text": spoken_b1,
+                        "caption_text": caption_b1,
+                        "style_cue": style,
+                        "visual_hold_s": b1_hold_s,
+                        "pause_and_ponder": False,
+                        "estimated_speech_sec": 15.6,
                     },
                     "visual_track": {
                         "layout_zones": {
@@ -252,7 +265,34 @@ def _make_clean_storyboard() -> dict[str, Any]:
                             ev_anchor,
                         ],
                     },
-                }
+                },
+                {
+                    "beat_id": f"s{idx:02d}_b02",
+                    "tts_chunk_id": f"s{idx:02d}_chunk_01",
+                    "pedagogical_intent": f"Teach step {idx} part B",
+                    "audio_track": {
+                        "spoken_text": spoken_b2,
+                        "caption_text": caption_b2,
+                        "style_cue": style,
+                        "visual_hold_s": b2_hold_s,
+                        "pause_and_ponder": ponder,
+                        "estimated_speech_sec": 15.6,
+                    },
+                    "visual_track": {
+                        "layout_zones": {
+                            "top_header": f"Part {idx}",
+                            "main_stage": target_asset or "Unit square visual",
+                            "bottom_caption_safe_zone": "RESERVED_EMPTY",
+                        },
+                        "on_screen_text_max_words": 10,
+                        "active_equation_lines": 0,
+                        "display_latex": [],
+                        "asset_refs": [target_asset] if target_asset else [],
+                        "visual_events": [
+                            {"trigger": "beat_start", "action": "Advance visual"},
+                        ],
+                    },
+                },
             ],
         }
 
@@ -292,6 +332,7 @@ def _make_clean_storyboard() -> dict[str, Any]:
                 "act1_hook",
                 anchor="spot_card",
                 ponder=True,
+                b2_hold_s=4.2,
                 assets=[
                     {
                         "asset_id": "review_card",
@@ -309,6 +350,7 @@ def _make_clean_storyboard() -> dict[str, Any]:
                 "scene_02_sandbox",
                 "act2_toy_sandbox",
                 anchor="coin_flip",
+                b2_hold_s=1.2,
                 terms=["marginal rate"],
             ),
             _scene(
@@ -316,6 +358,7 @@ def _make_clean_storyboard() -> dict[str, Any]:
                 "scene_03_visual",
                 "act3_visual_discovery",
                 anchor="unit_square",
+                b2_hold_s=2.0,
                 terms=["chance area"],
             ),
             _scene(
@@ -324,6 +367,7 @@ def _make_clean_storyboard() -> dict[str, Any]:
                 "act4_formalism_reveal",
                 anchor="reveal_eq",
                 formalism=True,
+                b2_hold_s=2.0,
                 terms=["Cohen kappa"],
                 display_latex=[
                     {
@@ -339,6 +383,7 @@ def _make_clean_storyboard() -> dict[str, Any]:
                 "scene_05_callback",
                 "act7_synthesis_callback",
                 anchor="wrap_up",
+                b2_hold_s=2.0,
             ),
         ],
     }
@@ -390,8 +435,8 @@ def test_clean_storyboard_passes_strict_and_cli(
     assert payload["error_count"] == 0
     assert payload["warning_count"] == 0
     assert 165.0 <= payload["metrics"]["overall_wpm"] <= 185.0
-    assert 185.0 <= payload["metrics"]["active_wpm"] <= 200.0
-    assert 0.10 <= payload["metrics"]["silence_ratio"] <= 0.15
+    assert 175.0 <= payload["metrics"]["active_wpm"] <= 205.0
+    assert 0.08 <= payload["metrics"]["silence_ratio"] <= 0.14
 
     # Written report matches stdout
     report_file = ws / "02_pedagogy" / "storyboard_lint_report.json"
@@ -423,8 +468,9 @@ def test_l02_wpm_silence_and_pause_and_ponder_failures(tmp_path: Path) -> None:
     # Fast speech & insufficient silence + pause_and_ponder < 3.0s
     sb = _make_clean_storyboard()
     for s in sb["scenes"]:
-        s["beats"][0]["audio_track"]["estimated_speech_sec"] = 20.0  # 300 active WPM
-        s["beats"][0]["audio_track"]["visual_hold_s"] = 0.5  # 2.4% silence + ponder < 3s
+        for b in s["beats"]:
+            b["audio_track"]["estimated_speech_sec"] = 9.0  # 333 active WPM > 225
+            b["audio_track"]["visual_hold_s"] = 0.2  # 2.2% silence < 6% + ponder < 3s
     ws = _setup_workspace(tmp_path, sb)
 
     report = lint_storyboard.lint_storyboard_data(sb, workspace=ws)
@@ -440,16 +486,16 @@ def test_l02_wpm_silence_and_pause_and_ponder_failures(tmp_path: Path) -> None:
 def test_l03_raw_latex_unicode_long_pause_ssml_and_caption_leak(tmp_path: Path) -> None:
     sb = _make_clean_storyboard()
     sb["scenes"][0]["beats"][0]["audio_track"]["spoken_text"] = (
-        _prose_with_words(95, anchor_id="spot_card") + r" compute \frac{a}{b} now."
+        _prose_with_words(45, anchor_id="spot_card") + r" compute \frac{a}{b} now."
     )
     sb["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = (
-        _prose_with_words(95, anchor_id="coin_flip") + " notice κ stays low."
+        _prose_with_words(45, anchor_id="coin_flip") + " notice κ stays low."
     )
     sb["scenes"][2]["beats"][0]["audio_track"]["spoken_text"] = (
-        _prose_with_words(95, anchor_id="unit_square") + " wait <long pause> right here."
+        _prose_with_words(45, anchor_id="unit_square") + " wait <long pause> right here."
     )
     sb["scenes"][3]["beats"][0]["audio_track"]["spoken_text"] = (
-        _prose_with_words(95, anchor_id="reveal_eq") + ' <break time="1s"/> pause now.'
+        _prose_with_words(45, anchor_id="reveal_eq") + ' <break time="1s"/> pause now.'
     )
     sb["scenes"][4]["beats"][0]["audio_track"]["caption_text"] = (
         'Clean text <anchor id="wrap_up"/> leaked tag.'
@@ -479,14 +525,18 @@ def test_l04_forbidden_condescending_words(tmp_path: Path) -> None:
 
 def test_l05_term_budget_and_act1_jargon(tmp_path: Path) -> None:
     sb = _make_clean_storyboard()
-    sb["scenes"][0]["new_technical_terms"] = ["inter-annotator reliability"]
-    sb["scenes"][1]["new_technical_terms"] = ["t1", "t2", "t3", "t4", "t5"]  # 500w / 8 terms < 130
+    sb["scenes"][0]["new_technical_terms"] = [
+        "inter-annotator reliability",
+        "Cohen kappa",
+        "marginal entropy",
+    ]
+    sb["scenes"][1]["new_technical_terms"] = ["t1", "t2", "t3", "t4", "t5"]  # 500w / 10 terms < 130
     ws = _setup_workspace(tmp_path, sb)
 
     report = lint_storyboard.lint_storyboard_data(sb, workspace=ws)
     l05_msgs = [f.message for f in report.findings if f.rule_id == "L05" and f.severity == "ERROR"]
     assert any("Term budget too dense" in m for m in l05_msgs)
-    assert any("act1_hook introduces technical terms" in m for m in l05_msgs)
+    assert any("within the first 150 spoken words" in m for m in l05_msgs)
 
 
 def test_l06_act1_formalism_early_arrival_and_out_of_order_acts(tmp_path: Path) -> None:
@@ -502,7 +552,7 @@ def test_l06_act1_formalism_early_arrival_and_out_of_order_acts(tmp_path: Path) 
 
     # 2. Early formalism arrival (< 30%) + out-of-order acts
     sb2 = _make_clean_storyboard()
-    sb2["scenes"][1]["introduces_formalism"] = True  # arrives at 20% < 30%
+    sb2["scenes"][1]["introduces_formalism"] = True  # arrives at 21.1% < 30%
     sb2["scenes"][2]["act"] = "act4_formalism_reveal"
     sb2["scenes"][3]["act"] = "act3_visual_discovery"  # out of order!
     ws2 = _setup_workspace(tmp_path / "case2", sb2)
@@ -515,23 +565,24 @@ def test_l06_act1_formalism_early_arrival_and_out_of_order_acts(tmp_path: Path) 
 def test_l07_chunk_bounds_mixed_style_contiguity_rpd_and_question_guard(tmp_path: Path) -> None:
     # 1. Chunk < 45w, chunk > 175w, mixed style_cue, closing `?` with < 1.5s hold
     sb = _make_clean_storyboard()
+    sb["scenes"][1]["beats"] = [sb["scenes"][1]["beats"][0]]
     sb["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = _prose_with_words(
         30, anchor_id="coin_flip"
     )
     sb["scenes"][2]["beats"][0]["audio_track"]["spoken_text"] = _prose_with_words(
         185, anchor_id="unit_square"
     )
-    # Add second beat in scene 4 sharing chunk_01 with different style_cue & closing `?`
-    beat2 = copy.deepcopy(sb["scenes"][3]["beats"][0])
-    beat2["beat_id"] = "s04_b02"
-    beat2["audio_track"]["style_cue"] = "wonder"
-    beat2["audio_track"]["spoken_text"] = _prose_with_words(20, anchor_id="second_eq", end_q=True)
-    beat2["audio_track"]["visual_hold_s"] = 0.5
-    beat2["visual_track"]["visual_events"] = [
+    # Add third beat in scene 4 sharing chunk_01 with different style_cue & closing `?`
+    beat3 = copy.deepcopy(sb["scenes"][3]["beats"][0])
+    beat3["beat_id"] = "s04_b03"
+    beat3["audio_track"]["style_cue"] = "wonder"
+    beat3["audio_track"]["spoken_text"] = _prose_with_words(20, anchor_id="second_eq", end_q=True)
+    beat3["audio_track"]["visual_hold_s"] = 0.5
+    beat3["visual_track"]["visual_events"] = [
         {"trigger": "beat_start", "action": "Continue"},
         {"trigger": "anchor:second_eq", "action": "Point"},
     ]
-    sb["scenes"][3]["beats"].append(beat2)
+    sb["scenes"][3]["beats"].append(beat3)
     ws = _setup_workspace(tmp_path / "chunks", sb)
 
     report = lint_storyboard.lint_storyboard_data(sb, workspace=ws)
@@ -687,3 +738,603 @@ def test_cli_exit_codes_for_missing_malformed_and_strict_warnings(tmp_path: Path
     )
     assert p_strict.returncode == 1
     assert json.loads(p_strict.stdout)["passed"] is False
+
+
+# ---------------------------------------------------------------------------
+# V2 Pedagogy, Spoken-Craft & Anti-Slide-Deck Rules (L01, L02, L03/L04, L05, L06, L07, L09)
+# ---------------------------------------------------------------------------
+
+
+def _setup_workspace_with_ck(
+    tmp_path: Path, storyboard: dict[str, Any], ck: dict[str, Any]
+) -> Path:
+    ws = tmp_path / "lectures" / "open_stats_primer" / "ch02_agreement"
+    (ws / "01_ingested").mkdir(parents=True, exist_ok=True)
+    (ws / "02_pedagogy").mkdir(parents=True, exist_ok=True)
+    (ws / "01_ingested" / "chapter_knowledge.json").write_text(
+        json.dumps(ck, indent=2), encoding="utf-8"
+    )
+    (ws / "02_pedagogy" / "director_storyboard.json").write_text(
+        json.dumps(storyboard, indent=2), encoding="utf-8"
+    )
+    return ws
+
+
+def _make_ten_block_knowledge() -> dict[str, Any]:
+    ck = _make_clean_chapter_knowledge()
+    ck["source_provenance"]["printed_page_range"] = [10, 20]
+    ck["sections"][0]["printed_page_span"] = [10, 20]
+    blocks = list(ck["sections"][0]["blocks"])
+    for idx in range(2, 11):
+        blocks.append(
+            {
+                "block_id": f"blk_{idx:03d}",
+                "type": "body",
+                "markdown": f"Chapter block {idx} content.",
+                "equations": [],
+                "figure_refs": [],
+                "provenance": {"printed_pages": [10 + idx - 1]},
+            }
+        )
+    ck["sections"][0]["blocks"] = blocks
+    return ck
+
+
+def test_l01_v2_deferred_to_book_validation_and_70_30_gate(tmp_path: Path) -> None:
+    ck = _make_ten_block_knowledge()
+
+    # 1. Empty deferred_to_book at > 85% coverage (9/10) -> L01 WARNING
+    sb_hi = _make_clean_storyboard()
+    sb_hi["scenes"][0]["source_grounding"]["blocks"] = ["blk_001", "blk_002"]
+    sb_hi["scenes"][1]["source_grounding"]["blocks"] = ["blk_003", "blk_004"]
+    sb_hi["scenes"][2]["source_grounding"]["blocks"] = ["blk_005", "blk_006"]
+    sb_hi["scenes"][3]["source_grounding"]["blocks"] = ["blk_007", "blk_008"]
+    sb_hi["scenes"][4]["source_grounding"]["blocks"] = ["blk_009"]
+    ws_hi = _setup_workspace_with_ck(tmp_path / "hi_empty", sb_hi, ck)
+    r_hi = lint_storyboard.lint_storyboard_data(sb_hi, workspace=ws_hi)
+    assert "L01" in _warning_rules(r_hi)
+    assert "L01" not in _error_rules(r_hi)
+    assert r_hi.metrics.block_coverage_ratio == 0.9
+    assert r_hi.metrics.deferred_item_count == 0
+
+    # 2. Empty deferred_to_book at <= 85% coverage (7/10) -> still L01 WARNING
+    sb_mid = copy.deepcopy(sb_hi)
+    sb_mid["scenes"][3]["source_grounding"]["blocks"] = ["blk_007"]
+    sb_mid["scenes"][4]["source_grounding"]["blocks"] = ["blk_007"]
+    ws_mid = _setup_workspace_with_ck(tmp_path / "mid_empty", sb_mid, ck)
+    r_mid = lint_storyboard.lint_storyboard_data(sb_mid, workspace=ws_mid)
+    assert "L01" in _warning_rules(r_mid)
+    assert r_mid.metrics.block_coverage_ratio == 0.7
+
+    # 3. Populated deferred_to_book at > 90% coverage (10/10) -> L01 WARNING
+    valid_deferred = [
+        {
+            "topic": "Routine Python implementation listing",
+            "source_blocks": ["blk_009", "blk_010"],
+            "source_pages": [18, 19],
+            "reason": "routine_code_or_drill",
+            "spoken_signpost_scene_id": "scene_04_formalism",
+            "spoken_signpost_note": "Direct viewer to pages 18-19 and companion study sheet.",
+            "in_study_sheet": True,
+        }
+    ]
+    sb_all = copy.deepcopy(sb_hi)
+    sb_all["scenes"][4]["source_grounding"]["blocks"] = ["blk_009", "blk_010"]
+    sb_all["deferred_to_book"] = valid_deferred
+    ws_all = _setup_workspace_with_ck(tmp_path / "all_covered", sb_all, ck)
+    r_all = lint_storyboard.lint_storyboard_data(sb_all, workspace=ws_all)
+    assert any(f.rule_id == "L01" and "> 90%" in f.message for f in r_all.findings)
+
+    # 4. Populated deferred_to_book at <= 80% coverage (8/10) -> 0 L01 findings
+    sb_clean = copy.deepcopy(sb_hi)
+    sb_clean["scenes"][4]["source_grounding"]["blocks"] = ["blk_008"]
+    sb_clean["deferred_to_book"] = valid_deferred
+    ws_clean = _setup_workspace_with_ck(tmp_path / "clean_70_30", sb_clean, ck)
+    r_clean = lint_storyboard.lint_storyboard_data(sb_clean, workspace=ws_clean)
+    assert not any(f.rule_id == "L01" for f in r_clean.findings)
+    assert r_clean.metrics.block_coverage_ratio == 0.8
+    assert r_clean.metrics.deferred_item_count == 1
+
+    # 5. Dangling source_blocks, out-of-range source_pages, unknown signpost scene -> L01 ERRORs
+    sb_bad = copy.deepcopy(sb_clean)
+    sb_bad["deferred_to_book"] = [
+        {
+            "topic": "Broken deferred entry",
+            "source_blocks": ["blk_999"],
+            "source_pages": [99],
+            "reason": "sop_or_checklist",
+            "spoken_signpost_scene_id": "scene_99_missing",
+            "spoken_signpost_note": "Points to nonexistent scene, block, and page.",
+            "in_study_sheet": True,
+        }
+    ]
+    ws_bad = _setup_workspace_with_ck(tmp_path / "bad_deferred", sb_bad, ck)
+    r_bad = lint_storyboard.lint_storyboard_data(sb_bad, workspace=ws_bad)
+    l01_errs = [f.message for f in r_bad.findings if f.rule_id == "L01" and f.severity == "ERROR"]
+    assert any("blk_999" in m for m in l01_errs)
+    assert any("99" in m and "printed_page_range" in m for m in l01_errs)
+    assert any("scene_99_missing" in m for m in l01_errs)
+
+    # 6. Vertical slice is exempt from 70/30 warning gate
+    sb_slice = copy.deepcopy(sb_hi)
+    sb_slice["is_vertical_slice"] = True
+    ws_slice = _setup_workspace_with_ck(tmp_path / "slice_exempt", sb_slice, ck)
+    r_slice = lint_storyboard.lint_storyboard_data(sb_slice, workspace=ws_slice)
+    assert "L01" not in _warning_rules(r_slice)
+
+
+def test_l02_v2_non_ponder_hold_caps_pause_variety_beat_wpm_and_silence_band(
+    tmp_path: Path,
+) -> None:
+    # 1. Non-ponder 2.5s -> WARNING; 3.5s -> ERROR
+    sb_hold = _make_clean_storyboard()
+    sb_hold["scenes"][2]["beats"][1]["audio_track"]["visual_hold_s"] = 2.5
+    sb_hold["scenes"][3]["beats"][1]["audio_track"]["visual_hold_s"] = 3.5
+    ws_hold = _setup_workspace(tmp_path / "holds", sb_hold)
+    r_hold = lint_storyboard.lint_storyboard_data(sb_hold, workspace=ws_hold)
+    assert any(
+        f.rule_id == "L02" and f.severity == "WARNING" and "2.0s" in f.message
+        for f in r_hold.findings
+    )
+    assert any(
+        f.rule_id == "L02" and f.severity == "ERROR" and "3.0s hard cap" in f.message
+        for f in r_hold.findings
+    )
+
+    # 2. Pause-tier variety (< 50% beats <= 1.2s) -> WARNING on full lecture, exempt on vertical slice
+    sb_flat = _make_clean_storyboard()
+    for s in sb_flat["scenes"]:
+        for b in s["beats"]:
+            if not b["audio_track"]["pause_and_ponder"]:
+                b["audio_track"]["visual_hold_s"] = 1.8
+    ws_flat = _setup_workspace(tmp_path / "flat", sb_flat)
+    r_flat = lint_storyboard.lint_storyboard_data(sb_flat, workspace=ws_flat)
+    assert any(
+        f.rule_id == "L02" and f.severity == "WARNING" and "Pause-tier variety" in f.message
+        for f in r_flat.findings
+    )
+    assert r_flat.metrics.short_hold_beat_ratio == 0.0
+
+    sb_flat_slice = copy.deepcopy(sb_flat)
+    sb_flat_slice["is_vertical_slice"] = True
+    ws_flat_slice = _setup_workspace(tmp_path / "flat_slice", sb_flat_slice)
+    r_flat_slice = lint_storyboard.lint_storyboard_data(sb_flat_slice, workspace=ws_flat_slice)
+    assert not any("Pause-tier variety" in f.message for f in r_flat_slice.findings)
+
+    # 3. Per-beat WPM: 120 / 220 -> WARNING, 100 / 260 -> ERROR, < 15w beat exempt
+    sb_wpm = _make_clean_storyboard()
+    # 50w / 25.0s = 120 WPM (warn), 50w / 13.636s = 220 WPM (warn)
+    sb_wpm["scenes"][1]["beats"][0]["audio_track"]["estimated_speech_sec"] = 25.0
+    sb_wpm["scenes"][1]["beats"][1]["audio_track"]["estimated_speech_sec"] = 13.636
+    # 50w / 30.0s = 100 WPM (err), 50w / 11.538s = 260 WPM (err)
+    sb_wpm["scenes"][2]["beats"][0]["audio_track"]["estimated_speech_sec"] = 30.0
+    sb_wpm["scenes"][2]["beats"][1]["audio_track"]["estimated_speech_sec"] = 11.538
+    # Short < 15w beat (10w in 2.3s = 261 WPM) MUST be exempt from per-beat WPM error
+    sb_wpm["scenes"][4]["beats"][1]["audio_track"]["spoken_text"] = _prose_with_words(10)
+    sb_wpm["scenes"][4]["beats"][1]["audio_track"]["estimated_speech_sec"] = 2.3
+    ws_wpm = _setup_workspace(tmp_path / "beat_wpm", sb_wpm)
+    r_wpm = lint_storyboard.lint_storyboard_data(sb_wpm, workspace=ws_wpm)
+    beat_warns = [
+        f for f in r_wpm.findings if f.rule_id == "L02" and f.severity == "WARNING" and f.beat_id
+    ]
+    beat_errs = [
+        f for f in r_wpm.findings if f.rule_id == "L02" and f.severity == "ERROR" and f.beat_id
+    ]
+    assert {f.beat_id for f in beat_warns} >= {"s02_b01", "s02_b02"}
+    assert {f.beat_id for f in beat_errs} >= {"s03_b01", "s03_b02"}
+    assert "s05_b02" not in {f.beat_id for f in beat_errs}
+    assert "s05_b02" not in {f.beat_id for f in beat_warns}
+
+    # 4. Silence bands: 0.07 & 0.15 -> WARNING, 0.05 & 0.21 -> ERROR, 0.15 + dense_math -> 0 warns
+    def _sb_with_silence(target_ratio: float, *, dense_math: bool = False) -> dict[str, Any]:
+        sb_s = _make_clean_storyboard()
+        sb_s["pacing_profile"] = {"dense_math_mode": dense_math}
+        # Keep speech = 156.0s -> total_silence = 156 * r / (1 - r)
+        total_sil = 156.0 * target_ratio / (1.0 - target_ratio)
+        ponder_hold = 3.2
+        rem_hold = max(0.1, (total_sil - ponder_hold) / 9.0)
+        for s in sb_s["scenes"]:
+            for b in s["beats"]:
+                if b["audio_track"]["pause_and_ponder"]:
+                    b["audio_track"]["visual_hold_s"] = ponder_hold
+                else:
+                    b["audio_track"]["visual_hold_s"] = round(rem_hold, 4)
+        return sb_s
+
+    for ratio, exp_sev in ((0.07, "WARNING"), (0.15, "WARNING"), (0.05, "ERROR"), (0.21, "ERROR")):
+        sb_r = _sb_with_silence(ratio)
+        ws_r = _setup_workspace(tmp_path / f"sil_{ratio}", sb_r)
+        rep = lint_storyboard.lint_storyboard_data(sb_r, workspace=ws_r)
+        assert any(
+            f.rule_id == "L02" and f.severity == exp_sev and "Silence ratio" in f.message
+            for f in rep.findings
+        ), f"Expected {exp_sev} for silence ratio {ratio}, got {rep.findings}"
+
+    sb_dense = _sb_with_silence(0.15, dense_math=True)
+    ws_dense = _setup_workspace(tmp_path / "sil_dense", sb_dense)
+    rep_dense = lint_storyboard.lint_storyboard_data(sb_dense, workspace=ws_dense)
+    assert not any("Silence ratio" in f.message for f in rep_dense.findings)
+
+
+def test_l03_l04_v2_positive_spoken_craft_full_lecture_and_exemptions(tmp_path: Path) -> None:
+    # Build a >= 1,000-word full lecture (5 scenes x 2 chunks x 2 beats x 55w = 1,100 words)
+    def _build_1100w_lecture(*, conversational: bool, tag_spam: bool = False) -> dict[str, Any]:
+        sb = _make_clean_storyboard()
+        if conversational:
+            # 11-word crisp sentences, contractions, vocal tags, and direct `?`
+            sent_a = "Let's check why it's tricky when reviewers split on one trace?"
+            sent_b = "We don't guess <short pause> because you'll see the pattern fast."
+            sent_c = "That's why raw scores mislead us <breath> before we measure chance."
+            sent_d = "Can we isolate real skill from lucky guesses right here?"
+            sent_e = "Here's our clean visual map showing both rates side by side."
+            base_55 = f"{sent_a} {sent_b} {sent_c} {sent_d} {sent_e}"
+        else:
+            # Stiff academic 28-word sentences, 0 real contractions (only possessives!), 0 tags, 0 `?`
+            stiff_sentence = (
+                "Cohen's coefficient and Fleiss's generalization measure agreement across "
+                "independent reviewers examining structured summaries while comparing observed "
+                "proportions against random chance baselines under heavily imbalanced binary "
+                "classification distributions throughout evaluation."
+            )
+            base_55 = f"{stiff_sentence} {stiff_sentence}"
+
+        if tag_spam:
+            base_55 = (
+                "Let's <short pause> check <breath> why <short pause> it's <chuckle> "
+                "tricky <short pause> here <breath> today <short pause> right now? " + base_55
+            )
+
+        for idx, scene in enumerate(sb["scenes"], start=1):
+            anchor = f"anc_{idx}"
+            b1_template = copy.deepcopy(scene["beats"][0])
+            b2_template = copy.deepcopy(scene["beats"][1])
+            beats = []
+            for c_idx in (1, 2):
+                for b_sub in (1, 2):
+                    b_num = (c_idx - 1) * 2 + b_sub
+                    bt = copy.deepcopy(b1_template if b_num == 1 else b2_template)
+                    bt["beat_id"] = f"s{idx:02d}_b{b_num:02d}"
+                    bt["tts_chunk_id"] = f"s{idx:02d}_chunk_{c_idx:02d}"
+                    spoken = base_55
+                    if b_num == 1:
+                        spoken = f'{base_55} <anchor id="{anchor}"/>'
+                        bt["visual_track"]["visual_events"] = [
+                            {"trigger": "beat_start", "action": "Show"},
+                            {"trigger": f"anchor:{anchor}", "action": "Highlight"},
+                        ]
+                    else:
+                        bt["visual_track"]["visual_events"] = [
+                            {"trigger": "beat_start", "action": "Advance"}
+                        ]
+                    bt["audio_track"]["spoken_text"] = spoken
+                    bt["audio_track"]["caption_text"] = lint_storyboard.strip_spoken_tags(spoken)
+                    w_cnt = lint_storyboard.count_spoken_words(spoken)
+                    bt["audio_track"]["estimated_speech_sec"] = round(w_cnt / (190.0 / 60.0), 2)
+                    is_ponder = idx == 1 and b_num == 4
+                    bt["audio_track"]["pause_and_ponder"] = is_ponder
+                    if is_ponder:
+                        bt["audio_track"]["visual_hold_s"] = 3.6
+                    elif b_num in (1, 3):
+                        bt["audio_track"]["visual_hold_s"] = 1.0
+                    else:
+                        bt["audio_track"]["visual_hold_s"] = 1.8
+                    beats.append(bt)
+            scene["beats"] = beats
+            scene["estimated_duration_sec"] = round(
+                sum(
+                    b["audio_track"]["estimated_speech_sec"] + b["audio_track"]["visual_hold_s"]
+                    for b in beats
+                ),
+                2,
+            )
+        return sb
+
+    # 1. Stiff >= 1,000w lecture triggers all 4 spoken-craft warnings (possessives don't count!)
+    sb_stiff = _build_1100w_lecture(conversational=False)
+    ws_stiff = _setup_workspace(tmp_path / "stiff", sb_stiff)
+    r_stiff = lint_storyboard.lint_storyboard_data(sb_stiff, workspace=ws_stiff)
+    assert r_stiff.metrics.total_words >= 1000
+    assert r_stiff.metrics.contractions_per_100w == 0.0  # Cohen's / Fleiss's excluded!
+    assert r_stiff.metrics.vocal_tag_count == 0
+    assert r_stiff.metrics.avg_sentence_words > 19.0
+    assert r_stiff.metrics.direct_questions_per_4min == 0.0
+
+    l03_warns = [
+        f.message for f in r_stiff.findings if f.rule_id == "L03" and f.severity == "WARNING"
+    ]
+    l04_warns = [
+        f.message for f in r_stiff.findings if f.rule_id == "L04" and f.severity == "WARNING"
+    ]
+    assert any("0 allowlisted vocal tags" in m for m in l03_warns)
+    assert any("contractions/100 words" in m for m in l04_warns)
+    assert any("Average spoken sentence length" in m for m in l04_warns)
+    assert any("questions per 4 min" in m for m in l04_warns)
+
+    # 2. Conversational >= 1,000w lecture passes with 0 L03/L04 warnings
+    sb_conv = _build_1100w_lecture(conversational=True)
+    ws_conv = _setup_workspace(tmp_path / "conv", sb_conv)
+    r_conv = lint_storyboard.lint_storyboard_data(sb_conv, workspace=ws_conv)
+    assert r_conv.metrics.total_words >= 1000
+    assert r_conv.metrics.contractions_per_100w >= 0.5
+    assert r_conv.metrics.vocal_tag_count > 0
+    assert r_conv.metrics.avg_sentence_words <= 19.0
+    assert r_conv.metrics.direct_questions_per_4min >= 1.0
+    assert "L03" not in _warning_rules(r_conv)
+    assert "L04" not in _warning_rules(r_conv)
+
+    # 3. Vocal-tag spam (> 6/100w) triggers L03 WARNING
+    sb_spam = _build_1100w_lecture(conversational=True, tag_spam=True)
+    ws_spam = _setup_workspace(tmp_path / "spam", sb_spam)
+    r_spam = lint_storyboard.lint_storyboard_data(sb_spam, workspace=ws_spam)
+    assert any(
+        f.rule_id == "L03"
+        and f.severity == "WARNING"
+        and "Excessive vocal tag density" in f.message
+        for f in r_spam.findings
+    )
+
+    # 4. Vertical slice >= 1,000w is exempt from all 4 spoken-craft warnings
+    sb_slice = copy.deepcopy(sb_stiff)
+    sb_slice["is_vertical_slice"] = True
+    ws_slice = _setup_workspace(tmp_path / "stiff_slice", sb_slice)
+    r_slice = lint_storyboard.lint_storyboard_data(sb_slice, workspace=ws_slice)
+    assert "L03" not in _warning_rules(r_slice)
+    assert "L04" not in _warning_rules(r_slice)
+
+
+def test_l05_v2_opening_framing_terms_cap(tmp_path: Path) -> None:
+    # 1 or 2 framing terms in act0_stage_setting / act1_hook -> 0 L05 errors
+    sb_ok = _make_clean_storyboard()
+    sb_ok["scenes"][0]["act"] = "act0_stage_setting"
+    sb_ok["scenes"][0]["new_technical_terms"] = ["criteria drift", "rater agreement"]
+    sb_ok["scenes"][1]["new_technical_terms"] = []
+    sb_ok["scenes"][2]["new_technical_terms"] = []
+    ws_ok = _setup_workspace(tmp_path / "two_terms", sb_ok)
+    r_ok = lint_storyboard.lint_storyboard_data(sb_ok, workspace=ws_ok)
+    assert "L05" not in _error_rules(r_ok)
+
+    # 3 framing terms within first 150w across opening acts -> L05 ERROR
+    sb_bad = copy.deepcopy(sb_ok)
+    sb_bad["scenes"][0]["new_technical_terms"] = ["term one", "term two", "term three"]
+    ws_bad = _setup_workspace(tmp_path / "three_terms", sb_bad)
+    r_bad = lint_storyboard.lint_storyboard_data(sb_bad, workspace=ws_bad)
+    assert any(
+        f.rule_id == "L05"
+        and f.severity == "ERROR"
+        and "within the first 150 spoken words" in f.message
+        for f in r_bad.findings
+    )
+
+
+def test_l06_v2_act0_stage_setting_monotonic_and_opening_equivalence(tmp_path: Path) -> None:
+    # 1. Merged opening: act0_stage_setting -> act2 -> act3 -> act4 -> act7 -> 0 L06 errors
+    sb_merged = _make_clean_storyboard()
+    sb_merged["scenes"][0]["act"] = "act0_stage_setting"
+    ws_merged = _setup_workspace(tmp_path / "merged", sb_merged)
+    r_merged = lint_storyboard.lint_storyboard_data(sb_merged, workspace=ws_merged)
+    assert "L06" not in _error_rules(r_merged)
+
+    # 2. Dedicated opening: act0 -> act1 -> act2 -> act3 -> act4 -> act7 -> 0 L06 errors
+    sb_ded = _make_clean_storyboard()
+    scene_act0 = copy.deepcopy(sb_ded["scenes"][0])
+    scene_act0["scene_id"] = "scene_01_stage"
+    scene_act0["act"] = "act0_stage_setting"
+    scene_act0["audio_manifest_ref"] = "03_audio/scene_01_stage_audio_manifest.json"
+    scene_act0["assets"] = []
+    scene_act0["visual_modality"] = "manim"
+    scene_act0["beats"][0]["visual_track"]["asset_refs"] = []
+    scene_act0["beats"][1]["visual_track"]["asset_refs"] = []
+    scene_act0["beats"][0]["visual_track"]["visual_events"] = [
+        {"trigger": "beat_start", "action": "Welcome"},
+        {"trigger": "anchor:stage_open", "action": "Roadmap"},
+    ]
+    scene_act0["beats"][0]["audio_track"]["spoken_text"] = _prose_with_words(
+        50, anchor_id="stage_open"
+    )
+    scene_act0["beats"][0]["beat_id"] = "s00_b01"
+    scene_act0["beats"][1]["beat_id"] = "s00_b02"
+    scene_act0["beats"][0]["tts_chunk_id"] = "s00_chunk_01"
+    scene_act0["beats"][1]["tts_chunk_id"] = "s00_chunk_01"
+    sb_ded["scenes"].insert(0, scene_act0)
+    for idx, s in enumerate(sb_ded["scenes"], start=1):
+        s["scene_index"] = idx
+    ws_ded = _setup_workspace(tmp_path / "dedicated", sb_ded)
+    r_ded = lint_storyboard.lint_storyboard_data(sb_ded, workspace=ws_ded)
+    assert "L06" not in _error_rules(r_ded)
+
+    # 3. act1 -> act0 fails out-of-order
+    sb_ooo = copy.deepcopy(sb_ded)
+    sb_ooo["scenes"][0]["act"] = "act1_hook"
+    sb_ooo["scenes"][1]["act"] = "act0_stage_setting"
+    ws_ooo = _setup_workspace(tmp_path / "ooo", sb_ooo)
+    r_ooo = lint_storyboard.lint_storyboard_data(sb_ooo, workspace=ws_ooo)
+    assert any(
+        f.rule_id == "L06" and f.severity == "ERROR" and "Out-of-order act" in f.message
+        for f in r_ooo.findings
+    )
+
+    # 4. act0_stage_setting with introduces_formalism=True or display_latex -> L06 ERROR
+    sb_form = _make_clean_storyboard()
+    sb_form["scenes"][0]["act"] = "act0_stage_setting"
+    sb_form["scenes"][0]["introduces_formalism"] = True
+    sb_form["scenes"][0]["beats"][0]["visual_track"]["display_latex"] = [{"latex": r"y = 2"}]
+    ws_form = _setup_workspace(tmp_path / "act0_form", sb_form)
+    r_form = lint_storyboard.lint_storyboard_data(sb_form, workspace=ws_form)
+    l06_errs = [f.message for f in r_form.findings if f.rule_id == "L06" and f.severity == "ERROR"]
+    assert any("introduces_formalism=False" in m for m in l06_errs)
+    assert any("zero display_latex" in m for m in l06_errs)
+
+
+def test_l07_v2_monolithic_single_beat_chunk_warning(tmp_path: Path) -> None:
+    # Monolithic single-beat chunk of 105w -> L07 WARNING
+    sb_mono = _make_clean_storyboard()
+    sb_mono["scenes"][1]["beats"] = [sb_mono["scenes"][1]["beats"][0]]
+    sb_mono["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = _prose_with_words(
+        105, anchor_id="coin_flip"
+    )
+    sb_mono["scenes"][1]["beats"][0]["audio_track"]["estimated_speech_sec"] = 33.0
+    ws_mono = _setup_workspace(tmp_path / "mono", sb_mono)
+    r_mono = lint_storyboard.lint_storyboard_data(sb_mono, workspace=ws_mono)
+    assert any(
+        f.rule_id == "L07" and f.severity == "WARNING" and "monolithic single beat" in f.message
+        for f in r_mono.findings
+    )
+
+    # 2-beat chunk of 55w + 55w = 110w -> 0 L07 warnings
+    sb_split = _make_clean_storyboard()
+    sb_split["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = _prose_with_words(
+        55, anchor_id="coin_flip"
+    )
+    sb_split["scenes"][1]["beats"][1]["audio_track"]["spoken_text"] = _prose_with_words(55)
+    ws_split = _setup_workspace(tmp_path / "split", sb_split)
+    r_split = lint_storyboard.lint_storyboard_data(sb_split, workspace=ws_split)
+    assert "L07" not in _warning_rules(r_split)
+
+
+def test_l09_v2_anti_slide_deck_card_words_overlap_runtime_and_consecutive(
+    tmp_path: Path,
+) -> None:
+    # Unique domain vocab distinct from _prose_with_words() to isolate card word count vs overlap
+    card_vocab = [f"metric{i}alpha" for i in range(1, 130)]
+
+    # 1. Card word cap: 80w -> WARNING (metadata keys excluded), 110w -> ERROR
+    sb_80 = _make_clean_storyboard()
+    sb_80["scenes"][0]["assets"][0]["spec"] = {
+        "title": " ".join(card_vocab[:80]),
+        "anchor_id": "ignored_anchor_key_not_counted",
+        "highlight_spans": [
+            {"substring": " ".join(card_vocab[:40]), "tone": "warn", "anchor_id": "hl1"}
+        ],
+    }
+    ws_80 = _setup_workspace(tmp_path / "card80", sb_80)
+    r_80 = lint_storyboard.lint_storyboard_data(sb_80, workspace=ws_80)
+    assert r_80.metrics.max_html_card_words == 80
+    assert any(
+        f.rule_id == "L09" and f.severity == "WARNING" and "80 rendered words" in f.message
+        for f in r_80.findings
+    )
+    assert "L09" not in _error_rules(r_80)
+
+    sb_110 = _make_clean_storyboard()
+    sb_110["scenes"][0]["assets"][0]["spec"] = {"title": " ".join(card_vocab[:110])}
+    ws_110 = _setup_workspace(tmp_path / "card110", sb_110)
+    r_110 = lint_storyboard.lint_storyboard_data(sb_110, workspace=ws_110)
+    assert r_110.metrics.max_html_card_words == 110
+    assert any(
+        f.rule_id == "L09" and f.severity == "ERROR" and "110 rendered words" in f.message
+        for f in r_110.findings
+    )
+
+    # 2. Two-tier speech-vs-card overlap:
+    # (a) Dense card (70w > 65w) at ~51% overlap (> 45%) -> L09 WARNING
+    dense_tokens = card_vocab[:70]
+    sb_dense_ov = _make_clean_storyboard()
+    sb_dense_ov["scenes"][0]["assets"][0]["spec"] = {"body": " ".join(dense_tokens)}
+    # Put 36 of the 70 tokens (~51.4%) into Beat 1+2 speech
+    sb_dense_ov["scenes"][0]["beats"][0]["audio_track"]["spoken_text"] = (
+        " ".join(dense_tokens[:18]) + ' <anchor id="spot_card"/> ' + _prose_with_words(32)
+    )
+    sb_dense_ov["scenes"][0]["beats"][1]["audio_track"]["spoken_text"] = (
+        " ".join(dense_tokens[18:36]) + " " + _prose_with_words(32)
+    )
+    ws_dense_ov = _setup_workspace(tmp_path / "dense_ov", sb_dense_ov)
+    r_dense_ov = lint_storyboard.lint_storyboard_data(sb_dense_ov, workspace=ws_dense_ov)
+    assert any(
+        f.rule_id == "L09" and f.severity == "WARNING" and "content-word overlap" in f.message
+        for f in r_dense_ov.findings
+    )
+
+    # (b) Slim card (50w <= 65w, >= 12 content tokens) at 56% overlap (<= 65%) -> 0 overlap warnings!
+    slim_tokens = card_vocab[:50]
+    sb_slim_ok = _make_clean_storyboard()
+    sb_slim_ok["scenes"][0]["assets"][0]["spec"] = {"body": " ".join(slim_tokens)}
+    sb_slim_ok["scenes"][0]["beats"][0]["audio_track"]["spoken_text"] = (
+        " ".join(slim_tokens[:14]) + ' <anchor id="spot_card"/> ' + _prose_with_words(36)
+    )
+    sb_slim_ok["scenes"][0]["beats"][1]["audio_track"]["spoken_text"] = (
+        " ".join(slim_tokens[14:28]) + " " + _prose_with_words(36)
+    )
+    ws_slim_ok = _setup_workspace(tmp_path / "slim_ok", sb_slim_ok)
+    r_slim_ok = lint_storyboard.lint_storyboard_data(sb_slim_ok, workspace=ws_slim_ok)
+    assert not any("content-word overlap" in f.message for f in r_slim_ok.findings)
+
+    # (c) Slim card (50w <= 65w) at 76% overlap (> 65%) -> L09 WARNING
+    sb_slim_bad = copy.deepcopy(sb_slim_ok)
+    sb_slim_bad["scenes"][0]["beats"][0]["audio_track"]["spoken_text"] = (
+        " ".join(slim_tokens[:19]) + ' <anchor id="spot_card"/> ' + _prose_with_words(31)
+    )
+    sb_slim_bad["scenes"][0]["beats"][1]["audio_track"]["spoken_text"] = (
+        " ".join(slim_tokens[19:38]) + " " + _prose_with_words(31)
+    )
+    ws_slim_bad = _setup_workspace(tmp_path / "slim_bad", sb_slim_bad)
+    r_slim_bad = lint_storyboard.lint_storyboard_data(sb_slim_bad, workspace=ws_slim_bad)
+    assert any(
+        f.rule_id == "L09" and f.severity == "WARNING" and "content-word overlap" in f.message
+        for f in r_slim_bad.findings
+    )
+
+    # 3. manim_card runtime share: 2/5 (~41%) -> WARNING, 3/5 (~61%) -> ERROR; exempt on slice
+    sb_rt_warn = _make_clean_storyboard()
+    sb_rt_warn["scenes"][2]["visual_modality"] = "manim_card"  # non-consecutive (scenes 0 and 2)
+    sb_rt_warn["scenes"][0]["estimated_duration_sec"] = 40.0
+    sb_rt_warn["scenes"][2]["estimated_duration_sec"] = 40.0
+    ws_rt_warn = _setup_workspace(tmp_path / "rt_warn", sb_rt_warn)
+    r_rt_warn = lint_storyboard.lint_storyboard_data(sb_rt_warn, workspace=ws_rt_warn)
+    assert 0.40 < r_rt_warn.metrics.manim_card_runtime_ratio <= 0.55
+    assert any(
+        f.rule_id == "L09" and f.severity == "WARNING" and "manim_card scenes account" in f.message
+        for f in r_rt_warn.findings
+    )
+    assert r_rt_warn.metrics.max_consecutive_card_scenes == 1
+
+    sb_rt_err = copy.deepcopy(sb_rt_warn)
+    sb_rt_err["scenes"][4]["visual_modality"] = (
+        "manim_card"  # scenes 0, 2, 4 (~62% runtime, max run 1)
+    )
+    sb_rt_err["scenes"][4]["estimated_duration_sec"] = 40.0
+    ws_rt_err = _setup_workspace(tmp_path / "rt_err", sb_rt_err)
+    r_rt_err = lint_storyboard.lint_storyboard_data(sb_rt_err, workspace=ws_rt_err)
+    assert r_rt_err.metrics.manim_card_runtime_ratio > 0.55
+    assert any(
+        f.rule_id == "L09" and f.severity == "ERROR" and "manim_card scenes account" in f.message
+        for f in r_rt_err.findings
+    )
+
+    sb_rt_slice = copy.deepcopy(sb_rt_err)
+    sb_rt_slice["is_vertical_slice"] = True
+    ws_rt_slice = _setup_workspace(tmp_path / "rt_slice", sb_rt_slice)
+    r_rt_slice = lint_storyboard.lint_storyboard_data(sb_rt_slice, workspace=ws_rt_slice)
+    assert not any("manim_card scenes account" in f.message for f in r_rt_slice.findings)
+
+    # 4. Consecutive manim_card scenes: 2 -> 0 errors, 3 -> L09 ERROR
+    sb_consec2 = _make_clean_storyboard()
+    sb_consec2["scenes"][1]["visual_modality"] = "manim_card"  # scenes 0, 1
+    sb_consec2["is_vertical_slice"] = True
+    ws_c2 = _setup_workspace(tmp_path / "consec2", sb_consec2)
+    r_c2 = lint_storyboard.lint_storyboard_data(sb_consec2, workspace=ws_c2)
+    assert r_c2.metrics.max_consecutive_card_scenes == 2
+    assert not any("consecutive manim_card" in f.message for f in r_c2.findings)
+
+    sb_consec3 = copy.deepcopy(sb_consec2)
+    sb_consec3["scenes"][2]["visual_modality"] = "manim_card"  # scenes 0, 1, 2
+    ws_c3 = _setup_workspace(tmp_path / "consec3", sb_consec3)
+    r_c3 = lint_storyboard.lint_storyboard_data(sb_consec3, workspace=ws_c3)
+    assert r_c3.metrics.max_consecutive_card_scenes == 3
+    assert any(
+        f.rule_id == "L09" and f.severity == "ERROR" and "consecutive manim_card" in f.message
+        for f in r_c3.findings
+    )
+
+    # 5. d2_diagram with > 100w D2 source is NOT penalized by HTML card word cap
+    sb_d2 = _make_clean_storyboard()
+    sb_d2["scenes"][1]["assets"] = [
+        {
+            "asset_id": "big_flow",
+            "producer": "d2_diagram",
+            "spec": {"d2_source": " ".join(card_vocab[:120])},
+            "expected_anchors": ["node_a"],
+        }
+    ]
+    ws_d2 = _setup_workspace(tmp_path / "d2_exempt", sb_d2)
+    r_d2 = lint_storyboard.lint_storyboard_data(sb_d2, workspace=ws_d2)
+    assert not any("rendered words" in f.message for f in r_d2.findings)
