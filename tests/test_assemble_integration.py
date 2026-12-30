@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "skills" / "chapter-to-lecture" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
@@ -684,3 +686,54 @@ def test_assemble_voice_only_and_ungraded_fallback(tmp_path: Path) -> None:
     assert report["used_stream_copy"] is False
     assert any("color_graded" in r for r in report["fallback_reasons"])
     assert (ws / "05_output" / "lecture_final.mp4").is_file()
+
+
+# ---------------------------------------------------------------------------
+# 4. Runtime `soxr` Resampler Probe & `swr` Fallback (macOS Homebrew FFmpeg)
+# ---------------------------------------------------------------------------
+
+
+def test_detect_soxr_support_and_swr_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fake_fail(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=["ffmpeg"],
+            returncode=234,
+            stdout="",
+            stderr="[SWR] Requested resampling engine is unavailable",
+        )
+
+    monkeypatch.setattr(assemble.subprocess, "run", _fake_fail)
+    assert assemble.detect_soxr_support() is False
+
+    def _fake_ok(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=["ffmpeg"], returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(assemble.subprocess, "run", _fake_ok)
+    assert assemble.detect_soxr_support() is True
+
+    placement = assemble.VoicePlacement(
+        audio_path=tmp_path / "chunk.wav",
+        trim_start_s=0.0,
+        trim_end_s=2.0,
+        gain_db=0.0,
+        start_frame=30,
+        delay_samples=48_000,
+        beat_ids=("s01_b01",),
+    )
+    fg_swr = assemble.build_scene_voice_filtergraph(
+        [placement],
+        target_samples=144_000,
+        use_soxr=False,
+    )
+    assert "aresample=48000," in fg_swr
+    assert "resampler=soxr" not in fg_swr
+    assert "adelay=48000S:all=1" in fg_swr
+
+    fg_soxr = assemble.build_scene_voice_filtergraph(
+        [placement],
+        target_samples=144_000,
+        use_soxr=True,
+    )
+    assert "aresample=48000:resampler=soxr," in fg_soxr

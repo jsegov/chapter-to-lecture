@@ -217,19 +217,33 @@ def _run_cmd(cmd: list[str], *, capture_stderr: bool = True) -> subprocess.Compl
 
 
 def detect_soxr_support() -> bool:
-    """Check whether installed FFmpeg supports ``aresample=resampler=soxr``."""
+    """Check whether installed FFmpeg supports ``aresample=resampler=soxr`` at runtime."""
     try:
         proc = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-h", "filter=aresample"],
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=24000:cl=mono",
+                "-t",
+                "0.01",
+                "-af",
+                "aresample=48000:resampler=soxr",
+                "-f",
+                "null",
+                "-",
+            ],
             capture_output=True,
             text=True,
             check=False,
         )
-        if proc.returncode == 0 and "soxr" in (proc.stdout + proc.stderr).lower():
-            return True
+        return proc.returncode == 0
     except OSError:
         return False
-    return False
 
 
 def _parse_fraction(frac: str) -> float:
