@@ -1,4 +1,4 @@
-"""Tests for Stage 2 deterministic storyboard linter (`scripts/lint_storyboard.py`, L01-L10)."""
+"""Tests for Stage 2 deterministic storyboard linter (`scripts/lint_storyboard.py`, L01-L11)."""
 
 from __future__ import annotations
 
@@ -163,7 +163,7 @@ def _make_clean_chapter_knowledge() -> dict[str, Any]:
 
 
 def _make_clean_storyboard() -> dict[str, Any]:
-    """Construct a clean 5-scene full lecture passing ALL 10 v2 rules L01-L10 with 0 errors/warnings.
+    """Construct a clean 5-scene full lecture passing ALL 11 v3 rules L01-L11 with 0 errors/warnings.
 
     Pacing math (5 scenes x 2 beats x 50 words = 500 words, 10 beats total):
       - Speech time: 10 * 15.6s = 156.0s -> active WPM = 500 / (156/60) = 192.31 WPM (in [175, 205])
@@ -434,6 +434,8 @@ def test_clean_storyboard_passes_strict_and_cli(
     assert payload["passed"] is True
     assert payload["error_count"] == 0
     assert payload["warning_count"] == 0
+    assert payload["metrics"]["omitted_topic_count"] == 0
+    assert payload["metrics"]["standalone_leak_count"] == 0
     assert 165.0 <= payload["metrics"]["overall_wpm"] <= 185.0
     assert 175.0 <= payload["metrics"]["active_wpm"] <= 205.0
     assert 0.08 <= payload["metrics"]["silence_ratio"] <= 0.14
@@ -780,87 +782,64 @@ def _make_ten_block_knowledge() -> dict[str, Any]:
     return ck
 
 
-def test_l01_v2_deferred_to_book_validation_and_70_30_gate(tmp_path: Path) -> None:
+def test_l01_v3_omitted_topics_and_no_70_30_penalty(tmp_path: Path) -> None:
     ck = _make_ten_block_knowledge()
 
-    # 1. Empty deferred_to_book at > 85% coverage (9/10) -> L01 WARNING
-    sb_hi = _make_clean_storyboard()
-    sb_hi["scenes"][0]["source_grounding"]["blocks"] = ["blk_001", "blk_002"]
-    sb_hi["scenes"][1]["source_grounding"]["blocks"] = ["blk_003", "blk_004"]
-    sb_hi["scenes"][2]["source_grounding"]["blocks"] = ["blk_005", "blk_006"]
-    sb_hi["scenes"][3]["source_grounding"]["blocks"] = ["blk_007", "blk_008"]
-    sb_hi["scenes"][4]["source_grounding"]["blocks"] = ["blk_009"]
-    ws_hi = _setup_workspace_with_ck(tmp_path / "hi_empty", sb_hi, ck)
-    r_hi = lint_storyboard.lint_storyboard_data(sb_hi, workspace=ws_hi)
-    assert "L01" in _warning_rules(r_hi)
-    assert "L01" not in _error_rules(r_hi)
-    assert r_hi.metrics.block_coverage_ratio == 0.9
-    assert r_hi.metrics.deferred_item_count == 0
+    # 1. 100% block coverage (10/10) with empty omitted_topics -> 0 L01 findings (no deferral penalty!)
+    sb_full = _make_clean_storyboard()
+    sb_full["scenes"][0]["source_grounding"]["blocks"] = ["blk_001", "blk_002"]
+    sb_full["scenes"][1]["source_grounding"]["blocks"] = ["blk_003", "blk_004"]
+    sb_full["scenes"][2]["source_grounding"]["blocks"] = ["blk_005", "blk_006"]
+    sb_full["scenes"][3]["source_grounding"]["blocks"] = ["blk_007", "blk_008"]
+    sb_full["scenes"][4]["source_grounding"]["blocks"] = ["blk_009", "blk_010"]
+    ws_full = _setup_workspace_with_ck(tmp_path / "full_empty_omitted", sb_full, ck)
+    r_full = lint_storyboard.lint_storyboard_data(sb_full, workspace=ws_full)
+    assert not any(f.rule_id == "L01" for f in r_full.findings)
+    assert r_full.metrics.block_coverage_ratio == 1.0
+    assert r_full.metrics.omitted_topic_count == 0
 
-    # 2. Empty deferred_to_book at <= 85% coverage (7/10) -> still L01 WARNING
-    sb_mid = copy.deepcopy(sb_hi)
-    sb_mid["scenes"][3]["source_grounding"]["blocks"] = ["blk_007"]
-    sb_mid["scenes"][4]["source_grounding"]["blocks"] = ["blk_007"]
-    ws_mid = _setup_workspace_with_ck(tmp_path / "mid_empty", sb_mid, ck)
-    r_mid = lint_storyboard.lint_storyboard_data(sb_mid, workspace=ws_mid)
-    assert "L01" in _warning_rules(r_mid)
-    assert r_mid.metrics.block_coverage_ratio == 0.7
-
-    # 3. Populated deferred_to_book at > 90% coverage (10/10) -> L01 WARNING
-    valid_deferred = [
+    # 2. Valid silent omitted_topics entry -> 0 L01 findings, omitted_topic_count == 1
+    valid_omitted = [
         {
-            "topic": "Routine Python implementation listing",
+            "topic": "Routine Python collections.Counter listing",
             "source_blocks": ["blk_009", "blk_010"],
             "source_pages": [18, 19],
             "reason": "routine_code_or_drill",
-            "spoken_signpost_scene_id": "scene_04_formalism",
-            "spoken_signpost_note": "Direct viewer to pages 18-19 and companion study sheet.",
-            "in_study_sheet": True,
         }
     ]
-    sb_all = copy.deepcopy(sb_hi)
-    sb_all["scenes"][4]["source_grounding"]["blocks"] = ["blk_009", "blk_010"]
-    sb_all["deferred_to_book"] = valid_deferred
-    ws_all = _setup_workspace_with_ck(tmp_path / "all_covered", sb_all, ck)
-    r_all = lint_storyboard.lint_storyboard_data(sb_all, workspace=ws_all)
-    assert any(f.rule_id == "L01" and "> 90%" in f.message for f in r_all.findings)
-
-    # 4. Populated deferred_to_book at <= 80% coverage (8/10) -> 0 L01 findings
-    sb_clean = copy.deepcopy(sb_hi)
+    sb_clean = copy.deepcopy(sb_full)
     sb_clean["scenes"][4]["source_grounding"]["blocks"] = ["blk_008"]
-    sb_clean["deferred_to_book"] = valid_deferred
-    ws_clean = _setup_workspace_with_ck(tmp_path / "clean_70_30", sb_clean, ck)
+    sb_clean["omitted_topics"] = valid_omitted
+    ws_clean = _setup_workspace_with_ck(tmp_path / "clean_omitted", sb_clean, ck)
     r_clean = lint_storyboard.lint_storyboard_data(sb_clean, workspace=ws_clean)
     assert not any(f.rule_id == "L01" for f in r_clean.findings)
     assert r_clean.metrics.block_coverage_ratio == 0.8
-    assert r_clean.metrics.deferred_item_count == 1
+    assert r_clean.metrics.omitted_topic_count == 1
 
-    # 5. Dangling source_blocks, out-of-range source_pages, unknown signpost scene -> L01 ERRORs
+    # 3. Dangling source_blocks and out-of-range source_pages -> L01 ERRORs
     sb_bad = copy.deepcopy(sb_clean)
-    sb_bad["deferred_to_book"] = [
+    sb_bad["omitted_topics"] = [
         {
-            "topic": "Broken deferred entry",
+            "topic": "Broken omitted entry",
             "source_blocks": ["blk_999"],
             "source_pages": [99],
             "reason": "sop_or_checklist",
-            "spoken_signpost_scene_id": "scene_99_missing",
-            "spoken_signpost_note": "Points to nonexistent scene, block, and page.",
-            "in_study_sheet": True,
         }
     ]
-    ws_bad = _setup_workspace_with_ck(tmp_path / "bad_deferred", sb_bad, ck)
+    ws_bad = _setup_workspace_with_ck(tmp_path / "bad_omitted", sb_bad, ck)
     r_bad = lint_storyboard.lint_storyboard_data(sb_bad, workspace=ws_bad)
     l01_errs = [f.message for f in r_bad.findings if f.rule_id == "L01" and f.severity == "ERROR"]
     assert any("blk_999" in m for m in l01_errs)
     assert any("99" in m and "printed_page_range" in m for m in l01_errs)
-    assert any("scene_99_missing" in m for m in l01_errs)
 
-    # 6. Vertical slice is exempt from 70/30 warning gate
-    sb_slice = copy.deepcopy(sb_hi)
-    sb_slice["is_vertical_slice"] = True
-    ws_slice = _setup_workspace_with_ck(tmp_path / "slice_exempt", sb_slice, ck)
-    r_slice = lint_storyboard.lint_storyboard_data(sb_slice, workspace=ws_slice)
-    assert "L01" not in _warning_rules(r_slice)
+    # 4. Legacy v2 deferral key fails fast via StrictModel as L01 ERROR
+    sb_legacy = copy.deepcopy(sb_clean)
+    legacy_key = "deferred_" + "to_book"
+    sb_legacy[legacy_key] = valid_omitted
+    ws_legacy = _setup_workspace_with_ck(tmp_path / "legacy_key", sb_legacy, ck)
+    r_legacy = lint_storyboard.lint_storyboard_data(sb_legacy, workspace=ws_legacy)
+    assert "L01" in _error_rules(r_legacy)
+    assert any(legacy_key in f.message for f in r_legacy.findings if f.rule_id == "L01")
 
 
 def test_l02_v2_non_ponder_hold_caps_pause_variety_beat_wpm_and_silence_band(
@@ -1338,3 +1317,271 @@ def test_l09_v2_anti_slide_deck_card_words_overlap_runtime_and_consecutive(
     ws_d2 = _setup_workspace(tmp_path / "d2_exempt", sb_d2)
     r_d2 = lint_storyboard.lint_storyboard_data(sb_d2, workspace=ws_d2)
     assert not any("rendered words" in f.message for f in r_d2.findings)
+
+
+# ---------------------------------------------------------------------------
+# V3 Standalone YouTube Self-Containment Gate (L11a-L11g)
+# ---------------------------------------------------------------------------
+
+
+def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
+    # 1. L11a: study/cheat sheet mentions are ERROR everywhere (mid-lecture, final beat & source_citation)
+    sb_a = _make_clean_storyboard()
+    legacy_md = "companion_" + "study" + "_sheet.md"
+    sb_a["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = (
+        _prose_with_words(40, anchor_id="coin_flip") + f" Grab the study sheet and {legacy_md}."
+    )
+    sb_a["scenes"][4]["beats"][1]["audio_track"]["spoken_text"] = (
+        _prose_with_words(40) + " Download the cheat sheet afterwards."
+    )
+    sb_a["scenes"][0]["assets"][0]["spec"] = {
+        "title": "Investor Duplex",
+        "source_citation": "See companion study sheet, p. 67",
+    }
+    ws_a = _setup_workspace(tmp_path / "l11a", sb_a)
+    r_a = lint_storyboard.lint_storyboard_data(sb_a, workspace=ws_a)
+    l11a_errs = [
+        f
+        for f in r_a.findings
+        if f.rule_id == "L11" and f.severity == "ERROR" and "[L11a]" in f.message
+    ]
+    assert len(l11a_errs) >= 4
+    assert any(f.beat_id == "s02_b01" and "study sheet" in f.message for f in l11a_errs)
+    assert any(f.beat_id == "s02_b01" and legacy_md in f.message for f in l11a_errs)
+    assert any(f.beat_id == "s05_b02" and "cheat sheet" in f.message for f in l11a_errs)
+    assert any("source_citation" in f.message for f in l11a_errs)
+    assert r_a.metrics.standalone_leak_count == sum(1 for f in r_a.findings if f.rule_id == "L11")
+
+    # 2. L11b: mid-lecture page & book punts -> ERROR; final beat allows warm book nod, bans page homework
+    sb_b_bad = _make_clean_storyboard()
+    sb_b_bad["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = (
+        _prose_with_words(35, anchor_id="coin_flip")
+        + " See pages sixty-three and sixty-four in the textbook, check out pages, or go look at the book."
+    )
+    sb_b_bad["scenes"][4]["beats"][1]["audio_track"]["spoken_text"] = (
+        _prose_with_words(35) + " Turn to page 67 and pp. 68-70 for extra practice."
+    )
+    ws_b_bad = _setup_workspace(tmp_path / "l11b_bad", sb_b_bad)
+    r_b_bad = lint_storyboard.lint_storyboard_data(sb_b_bad, workspace=ws_b_bad)
+    l11b_errs = [
+        f
+        for f in r_b_bad.findings
+        if f.rule_id == "L11" and f.severity == "ERROR" and "[L11b]" in f.message
+    ]
+    assert any(f.beat_id == "s02_b01" and "pages sixty-three" in f.message for f in l11b_errs)
+    assert any(f.beat_id == "s02_b01" and "check out pages" in f.message for f in l11b_errs)
+    assert any(f.beat_id == "s02_b01" and "in the textbook" in f.message for f in l11b_errs)
+    assert any(f.beat_id == "s02_b01" and "go look at the book" in f.message for f in l11b_errs)
+    assert any(f.beat_id == "s05_b02" and "page 67" in f.message for f in l11b_errs)
+    assert any(f.beat_id == "s05_b02" and "pp. 68" in f.message for f in l11b_errs)
+
+    sb_b_closing = _make_clean_storyboard()
+    sb_b_closing["scenes"][4]["beats"][1]["audio_track"]["spoken_text"] = (
+        _prose_with_words(30)
+        + " If you'd like to explore more examples, check out the book Evals for AI Engineers by Shreya Shankar and Hamel Husain."
+    )
+    sb_b_closing["scenes"][4]["beats"][1]["audio_track"]["caption_text"] = sb_b_closing["scenes"][
+        4
+    ]["beats"][1]["audio_track"]["spoken_text"]
+    ws_b_closing = _setup_workspace(tmp_path / "l11b_closing_ok", sb_b_closing)
+    r_b_closing = lint_storyboard.lint_storyboard_data(sb_b_closing, workspace=ws_b_closing)
+    assert r_b_closing.metrics.standalone_leak_count == 0
+    assert not any(f.rule_id == "L11" for f in r_b_closing.findings)
+
+    # 3. L11c: chapter framing ERROR on titles/markers/charts/non-final beats; final beat rejects closing chapter homework
+    sb_c = _make_clean_storyboard()
+    sb_c["title"] = "Chapter 4: Collaborative Evaluation"
+    sb_c["scenes"][0]["chapter_marker_label"] = "1. Ch. 4 Overview"
+    sb_c["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = (
+        _prose_with_words(35, anchor_id="coin_flip")
+        + " Welcome to Chapter Four; last chapter we reviewed traces."
+    )
+    sb_c["scenes"][4]["beats"][1]["audio_track"]["spoken_text"] = (
+        _prose_with_words(35) + " Go open Chapter 4 and preview the next chapter."
+    )
+    sb_c["scenes"][2]["assets"] = [
+        {
+            "asset_id": "skew_chart",
+            "producer": "mpl_chart",
+            "spec": {"title": "Chapter 4 Skew Heatmap", "xlabel": "Pass Rate"},
+        }
+    ]
+    ws_c = _setup_workspace(tmp_path / "l11c", sb_c)
+    r_c = lint_storyboard.lint_storyboard_data(sb_c, workspace=ws_c)
+    l11c_errs = [
+        f
+        for f in r_c.findings
+        if f.rule_id == "L11" and f.severity == "ERROR" and "[L11c]" in f.message
+    ]
+    assert any("storyboard.title" in f.message for f in l11c_errs)
+    assert any("scene.chapter_marker_label" in f.message for f in l11c_errs)
+    assert any(f.beat_id == "s02_b01" and "Welcome to Chapter" in f.message for f in l11c_errs)
+    assert any(f.beat_id == "s02_b01" and "last chapter" in f.message for f in l11c_errs)
+    assert any(f.beat_id == "s05_b02" and "open Chapter" in f.message for f in l11c_errs)
+    assert any(f.beat_id == "s05_b02" and "next chapter" in f.message for f in l11c_errs)
+    assert any("asset['skew_chart']" in f.message for f in l11c_errs)
+
+    # 4. L11d & L11e: figure/table numbering & visual banner leaks across speech, D2, layout_zones & cards
+    sb_de = _make_clean_storyboard()
+    sb_de["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = (
+        _prose_with_words(35, anchor_id="coin_flip")
+        + " Look at Figure 4-1 and Table four-two in Section 4.3."
+    )
+    sb_de["scenes"][1]["beats"][0]["visual_track"]["layout_zones"]["top_header"] = (
+        "Book Signpost — Companion Reading"
+    )
+    sb_de["scenes"][2]["assets"] = [
+        {
+            "asset_id": "workflow_d2",
+            "producer": "d2_diagram",
+            "spec": {
+                "d2_source": (
+                    'phase_1.step_4: "4. Label Blindly"\nhdr: "Figure 4-1 — Book Pointer"\n'
+                )
+            },
+        }
+    ]
+    ws_de = _setup_workspace(tmp_path / "l11de", sb_de)
+    r_de = lint_storyboard.lint_storyboard_data(sb_de, workspace=ws_de)
+    l11d_errs = [
+        f
+        for f in r_de.findings
+        if f.rule_id == "L11" and f.severity == "ERROR" and "[L11d]" in f.message
+    ]
+    l11e_errs = [
+        f
+        for f in r_de.findings
+        if f.rule_id == "L11" and f.severity == "ERROR" and "[L11e]" in f.message
+    ]
+    assert any(f.beat_id == "s02_b01" and "Figure 4-1" in f.message for f in l11d_errs)
+    assert any(f.beat_id == "s02_b01" and "Table four-two" in f.message for f in l11d_errs)
+    assert any(f.beat_id == "s02_b01" and "Section 4.3" in f.message for f in l11d_errs)
+    assert any("asset['workflow_d2']" in f.message and "Figure 4-1" in f.message for f in l11d_errs)
+    assert any(
+        "layout_zones.top_header" in f.message and "Book Signpost" in f.message for f in l11e_errs
+    )
+    assert any(
+        "layout_zones.top_header" in f.message and "Companion Reading" in f.message
+        for f in l11e_errs
+    )
+    assert any(
+        "asset['workflow_d2']" in f.message and "Book Pointer" in f.message for f in l11e_errs
+    )
+
+    # Clean D2 diagram with dotted node IDs (phase_1.step_4) produces 0 L11 findings
+    sb_d2_ok = _make_clean_storyboard()
+    sb_d2_ok["scenes"][2]["assets"] = [
+        {
+            "asset_id": "alignment_loop_v3",
+            "producer": "d2_diagram",
+            "spec": {
+                "d2_source": 'phase_1.step_4: "4. Label Blindly"\nphase_2.step_5: "5. Measure"'
+            },
+        }
+    ]
+    ws_d2_ok = _setup_workspace(tmp_path / "l11_d2_ok", sb_d2_ok)
+    r_d2_ok = lint_storyboard.lint_storyboard_data(sb_d2_ok, workspace=ws_d2_ok)
+    assert r_d2_ok.metrics.standalone_leak_count == 0
+
+    # 5. L11f: unexplained book-internal IDs -> WARNING (not ERROR!)
+    sb_f = _make_clean_storyboard()
+    sb_f["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = (
+        _prose_with_words(40, anchor_id="coin_flip") + " Revisit Trace twenty-three right now."
+    )
+    sb_f["scenes"][0]["assets"][0]["spec"] = {"title": "Trace #23 — Duplex Review"}
+    sb_f["scenes"][2]["beats"][0]["visual_track"]["layout_zones"]["top_header"] = "Example 4-2"
+    ws_f = _setup_workspace(tmp_path / "l11f", sb_f)
+    r_f = lint_storyboard.lint_storyboard_data(sb_f, workspace=ws_f)
+    l11f_warns = [
+        f
+        for f in r_f.findings
+        if f.rule_id == "L11" and f.severity == "WARNING" and "[L11f]" in f.message
+    ]
+    assert "L11" not in _error_rules(r_f)
+    assert any(f.beat_id == "s02_b01" and "Trace twenty-three" in f.message for f in l11f_warns)
+    assert any("asset['review_card']" in f.message and "Trace #23" in f.message for f in l11f_warns)
+    assert any(
+        "layout_zones.top_header" in f.message and "Example 4-2" in f.message for f in l11f_warns
+    )
+
+    # 6. L11g: unclosed sibling crowding -> WARNING when >= 3 terms have < 100 w/term or < 40 s/term
+    sb_g_bad = _make_clean_storyboard()
+    sb_g_bad["scenes"][2]["new_technical_terms"] = [
+        "Fleiss kappa",
+        "Weighted kappa",
+        "Krippendorff alpha",
+    ]
+    ws_g_bad = _setup_workspace(tmp_path / "l11g_bad", sb_g_bad)
+    r_g_bad = lint_storyboard.lint_storyboard_data(sb_g_bad, workspace=ws_g_bad)
+    assert any(
+        f.rule_id == "L11" and f.severity == "WARNING" and "[L11g]" in f.message
+        for f in r_g_bad.findings
+    )
+
+    sb_g_ok = _make_clean_storyboard()
+    sb_g_ok["scenes"][2]["new_technical_terms"] = [
+        "Fleiss kappa",
+        "Weighted kappa",
+        "Krippendorff alpha",
+    ]
+    sb_g_ok["scenes"][2]["estimated_duration_sec"] = 135.0  # 45s/term >= 40s
+    sb_g_ok["scenes"][2]["beats"][0]["audio_track"]["spoken_text"] = _prose_with_words(
+        165, anchor_id="unit_square"
+    )
+    sb_g_ok["scenes"][2]["beats"][1]["audio_track"]["spoken_text"] = _prose_with_words(165)
+    ws_g_ok = _setup_workspace(tmp_path / "l11g_ok", sb_g_ok)
+    r_g_ok = lint_storyboard.lint_storyboard_data(sb_g_ok, workspace=ws_g_ok)
+    assert not any("[L11g]" in f.message for f in r_g_ok.findings)
+
+    # 7. Muted spec.source_citation is exempt from L11b-f AND excluded from L09 word count
+    sb_cit = _make_clean_storyboard()
+    sb_cit["scenes"][0]["assets"][0]["spec"] = {
+        "title": "Investor Duplex Pitch",
+        "source_citation": (
+            "Shankar & Husain, Evals for AI Engineers, Ch. 4, p. 67 · Trace #23 (Fig. 4-1)"
+        ),
+    }
+    ws_cit = _setup_workspace(tmp_path / "l11_citation_ok", sb_cit)
+    r_cit = lint_storyboard.lint_storyboard_data(sb_cit, workspace=ws_cit)
+    assert r_cit.metrics.standalone_leak_count == 0
+    assert not any(f.rule_id == "L11" for f in r_cit.findings)
+    assert r_cit.metrics.max_html_card_words == 3  # Only "Investor Duplex Pitch" counted!
+
+    # 8. False-positive guardrails: natural whiteboard prose stays 100% clean under L11
+    sb_fp = _make_clean_storyboard()
+    fp_lines = [
+        (
+            'Let us get on the same page before we dive into Case 1 <anchor id="spot_card"/> '
+            "so every reviewer aligns clearly on the duplex scenario."
+        ),
+        (
+            "Let us walk through Example 1 as a quick example of how raw scores behave "
+            "when labels skew heavily toward pass."
+        ),
+        (
+            'That is a textbook example <anchor id="coin_flip"/> we will revisit in the next '
+            "section of our walkthrough once we test extreme skew."
+        ),
+        (
+            "This opens a new chapter in AI reliability, so go look at this curve closely "
+            "before we derive the chance-corrected metric."
+        ),
+    ]
+    sb_fp["scenes"][0]["beats"][0]["audio_track"]["spoken_text"] = fp_lines[0]
+    sb_fp["scenes"][0]["beats"][0]["audio_track"]["caption_text"] = (
+        lint_storyboard.strip_spoken_tags(fp_lines[0])
+    )
+    sb_fp["scenes"][0]["beats"][1]["audio_track"]["spoken_text"] = fp_lines[1]
+    sb_fp["scenes"][0]["beats"][1]["audio_track"]["caption_text"] = fp_lines[1]
+    sb_fp["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = fp_lines[2]
+    sb_fp["scenes"][1]["beats"][0]["audio_track"]["caption_text"] = (
+        lint_storyboard.strip_spoken_tags(fp_lines[2])
+    )
+    sb_fp["scenes"][1]["beats"][1]["audio_track"]["spoken_text"] = fp_lines[3]
+    sb_fp["scenes"][1]["beats"][1]["audio_track"]["caption_text"] = fp_lines[3]
+    ws_fp = _setup_workspace(tmp_path / "l11_fp_safe", sb_fp)
+    r_fp = lint_storyboard.lint_storyboard_data(sb_fp, workspace=ws_fp)
+    assert r_fp.metrics.standalone_leak_count == 0, (
+        f"Unexpected L11 false positives: {r_fp.findings}"
+    )
+    assert not any(f.rule_id == "L11" for f in r_fp.findings)

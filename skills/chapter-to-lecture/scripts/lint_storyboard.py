@@ -1,7 +1,7 @@
 """Stage 2 deterministic pre-render storyboard linter (`lint_storyboard.py`).
 
-Enforces all 10 deterministic v2 rules (`L01`-`L10`) at $0 API cost before Stage 3 TTS begins:
-  - L01: Schema, Provenance & 70/30 Distillation (`DirectorStoryboard`, `deferred_to_book[]`, `chapter_knowledge.json`)
+Enforces all 11 deterministic v3 rules (`L01`-`L11`) at $0 API cost before Stage 3 TTS begins:
+  - L01: Schema, Provenance & Silent `omitted_topics[]` Ref Integrity (`DirectorStoryboard`, `omitted_topics[]`, `chapter_knowledge.json`)
   - L02: Empirical 3b1b WPM, Per-Beat Sanity, Pause-Tier & Silence Budget (165-185 overall, 175-205 active, 8-14% silence)
   - L03: Spoken-Math, Vocal-Tag Presence & TTS Tag Hygiene (bans LaTeX, Unicode math, SSML, `<long pause>`, caption leaks)
   - L04: Spoken-Craft Positives & Condescending Language Ban (contractions, sentence length, `?` cadence, no `obviously`, etc.)
@@ -11,6 +11,7 @@ Enforces all 10 deterministic v2 rules (`L01`-`L10`) at $0 API cost before Stage
   - L08: Audio <-> Visual Anchor & Asset Parity (strict 1:1 `<anchor/>` <-> `anchor:`, asset refs/anchors)
   - L09: Visual Design, Anti-Slide-Deck Caps & Copyright Policy (`<= 4` colors, `RESERVED_EMPTY`, `redraw_first`, HTML card caps & two-tier overlap)
   - L10: TeX-Free Math Dry-Run Gate (`tex2typst` + `typst.compile()` when `math_engine == "typst"`)
+  - L11: Standalone YouTube Self-Containment Gate (zero handout/study-sheet mentions, zero mid-lecture book/page/chapter/figure punts, internal IDs guard, unclosed sibling crowding guard, optional closing credit & muted `source_citation` allowances)
 
 CLI usage:
     python lint_storyboard.py --workspace <chapter_dir> [--strict] [--json]
@@ -78,6 +79,88 @@ _CONTRACTION_RE = re.compile(
 )
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?]+(?:\s+|$)")
 
+_SPOKEN_NUM_PAT = (
+    r"(?:"
+    r"\d+"
+    r"|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+    r"(?:[-\s](?:one|two|three|four|five|six|seven|eight|nine))?"
+    r"|(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
+    r"|(?:one|two|three|four|five|six|seven|eight|nine)"
+    r")"
+)
+
+# L11a: Study-sheet / companion-handout mentions — ERROR EVERYWHERE (incl. final beat & source_citation)
+_L11_HANDOUT_SHEET_RE = re.compile(
+    r"\b(?:(?:companion|reference|handout|printable)\s+)?(?:study|cheat)\s+sheets?\b"
+    r"|\b(?:companion[_-])?(?:study|cheat)[_-]sheets?(?:\.md)?\b",
+    re.IGNORECASE,
+)
+
+# L11b (part 1): Page-number homework — ERROR EVERYWHERE (even final beat; exempt ONLY in spec.source_citation)
+_L11_PAGE_REF_RE = re.compile(
+    rf"\b(?:pages?\s+{_SPOKEN_NUM_PAT}\b"
+    r"|pp?\.\s*\d+\b"
+    r"|(?:read|open|check(?:\s+out)?|see|consult|turn\s+to)\s+(?:those|these|the)\s+pages?\b"
+    r"|check\s+out\s+pages?\b)",
+    re.IGNORECASE,
+)
+
+# L11b (part 2): Mid-lecture book-buddy punts — ERROR on all beats EXCEPT final beat of final scene
+_L11_BOOK_PUNT_RE = re.compile(
+    r"\b(?:"
+    r"(?:in|from|inside|throughout)\s+the\s+(?:whole\s+)?(?:book|textbook)"
+    r"|(?:open|read|check(?:\s+out)?|grab|consult|see)\s+the\s+(?:book|textbook)"
+    r"|the\s+textbook(?:'s|’s)?"
+    r"|book\s+(?:pointer|signpost|co-pilot|copilot|handoff|companion|homework)"
+    r"|textbook\s+(?:co-pilot|copilot|handoff|formula|adjectives|listing|table|exercise|exercises)"
+    r"|go\s+look\s+(?:at|up)\s+(?:the\s+)?(?:book|chapter|pages?|table|figure|textbook|study)"
+    r"|warning\s+box\s+on\s+page"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# L11c: Chapter-index framing — ERROR on titles/headers/markers & all non-final beats
+_L11_CHAPTER_FRAMING_RE = re.compile(
+    rf"\b(?:"
+    rf"(?:welcome\s+to|in|from|read|open|next|last|previous|this)\s+chapter\b"
+    rf"|chapter\s+{_SPOKEN_NUM_PAT}\b"
+    rf"|the\s+chapter(?:'s|’s)?\b"
+    rf"|ch\.\s*\d+\b"
+    rf")",
+    re.IGNORECASE,
+)
+
+# L11c (final-beat subset): Even in the final closing beat, never assign chapter homework or tease next chapter
+_L11_CLOSING_CHAPTER_HOMEWORK_RE = re.compile(
+    r"\b(?:welcome\s+to|last|next|previous|open|read)\s+chapter\b",
+    re.IGNORECASE,
+)
+
+# L11d: Book-internal figure/table/section/listing numbering — ERROR everywhere (exempt ONLY in spec.source_citation)
+_L11_FIG_TABLE_RE = re.compile(
+    r"\b(?:figure|fig\.?|table|section|sec\.?|listing|box)\s+\d+\s*[-–.]\s*\d+\b"
+    r"|\b(?:figure|table|listing|section)\s+"
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten)\s*"
+    r"(?:dash|point|dot|-)\s*"
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten)\b",
+    re.IGNORECASE,
+)
+
+# L11e: Visual banner / header / badge leaks — ERROR on titles, markers, layout_zones & asset non-citation text
+_L11_VISUAL_BANNER_RE = re.compile(
+    r"\b(?:book\s+signpost|book\s+pointer|book\s+co-pilot|textbook\s+co-pilot"
+    r"|study\s+sheet|companion\s+reading|ch\.\s*\d+|pp?\.\s*\d+)\b",
+    re.IGNORECASE,
+)
+
+# L11f: Unexplained book-internal example/trace IDs — WARNING (avoids false positives on "Case 1", "Example 1")
+_L11_INTERNAL_ID_RE = re.compile(
+    rf"\btrace\s+(?:#|number\s+)?{_SPOKEN_NUM_PAT}\b"
+    r"|\b(?:example|exercise|problem|listing)\s+\d+\s*[-–.]\s*\d+\b"
+    r"|\b(?:example|exercise|problem|listing)\s+#\d+\b",
+    re.IGNORECASE,
+)
+
 # Metadata / structural / duplicate keys skipped when counting rendered html_card words
 _SPEC_NON_TEXT_KEYS: frozenset[str] = frozenset(
     {
@@ -98,6 +181,7 @@ _SPEC_NON_TEXT_KEYS: frozenset[str] = frozenset(
         "diff_lines",
         "substring",  # prevents double-counting turns[].highlight_spans[].substring
         "highlight_spans",
+        "source_citation",  # muted corner attribution exempt from L09 word/overlap & L11b-f
     }
 )
 
@@ -222,9 +306,10 @@ class LintMetrics(StrictModel):
     total_chunks: int = 0
     words_per_new_term: float = 0.0
     first_formalism_pct: float | None = None
-    # v2 pedagogy, spoken-craft & anti-slide-deck telemetry
+    # v2/v3 pedagogy, spoken-craft, anti-slide-deck & standalone telemetry
     block_coverage_ratio: float | None = None
-    deferred_item_count: int = 0
+    omitted_topic_count: int = 0
+    standalone_leak_count: int = 0
     short_hold_beat_ratio: float = 0.0
     contractions_per_100w: float = 0.0
     vocal_tag_count: int = 0
@@ -442,20 +527,9 @@ def _check_l01_provenance(
                         scene_id=scene.scene_id,
                     )
 
-    # Validate deferred_to_book[] references (always enforced, even on vertical slices)
+    # Validate silent omitted_topics[] references (always enforced, even on vertical slices)
     page_range = knowledge.source_provenance.printed_page_range if knowledge is not None else None
-    for idx, item in enumerate(storyboard.deferred_to_book):
-        if (
-            item.spoken_signpost_scene_id is not None
-            and item.spoken_signpost_scene_id not in seen_scenes
-        ):
-            _add(
-                findings,
-                "L01",
-                "ERROR",
-                f"deferred_to_book[{idx}] ({item.topic!r}) references unknown "
-                f"spoken_signpost_scene_id {item.spoken_signpost_scene_id!r}.",
-            )
+    for idx, item in enumerate(storyboard.omitted_topics):
         if knowledge is not None:
             for blk_id in item.source_blocks:
                 if blk_id not in ck_blocks:
@@ -463,7 +537,7 @@ def _check_l01_provenance(
                         findings,
                         "L01",
                         "ERROR",
-                        f"deferred_to_book[{idx}] ({item.topic!r}) references dangling "
+                        f"omitted_topics[{idx}] ({item.topic!r}) references dangling "
                         f"source_blocks entry {blk_id!r} (not in chapter_knowledge.json).",
                     )
             if page_range is not None:
@@ -474,13 +548,12 @@ def _check_l01_provenance(
                             findings,
                             "L01",
                             "ERROR",
-                            f"deferred_to_book[{idx}] ({item.topic!r}) source_pages contains "
+                            f"omitted_topics[{idx}] ({item.topic!r}) source_pages contains "
                             f"page {pg} outside chapter printed_page_range [{pg_lo}, {pg_hi}].",
                         )
 
-    deferred_item_count = len(storyboard.deferred_to_book)
+    omitted_topic_count = len(storyboard.omitted_topics)
     block_coverage_ratio: float | None = None
-    covered_blocks: set[str] = set()
     if knowledge is not None and ck_blocks:
         covered_blocks = {
             blk_id
@@ -490,39 +563,7 @@ def _check_l01_provenance(
         }
         block_coverage_ratio = len(covered_blocks) / len(ck_blocks)
 
-    # 70/30 Distillation Gate (full lectures with >= 8 chapter blocks)
-    if not storyboard.is_vertical_slice and knowledge is not None and len(ck_blocks) >= 8:
-        if deferred_item_count == 0:
-            if block_coverage_ratio is not None and block_coverage_ratio > 0.85:
-                _add(
-                    findings,
-                    "L01",
-                    "WARNING",
-                    f"Full lecture covers {block_coverage_ratio * 100:.1f}% of chapter blocks "
-                    f"({len(covered_blocks)}/{len(ck_blocks)}) with empty deferred_to_book[]; "
-                    "apply 70/30 textbook distillation and record deferred code/tables/SOPs in "
-                    "deferred_to_book[].",
-                )
-            else:
-                _add(
-                    findings,
-                    "L01",
-                    "WARNING",
-                    f"Full lecture has empty deferred_to_book[] ({len(ck_blocks)} chapter blocks); "
-                    "explicitly document deferred book material in deferred_to_book[] for "
-                    "companion_study_sheet.md parity.",
-                )
-        elif block_coverage_ratio is not None and block_coverage_ratio > 0.90:
-            _add(
-                findings,
-                "L01",
-                "WARNING",
-                f"Full lecture covers {block_coverage_ratio * 100:.1f}% of chapter blocks "
-                f"({len(covered_blocks)}/{len(ck_blocks)} > 90% target); trim secondary blocks "
-                "into deferred_to_book[] to preserve 70/30 distillation.",
-            )
-
-    return block_coverage_ratio, deferred_item_count
+    return block_coverage_ratio, omitted_topic_count
 
 
 def _check_l02_pacing(
@@ -1514,13 +1555,418 @@ def _check_l10_math_dry_run(
                     )
 
 
+def _extract_asset_l11_texts(asset: Any) -> tuple[str, str | None]:
+    """Extract ``(body_text, source_citation_or_none)`` from an ``AssetSpec`` for L11 scanning."""
+    spec = asset.spec
+    raw_cit = spec.get("source_citation")
+    citation = str(raw_cit).strip() if isinstance(raw_cit, str) and raw_cit.strip() else None
+
+    if asset.producer == "html_card":
+        return _extract_html_card_text(spec), citation
+    if asset.producer == "d2_diagram":
+        return str(spec.get("d2_source") or ""), citation
+    if asset.producer == "mpl_chart":
+        parts: list[str] = []
+        for key in ("title", "xlabel", "ylabel"):
+            val = spec.get(key)
+            if isinstance(val, str) and val.strip():
+                parts.append(val.strip())
+        panels = spec.get("panels")
+        if isinstance(panels, list):
+            for panel in panels:
+                if isinstance(panel, dict):
+                    for key in ("title", "xlabel", "ylabel"):
+                        val = panel.get(key)
+                        if isinstance(val, str) and val.strip():
+                            parts.append(val.strip())
+        return " ".join(parts), citation
+    return "", citation
+
+
+def _scan_l11_pattern(
+    findings: list[LintFinding],
+    pattern: re.Pattern[str],
+    text: str,
+    *,
+    sub_rule: str,
+    severity: Literal["ERROR", "WARNING"],
+    surface: str,
+    detail: str,
+    scene_id: str | None = None,
+    beat_id: str | None = None,
+) -> None:
+    if not text:
+        return
+    for match in pattern.finditer(text):
+        _add(
+            findings,
+            "L11",
+            severity,
+            f"[{sub_rule}] {detail} {match.group(0)!r} in {surface}.",
+            scene_id=scene_id,
+            beat_id=beat_id,
+        )
+
+
+def _check_l11_standalone_self_containment(
+    storyboard: DirectorStoryboard,
+    findings: list[LintFinding],
+) -> int:
+    """Enforce V3 Rule L11 (`L11a`-`L11g`) Standalone YouTube Self-Containment Gate."""
+    before = len(findings)
+
+    def _scan_title_or_card_body(
+        text: str,
+        *,
+        surface: str,
+        scene_id: str | None = None,
+        beat_id: str | None = None,
+        check_l11f: bool = True,
+    ) -> None:
+        _scan_l11_pattern(
+            findings,
+            _L11_HANDOUT_SHEET_RE,
+            text,
+            sub_rule="L11a",
+            severity="ERROR",
+            surface=surface,
+            detail="Banned handout/sheet mention",
+            scene_id=scene_id,
+            beat_id=beat_id,
+        )
+        _scan_l11_pattern(
+            findings,
+            _L11_PAGE_REF_RE,
+            text,
+            sub_rule="L11b",
+            severity="ERROR",
+            surface=surface,
+            detail="Page-number homework/reference leak",
+            scene_id=scene_id,
+            beat_id=beat_id,
+        )
+        _scan_l11_pattern(
+            findings,
+            _L11_BOOK_PUNT_RE,
+            text,
+            sub_rule="L11b",
+            severity="ERROR",
+            surface=surface,
+            detail="Mid-lecture book-buddy punt",
+            scene_id=scene_id,
+            beat_id=beat_id,
+        )
+        _scan_l11_pattern(
+            findings,
+            _L11_CHAPTER_FRAMING_RE,
+            text,
+            sub_rule="L11c",
+            severity="ERROR",
+            surface=surface,
+            detail="Chapter-index framing leak",
+            scene_id=scene_id,
+            beat_id=beat_id,
+        )
+        _scan_l11_pattern(
+            findings,
+            _L11_FIG_TABLE_RE,
+            text,
+            sub_rule="L11d",
+            severity="ERROR",
+            surface=surface,
+            detail="Book-internal figure/table/section numbering leak",
+            scene_id=scene_id,
+            beat_id=beat_id,
+        )
+        _scan_l11_pattern(
+            findings,
+            _L11_VISUAL_BANNER_RE,
+            text,
+            sub_rule="L11e",
+            severity="ERROR",
+            surface=surface,
+            detail="Visual banner/header/badge leak",
+            scene_id=scene_id,
+            beat_id=beat_id,
+        )
+        if check_l11f:
+            _scan_l11_pattern(
+                findings,
+                _L11_INTERNAL_ID_RE,
+                text,
+                sub_rule="L11f",
+                severity="WARNING",
+                surface=surface,
+                detail="Unexplained book-internal example/trace ID",
+                scene_id=scene_id,
+                beat_id=beat_id,
+            )
+
+    # Global surface: storyboard.title
+    _scan_title_or_card_body(storyboard.title, surface="storyboard.title")
+
+    total_scenes = len(storyboard.scenes)
+    for s_idx, scene in enumerate(storyboard.scenes):
+        is_last_scene = s_idx == total_scenes - 1
+        asset_ids = {a.asset_id for a in scene.assets}
+
+        # Scene title & YouTube chapter marker label
+        for field_name, text_val in (
+            ("scene.title", scene.title),
+            ("scene.chapter_marker_label", scene.chapter_marker_label),
+        ):
+            _scan_title_or_card_body(text_val, surface=field_name, scene_id=scene.scene_id)
+
+        # Scene assets (html_card, d2_diagram, mpl_chart)
+        for asset in scene.assets:
+            body_text, citation = _extract_asset_l11_texts(asset)
+            if citation:
+                # L11a bans study/cheat sheets everywhere, including muted source_citation
+                _scan_l11_pattern(
+                    findings,
+                    _L11_HANDOUT_SHEET_RE,
+                    citation,
+                    sub_rule="L11a",
+                    severity="ERROR",
+                    surface=f"asset[{asset.asset_id!r}].spec.source_citation",
+                    detail="Banned handout/sheet mention",
+                    scene_id=scene.scene_id,
+                )
+
+            asset_surface = f"asset[{asset.asset_id!r}].spec"
+            if asset.producer == "html_card":
+                _scan_title_or_card_body(body_text, surface=asset_surface, scene_id=scene.scene_id)
+            elif asset.producer == "d2_diagram":
+                _scan_l11_pattern(
+                    findings,
+                    _L11_HANDOUT_SHEET_RE,
+                    body_text,
+                    sub_rule="L11a",
+                    severity="ERROR",
+                    surface=asset_surface,
+                    detail="Banned handout/sheet mention",
+                    scene_id=scene.scene_id,
+                )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_FIG_TABLE_RE,
+                    body_text,
+                    sub_rule="L11d",
+                    severity="ERROR",
+                    surface=asset_surface,
+                    detail="Book-internal figure/table/section numbering leak",
+                    scene_id=scene.scene_id,
+                )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_VISUAL_BANNER_RE,
+                    body_text,
+                    sub_rule="L11e",
+                    severity="ERROR",
+                    surface=asset_surface,
+                    detail="Visual banner/header/badge leak",
+                    scene_id=scene.scene_id,
+                )
+            elif asset.producer == "mpl_chart":
+                _scan_l11_pattern(
+                    findings,
+                    _L11_HANDOUT_SHEET_RE,
+                    body_text,
+                    sub_rule="L11a",
+                    severity="ERROR",
+                    surface=asset_surface,
+                    detail="Banned handout/sheet mention",
+                    scene_id=scene.scene_id,
+                )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_PAGE_REF_RE,
+                    body_text,
+                    sub_rule="L11b",
+                    severity="ERROR",
+                    surface=asset_surface,
+                    detail="Page-number homework/reference leak",
+                    scene_id=scene.scene_id,
+                )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_CHAPTER_FRAMING_RE,
+                    body_text,
+                    sub_rule="L11c",
+                    severity="ERROR",
+                    surface=asset_surface,
+                    detail="Chapter-index framing leak",
+                    scene_id=scene.scene_id,
+                )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_FIG_TABLE_RE,
+                    body_text,
+                    sub_rule="L11d",
+                    severity="ERROR",
+                    surface=asset_surface,
+                    detail="Book-internal figure/table/section numbering leak",
+                    scene_id=scene.scene_id,
+                )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_VISUAL_BANNER_RE,
+                    body_text,
+                    sub_rule="L11e",
+                    severity="ERROR",
+                    surface=asset_surface,
+                    detail="Visual banner/header/badge leak",
+                    scene_id=scene.scene_id,
+                )
+
+        # Scene beats: spoken_text, caption_text & layout_zones
+        total_beats = len(scene.beats)
+        for b_idx, beat in enumerate(scene.beats):
+            is_final_beat = is_last_scene and (b_idx == total_beats - 1)
+            spoken_clean = strip_spoken_tags(beat.audio_track.spoken_text)
+            caption = beat.audio_track.caption_text
+
+            for field_name, text_val in (("spoken_text", spoken_clean), ("caption_text", caption)):
+                _scan_l11_pattern(
+                    findings,
+                    _L11_HANDOUT_SHEET_RE,
+                    text_val,
+                    sub_rule="L11a",
+                    severity="ERROR",
+                    surface=field_name,
+                    detail="Banned handout/sheet mention",
+                    scene_id=scene.scene_id,
+                    beat_id=beat.beat_id,
+                )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_PAGE_REF_RE,
+                    text_val,
+                    sub_rule="L11b",
+                    severity="ERROR",
+                    surface=field_name,
+                    detail="Page-number homework/reference leak",
+                    scene_id=scene.scene_id,
+                    beat_id=beat.beat_id,
+                )
+                if not is_final_beat:
+                    _scan_l11_pattern(
+                        findings,
+                        _L11_BOOK_PUNT_RE,
+                        text_val,
+                        sub_rule="L11b",
+                        severity="ERROR",
+                        surface=field_name,
+                        detail="Mid-lecture book-buddy punt",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+                    _scan_l11_pattern(
+                        findings,
+                        _L11_CHAPTER_FRAMING_RE,
+                        text_val,
+                        sub_rule="L11c",
+                        severity="ERROR",
+                        surface=field_name,
+                        detail="Chapter-index framing leak",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+                else:
+                    _scan_l11_pattern(
+                        findings,
+                        _L11_CLOSING_CHAPTER_HOMEWORK_RE,
+                        text_val,
+                        sub_rule="L11c",
+                        severity="ERROR",
+                        surface=field_name,
+                        detail="Closing chapter-homework/teaser leak",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_FIG_TABLE_RE,
+                    text_val,
+                    sub_rule="L11d",
+                    severity="ERROR",
+                    surface=field_name,
+                    detail="Book-internal figure/table/section numbering leak",
+                    scene_id=scene.scene_id,
+                    beat_id=beat.beat_id,
+                )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_INTERNAL_ID_RE,
+                    text_val,
+                    sub_rule="L11f",
+                    severity="WARNING",
+                    surface=field_name,
+                    detail="Unexplained book-internal example/trace ID",
+                    scene_id=scene.scene_id,
+                    beat_id=beat.beat_id,
+                )
+
+            lz = beat.visual_track.layout_zones
+            for z_name, z_val in (
+                ("layout_zones.top_header", lz.top_header),
+                ("layout_zones.main_stage", lz.main_stage),
+                ("layout_zones.left_zone", lz.left_zone),
+                ("layout_zones.right_zone", lz.right_zone),
+            ):
+                if not z_val:
+                    continue
+                if z_val.strip() in asset_ids:
+                    _scan_l11_pattern(
+                        findings,
+                        _L11_HANDOUT_SHEET_RE,
+                        z_val,
+                        sub_rule="L11a",
+                        severity="ERROR",
+                        surface=z_name,
+                        detail="Banned handout/sheet mention",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+                    continue
+                _scan_title_or_card_body(
+                    z_val,
+                    surface=z_name,
+                    scene_id=scene.scene_id,
+                    beat_id=beat.beat_id,
+                    check_l11f=(z_name == "layout_zones.top_header"),
+                )
+
+        # L11g: Unclosed sibling crowding guard
+        n_terms = len(scene.new_technical_terms)
+        if n_terms >= 3:
+            scene_words = sum(
+                count_spoken_words(beat.audio_track.spoken_text) for beat in scene.beats
+            )
+            words_per_term = scene_words / n_terms
+            sec_per_term = scene.estimated_duration_sec / n_terms
+            if words_per_term < 100.0 or sec_per_term < 40.0:
+                _add(
+                    findings,
+                    "L11",
+                    "WARNING",
+                    f"[L11g] Possible unclosed sibling crowding: {n_terms} new_technical_terms in "
+                    f"{scene_words} words ({words_per_term:.1f} w/term, target >= 100) and "
+                    f"{scene.estimated_duration_sec:.1f}s ({sec_per_term:.1f}s/term, target >= 40s); "
+                    "give every named sibling >= 45s intuitive closure or omit silently.",
+                    scene_id=scene.scene_id,
+                )
+
+    return len(findings) - before
+
+
 def lint_storyboard_data(
     raw_data: Any,
     *,
     workspace: Path,
     strict: bool = False,
 ) -> StoryboardLintReport:
-    """Run all 10 deterministic rules (`L01`-`L10`) over parsed storyboard JSON."""
+    """Run all 11 deterministic rules (`L01`-`L11`) over parsed storyboard JSON."""
     findings: list[LintFinding] = []
     knowledge, figure_policy, math_engine = _load_workspace_context(workspace, findings)
 
@@ -1542,7 +1988,7 @@ def lint_storyboard_data(
             findings=findings,
         )
 
-    block_coverage_ratio, deferred_item_count = _check_l01_provenance(
+    block_coverage_ratio, omitted_topic_count = _check_l01_provenance(
         storyboard, knowledge, findings
     )
     (
@@ -1569,6 +2015,7 @@ def lint_storyboard_data(
         max_html_card_words,
     ) = _check_l09_visual_and_copyright(storyboard, knowledge, figure_policy, findings)
     _check_l10_math_dry_run(storyboard, math_engine, findings)
+    standalone_leak_count = _check_l11_standalone_self_containment(storyboard, findings)
 
     error_count = sum(1 for f in findings if f.severity == "ERROR")
     warning_count = sum(1 for f in findings if f.severity == "WARNING")
@@ -1587,7 +2034,8 @@ def lint_storyboard_data(
         block_coverage_ratio=(
             round(block_coverage_ratio, 4) if block_coverage_ratio is not None else None
         ),
-        deferred_item_count=deferred_item_count,
+        omitted_topic_count=omitted_topic_count,
+        standalone_leak_count=standalone_leak_count,
         short_hold_beat_ratio=round(short_hold_beat_ratio, 4),
         contractions_per_100w=round(contractions_per_100w, 2),
         vocal_tag_count=vocal_tag_count,
@@ -1638,7 +2086,7 @@ def lint_workspace(
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lint_storyboard.py",
-        description="Stage 2 deterministic storyboard linter (rules L01-L10).",
+        description="Stage 2 deterministic storyboard linter (rules L01-L11).",
     )
     parser.add_argument(
         "--workspace",

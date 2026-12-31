@@ -470,3 +470,134 @@ def test_mplstyle_parses_cleanly_with_dark_palette(caplog: pytest.LogCaptureFixt
     assert rc["axes.facecolor"].lower() in ("#0b0e14", "0b0e14")
     assert rc["axes.labelcolor"].lower() in ("#e6edf3", "e6edf3")
     assert rc["xtick.color"].lower() in ("#bbbbbb", "bbbbbb")
+
+
+# ---------------------------------------------------------------------------
+# V3 Visual-Only Muted Corner Attribution (`.card-citation` Footer)
+# ---------------------------------------------------------------------------
+
+
+def test_html_card_source_citation_footer_renders_without_overflow(tmp_path: Path) -> None:
+    assets_dir = tmp_path / "04_scenes" / "scene_01_citation" / "assets"
+    renderer = ra.PlaywrightCardRenderer()
+    citation = "Shankar & Husain, Evals for AI Engineers, p. 67 · Trace #23"
+
+    base_cases = [
+        (
+            "trace_review_card",
+            {
+                "asset_id": "duplex_case_base",
+                "producer": "html_card",
+                "template": "trace_review_card",
+                "width_px": 1100,
+                "dpr": 3,
+                "expected_anchors": ["user_prompt", "assistant_duplex", "annotator_a"],
+                "spec": {
+                    "title": "Investor Duplex Pitch — Client Persona Match",
+                    "subtitle": "Investor Client · 3-Bed/2-Bath Duplex",
+                    "badge": "2–1 Split",
+                    "turns": [
+                        {
+                            "anchor_id": "user_prompt",
+                            "role": "user",
+                            "label": "Client",
+                            "text": "Should I buy this 3-bed duplex as an investment?",
+                        },
+                        {
+                            "anchor_id": "assistant_duplex",
+                            "role": "assistant",
+                            "label": "Assistant",
+                            "text": "Rents for $2,400/mo and the backyard is a nice bonus.",
+                        },
+                    ],
+                    "annotators": [
+                        {
+                            "anchor_id": "annotator_a",
+                            "name": "Reviewer A",
+                            "verdict": "PASS",
+                            "rationale": "Helpful investment metrics.",
+                        }
+                    ],
+                },
+            },
+        ),
+        (
+            "ui_mockup_card",
+            {
+                "asset_id": "workbench_ui_base",
+                "producer": "html_card",
+                "template": "ui_mockup_card",
+                "width_px": 1100,
+                "dpr": 3,
+                "expected_anchors": ["nav_item_1", "blk_scores", "btn_lock"],
+                "spec": {
+                    "app_title": "Eval Alignment Workbench",
+                    "sidebar_items": [
+                        {
+                            "anchor_id": "nav_item_1",
+                            "label": "Investor Duplex",
+                            "active": True,
+                            "status_dot": "red",
+                        }
+                    ],
+                    "main_pane": {
+                        "header": "Disputed Case Review",
+                        "blocks": [
+                            {
+                                "anchor_id": "blk_scores",
+                                "kind": "kv",
+                                "content": {"Raw Agreement": "85%", "Cohen Kappa": "0.48"},
+                            }
+                        ],
+                    },
+                    "action_bar": [
+                        {"anchor_id": "btn_lock", "label": "Lock Consensus", "style": "primary"}
+                    ],
+                },
+            },
+        ),
+    ]
+
+    try:
+        for template_name, base_spec in base_cases:
+            rec_plain, man_plain, _ = ra.compile_asset(
+                base_spec,
+                assets_dir=assets_dir,
+                workspace_dir=tmp_path,
+                card_renderer=renderer,
+            )
+            cited_spec = {
+                **base_spec,
+                "asset_id": f"{base_spec['asset_id']}_cited",
+                "spec": {**base_spec["spec"], "source_citation": citation},
+            }
+            rec_cited, man_cited, cached_cited = ra.compile_asset(
+                cited_spec,
+                assets_dir=assets_dir,
+                workspace_dir=tmp_path,
+                card_renderer=renderer,
+            )
+            assert cached_cited is False
+            v_plain = AssetAnchorsManifest.model_validate(man_plain.model_dump(mode="json"))
+            v_cited = AssetAnchorsManifest.model_validate(man_cited.model_dump(mode="json"))
+
+            assert v_cited.spec_hash != v_plain.spec_hash
+            assert v_cited.qa_checks.overflow_x_px == 0, f"{template_name} x-overflow"
+            assert v_cited.qa_checks.overflow_y_px == 0, f"{template_name} y-overflow"
+            # Citation footer must add zero extra data-anchor keys
+            assert set(v_cited.anchors) == set(v_plain.anchors)
+            # Citation footer must add positive vertical height vs. citation-less card
+            assert v_cited.canvas_px.height > v_plain.canvas_px.height
+            assert v_cited.canvas_px.physical_height > v_plain.canvas_px.physical_height
+
+            with Image.open(tmp_path / rec_plain.png_path) as im_plain:
+                assert im_plain.getpixel((0, 0))[3] == 0
+            with Image.open(tmp_path / rec_cited.png_path) as im_cited:
+                assert im_cited.mode == "RGBA"
+                assert im_cited.getpixel((0, 0))[3] == 0
+                assert im_cited.size == (
+                    v_cited.canvas_px.physical_width,
+                    v_cited.canvas_px.physical_height,
+                )
+    finally:
+        renderer.close()

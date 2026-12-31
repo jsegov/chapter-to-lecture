@@ -616,7 +616,7 @@ class LearnerProfile(StrictModel):
         "engineering_application",
         "full_rigor",
     ] = "deep_intuition"
-    preferred_runtime_band_min: tuple[int, int] = (15, 22)
+    preferred_runtime_band_min: tuple[int, int] = (18, 26)
     figure_policy: Literal["redraw_first", "embed_personal_only"] = "redraw_first"
     known_concepts: list[str] = Field(default_factory=list)
     focus_requests: list[str] = Field(default_factory=list)
@@ -770,24 +770,27 @@ class StoryboardScene(StrictModel):
     beats: list[StoryboardBeat] = Field(..., min_length=1)
 
 
-DeferredReason = Literal[
+OmittedReason = Literal[
     "routine_code_or_drill",
-    "sibling_variant_or_table",
     "sop_or_checklist",
     "algebraic_proof_plumbing",
     "secondary_sidebar_or_caveat",
-    "offloaded_to_study_sheet",
+    "redundant_example_or_table",
+    "out_of_scope_tangent",
 ]
 
 
-class DeferredBookItem(StrictModel):
+class OmittedTopic(StrictModel):
+    """Internal audit record of source material omitted silently from the lecture.
+
+    Strictly internal planning metadata (CP-1 / provenance); items recorded here
+    must NEVER be mentioned, teased, or signposted in narration or visuals.
+    """
+
     topic: str = Field(..., min_length=3)
     source_blocks: list[str] = Field(default_factory=list)
     source_pages: list[int] = Field(..., min_length=1)
-    reason: DeferredReason
-    spoken_signpost_scene_id: SceneIdStr | None = None
-    spoken_signpost_note: str = Field(..., min_length=5)
-    in_study_sheet: bool = True
+    reason: OmittedReason
 
     @field_validator("source_pages")
     @classmethod
@@ -811,7 +814,7 @@ class DirectorStoryboard(StrictModel):
     pronunciation_glossary: dict[str, str] = Field(default_factory=dict)
     custom_vocabulary: list[str] = Field(default_factory=list)
     scenes: list[StoryboardScene] = Field(..., min_length=1)
-    deferred_to_book: list[DeferredBookItem] = Field(default_factory=list)
+    omitted_topics: list[OmittedTopic] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

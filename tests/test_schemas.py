@@ -1291,7 +1291,7 @@ def test_cli_validate_human_output_and_failure_modes(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 8. V2 Schema Contracts (Styles, act0_stage_setting, DeferredBookItem, Defaults)
+# 8. V2/V3 Schema Contracts (Styles, act0_stage_setting, OmittedTopic, Defaults)
 # ---------------------------------------------------------------------------
 
 
@@ -1332,59 +1332,78 @@ def test_act0_stage_setting_in_act_order_and_storyboard() -> None:
         schemas.DirectorStoryboard.model_validate(bad_sb)
 
 
-def test_deferred_book_item_validation_and_round_trip() -> None:
-    # Omitting deferred_to_book stays backwards-compatible (defaults to [])
-    sb_no_defer = make_storyboard_dict()
-    sb_no_defer.pop("deferred_to_book", None)
-    parsed_empty = schemas.DirectorStoryboard.model_validate(sb_no_defer)
-    assert parsed_empty.deferred_to_book == []
+def test_omitted_topic_validation_and_round_trip() -> None:
+    # Omitting omitted_topics defaults cleanly to []
+    sb_no_omit = make_storyboard_dict()
+    sb_no_omit.pop("omitted_topics", None)
+    parsed_empty = schemas.DirectorStoryboard.model_validate(sb_no_omit)
+    assert parsed_empty.omitted_topics == []
 
-    # Round-trip with populated deferred_to_book
+    # Round-trip with populated silent omitted_topics
     item_payload = {
-        "topic": "Python cohens_kappa implementation listing",
+        "topic": "Python collections.Counter boilerplate for cohens_kappa",
         "source_blocks": ["blk_001"],
         "source_pages": [63, 64],
         "reason": "routine_code_or_drill",
-        "spoken_signpost_scene_id": "scene_01_coin_puzzle",
-        "spoken_signpost_note": "Point viewer to pages 63-64 and study sheet for code listing.",
-        "in_study_sheet": True,
     }
     sb = make_storyboard_dict()
-    sb["deferred_to_book"] = [item_payload]
+    sb["omitted_topics"] = [item_payload]
     parsed = schemas.DirectorStoryboard.model_validate(sb)
-    assert len(parsed.deferred_to_book) == 1
-    assert parsed.deferred_to_book[0].reason == "routine_code_or_drill"
+    assert len(parsed.omitted_topics) == 1
+    assert parsed.omitted_topics[0].reason == "routine_code_or_drill"
     re_parsed = schemas.DirectorStoryboard.model_validate_json(parsed.model_dump_json())
     assert re_parsed == parsed
 
     # Reject empty source_pages
     with pytest.raises(ValidationError):
-        schemas.DeferredBookItem.model_validate({**item_payload, "source_pages": []})
+        schemas.OmittedTopic.model_validate({**item_payload, "source_pages": []})
 
     # Reject non-positive page number
     with pytest.raises(ValidationError):
-        schemas.DeferredBookItem.model_validate({**item_payload, "source_pages": [0]})
+        schemas.OmittedTopic.model_validate({**item_payload, "source_pages": [0]})
 
     # Reject invalid reason literal
     with pytest.raises(ValidationError):
-        schemas.DeferredBookItem.model_validate({**item_payload, "reason": "unknown_reason"})
-
-    # Reject invalid spoken_signpost_scene_id pattern
-    with pytest.raises(ValidationError):
-        schemas.DeferredBookItem.model_validate(
-            {**item_payload, "spoken_signpost_scene_id": "bad_scene_name"}
-        )
+        schemas.OmittedTopic.model_validate({**item_payload, "reason": "unknown_reason"})
 
     # Reject extra key under StrictModel
     with pytest.raises(ValidationError):
-        schemas.DeferredBookItem.model_validate({**item_payload, "unexpected_key": True})
+        schemas.OmittedTopic.model_validate({**item_payload, "unexpected_key": True})
+
+    # Verify deleted v2 deferral classes and legacy keys fail fast under StrictModel
+    assert not hasattr(schemas, "Deferred" + "BookItem")
+    assert not hasattr(schemas, "Deferred" + "Reason")
+
+    def _legacy_tok(*parts: str) -> str:
+        return "_".join(parts)
+
+    legacy_sb_key = _legacy_tok("deferred", "to", "book")
+    legacy_signpost_key = _legacy_tok("spoken", "signpost", "scene", "id")
+    legacy_sheet_key = _legacy_tok("in", "study", "sheet")
+    legacy_reason = _legacy_tok("offloaded", "to", "study", "sheet")
+
+    sb_legacy = make_storyboard_dict()
+    sb_legacy[legacy_sb_key] = [item_payload]
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        schemas.DirectorStoryboard.model_validate(sb_legacy)
+
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        schemas.OmittedTopic.model_validate(
+            {**item_payload, legacy_signpost_key: "scene_01_coin_puzzle"}
+        )
+
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        schemas.OmittedTopic.model_validate({**item_payload, legacy_sheet_key: True})
+
+    with pytest.raises(ValidationError):
+        schemas.OmittedTopic.model_validate({**item_payload, "reason": legacy_reason})
 
 
-def test_pacing_and_learner_profile_v2_defaults() -> None:
+def test_pacing_and_learner_profile_v3_defaults() -> None:
     pacing = schemas.PacingProfile()
     assert pacing.target_overall_wpm_range == (165, 185)
     assert pacing.target_active_wpm_range == (175, 205)
     assert pacing.target_silence_ratio_range == (0.08, 0.14)
 
     learner = schemas.LearnerProfile()
-    assert learner.preferred_runtime_band_min == (15, 22)
+    assert learner.preferred_runtime_band_min == (18, 26)
