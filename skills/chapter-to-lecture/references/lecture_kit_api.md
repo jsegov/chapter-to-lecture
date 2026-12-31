@@ -93,7 +93,7 @@ Always load compiled assets via `card = self.load_card(asset_id, zone=MAIN_STAGE
 - `.spotlight(name: str | list[str], color=YELLOW_C, dim_opacity=0.65, buff=0.04, border_width=3.0, z_index=5.0) -> VGroup` (4-quadrant `#000000` dim mask + highlight border; exempt from overlap QA).
 - `.arrow_to(anchor_name, target_mobj, side=RIGHT, target_side=LEFT, color=BLUE_C, curved=True, angle=-0.35, buff=0.12) -> VMobject`
 - `.camera_zoom_to(anchor_name, camera_frame, pad_factor=1.35, min_frame_width=3.2) -> Animation` (pass `self.camera.frame`).
-- `.route_mobject(edge_id, color=YELLOW_C, stroke_width=4.0) -> VMobject` (projects D2 / Matplotlib `routes[edge_id]` polyline for `MoveAlongPath`).
+- `.route_mobject(edge_id, color=YELLOW_C, stroke_width=4.0) -> VMobject`: projects D2 / Matplotlib `routes[edge_id]` polyline into world space. **Pixel-Perfect Orthogonal D2 Route Tracing Law:** **NEVER use `TracedPath(dot.get_center)` on orthogonal D2 routes** — 30fps sampling chamfers 90° corners diagonally off the dotted D2 line! Always animate **`Create(route, rate_func=linear)` paired with `MoveAlongPath(dot, route, rate_func=linear)`** (e.g., `self.play(Create(route, rate_func=linear), MoveAlongPath(dot, route, rate_func=linear), run_time=...)`) so the glowing stroke hugs every vertex pixel-for-pixel.
 - **`card_group(*mobs) -> Group`** (NEVER `VGroup`!) and **`swap_cards(old_card, new_card, run_time=0.8) -> FadeTransform`** (NEVER `Transform`!).
 
 ### 1.4 `AudioTimeline` & `LectureScene(MovingCameraScene)`
@@ -114,7 +114,7 @@ Always load compiled assets via `card = self.load_card(asset_id, zone=MAIN_STAGE
 Every `AssetSpec` declares `{asset_id, producer, template, spec, expected_anchors, expected_routes, width_px (default 1200), dpr (default 3)}`.
 
 ### Producer 1: `producer: "html_card"` (Playwright Chrome + Bundled `.ttf` Fonts)
-- **Shared Optional Corner Attribution (all 5 templates):** `source_citation?: str` renders a subtle, muted bottom-right `.card-citation` footer (`data-role="citation"`, `#6E7681`, `12.5px`) inside `#card-root` via `templates/_base_card.html` (with dedicated bottom padding in `templates/ui_mockup_card.html`). Omitting it leaves rendered pixels unchanged. It emits no `data-anchor`, stays strictly inside `SAFE_FRAME`, and is automatically excluded from `L09` rendered word-count/overlap caps and `L11b`/`L11d`/`L11e`/`L11f` leak scans (while `L11a` still bans companion-handout mentions everywhere).
+- **Shared Optional Corner Attribution (all 5 templates — ONLY in-video book attribution permitted):** `source_citation?: str` renders a subtle, muted bottom-right `.card-citation` footer (`data-role="citation"`, `#6E7681`, `12.5px`) inside `#card-root` via `templates/_base_card.html` (with dedicated bottom padding in `templates/ui_mockup_card.html`). Omitting it leaves rendered pixels unchanged. It emits no `data-anchor`, stays strictly inside `SAFE_FRAME`, and is automatically excluded from `L09` rendered word-count/overlap caps and `L11b`/`L11d`/`L11e`/`L11f` leak scans (while `L11a` bans companion-handout mentions everywhere, and `L11b`/`L11e` ban spoken book/author shoutouts and `"Further Reading"` end cards across all beats — credit books/authors in the YouTube description instead).
 
 1. **`template: "trace_review_card"`**
    - `spec`: `{title, subtitle?, badge?, context_meta?: dict|str, turns: [{role, label?, text, anchor_id?, highlight_spans?: [{substring, anchor_id?, tone?: "yellow"|"blue"|"green"|"red"}]}], annotators?: [{name, verdict: "PASS"|"FAIL"|..., rationale?, anchor_id?}], source_citation?}`
@@ -160,7 +160,7 @@ Every `AssetSpec` declares `{asset_id, producer, template, spec, expected_anchor
 | `CTL011` | WARN | Fragile primitives (`MarkupText`, `Code`, `Table`, `ThreeDScene`, `DiGraph` `path_arc`, raw `Scene` base) |
 | `CTL012` | ERR/WARN | Unknown `asset_id`, anchor key, or route key vs `assets/asset_index.json` |
 
-### Top-10 ManimCE `v0.22.1` RITL-DOC Repair Recipes
+### Top-11 ManimCE `v0.22.1` RITL-DOC Repair Recipes
 1. **`TypeError: All submobjects must be of type VMobject`:** Replaced `VGroup(card, arrow)` with `card_group(card, arrow)` (`Group`).
 2. **`ValueError: unknown resampling filter` (Pillow `PERSPECTIVE`):** Remove `LANCZOS`; keep `AnchorOverlayCard`'s `BICUBIC` default.
 3. **`FileNotFoundError: latex` during render:** Replace hidden TeX class (`Axes`, `DecimalNumber`, `Brace.get_text`, `Title`, etc.) with its `Safe*` / `Formula` equivalent.
@@ -171,3 +171,4 @@ Every `AssetSpec` declares `{asset_id, producer, template, spec, expected_anchor
 8. **`KeyError: Unknown anchor` / `Unknown route`:** Inspect `04_scenes/<scene_id>/assets/<asset_id>.anchors.json` keys and check `expected_anchors`/`expected_routes` in `director_storyboard.json`.
 9. **Beat timing overrun (`actual_beat_offsets.json` `overrun_s > 0`):** Drive animation `run_time` from `self.timeline.span(c1, c2)` or `self.timeline.remaining_until(c2)` instead of hardcoded durations.
 10. **Text wrap shifts between 480p15 draft and 1080p30 final:** Never share a single `--media_dir`; always render via `render_scene.py`, which isolates `.manim_media/{draft_480p15,final_1080p30}/` and runs `--disable_caching`.
+11. **Glowing trace chamfers 90° corners diagonally off an orthogonal D2 line:** Remove `TracedPath(dot.get_center)` (30fps sampling cuts corners!) and animate `Create(route, rate_func=linear)` paired with `MoveAlongPath(dot, route, rate_func=linear)` on `card.route_mobject(edge_id)` so the stroke hugs every vertex pixel-for-pixel.

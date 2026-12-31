@@ -75,13 +75,18 @@ The lecture is a **100% standalone YouTube college lecture** grounded in the sou
    - **Link 3 — Stress-Test to Breaking Point & Unpack Mechanism (`>= 45s`):** Push the fix into edge cases or scale until IT breaks, unpacking *why* geometrically/mechanistically before introducing the remedy.
    - **Link 4 — Extend to Sibling Solving ONE Felt Crack (`>= 45s` each):** Every structural sibling earns its name by fixing ONE broken assumption from Link 3 and completes its intuition on screen before moving on.
 
-3. **Visual-Only Attribution (`spec.source_citation`) & Single Optional End-Only Credit (`L11`):**
-   - **Zero mid-lecture leaks:** Never speak or display `"Chapter N"`, `"Last chapter"`, `"next chapter"`, `"pages X–Y"`, `"Figure N-M"`, `"Table N-M"`, `"the textbook"`, companion handouts, or unexplained book-internal IDs (`"Trace 23"`). Introduce every concrete scenario cold as a living domain story.
-   - **Subtle Visual-Only Attribution (`spec.source_citation`):** Quietly credit adapted source cases in the muted bottom-right corner of HTML cards (e.g. `Shankar & Husain, Evals for AI Engineers, p. 67 · Trace #23`). Auto-excluded from `L09` word/overlap caps and `L11b`/`L11d`/`L11e`/`L11f` leak scans.
-   - **Optional Single End-Only Credit (`<= 12s`):** Strictly at most **ONE** warm, natural further-reading nod in the **final beat of the final scene** after full synthesis (still banning page-number homework, `"open Chapter N"`, and handouts).
+3. **Visual-Only Attribution (`spec.source_citation`) & Zero End `"Further Reading"` Cards or Spoken Book Credits (`L11`):**
+   - **Zero leaks across ALL beats (including the final beat):** Never speak or display `"Chapter N"`, `"Last chapter"`, `"next chapter"`, `"pages X–Y"`, `"Figure N-M"`, `"Table N-M"`, `"the textbook"`, companion handouts, unexplained book-internal IDs (`"Trace 23"`), **spoken book/author shoutouts**, or **`"Further Reading"` end cards** anywhere in the video — enforced deterministically by `L11b`/`L11e` across **ALL beats including the final beat of the final scene**. Introduce every concrete scenario cold as a living domain story, and end cleanly on a crisp subject-mastery synthesis/takeaway.
+   - **Where Book/Author Credit Belongs:** Credit the grounded book and authors in the **YouTube description**, and subtly via muted bottom-right `.card-citation` footers (`spec.source_citation`, e.g., `Shankar & Husain, Evals for AI Engineers, p. 67 · Trace #23`) on source-grounded HTML cards ONLY (auto-excluded from `L09` word/overlap caps and `L11b`/`L11d`/`L11e`/`L11f` leak scans).
 
 4. **Patrick Winston's Cold-Outsider Test:**
    Before locking any storyboard, read the entire narration aloud assuming the viewer has never heard of the book, owns no PDF, and has zero prior chapter context. If any noun, scenario, threshold, or ID relies on unstated source context (*Expert Hallucination*), rewrite it so the lecture stands 100% on its own.
+
+5. **No Unpacked Name-Drops (Companies, Papers, Real-World Case Studies):**
+   Never drop a company, paper, or real-world case study in a throwaway 1-sentence clause (e.g., citing a company by name without explaining what they actually built or learned). Either **unpack what they actually built/did and what they discovered (`>= 2–3` concrete sentences showing the mechanism)** OR **omit the name entirely and teach the engineering phenomenon directly**.
+
+6. **Unhurried Concrete Operational Scale Calibration:**
+   Whenever introducing scoring bands, decision thresholds, or metric cutoffs (e.g., reliability bands, model-judge floors, confidence intervals, or latency SLAs), **slow down and walk through each band on a visual ruler or gauge (`SafeNumberLine` with `.add_band(...)`) tied to concrete real-world engineering decisions** — what counts as rough-draft, moderate, substantial, automation/judge-ready, or high-stakes deployment. Never rattle off numerical cutoffs in one rushed sentence.
 
 ---
 
@@ -95,10 +100,10 @@ Textbooks present `Definition -> Theorem -> Proof -> Example`. Lectures invert t
 | 1 | `act1_hook` | 6–10% | Concrete puzzle, paradox, or broken real-world case (`<= 2` plain framing terms in first 150w); introduces the **single persistent running example** | **Never** (`0` equations) |
 | 2 | `act2_toy_sandbox` | 12–16% | Stripped-down concrete toy case where the viewer can compute/see the failure mode by hand | Optional informal numbers only |
 | 3 | `act3_visual_discovery` | 18–22% | Geometric/structural mechanism built visually (unit square, swimlane loop, transformation) before naming it | Visual geometry first |
-| 4 | `act4_formalism_reveal` | 16–20% | Formal equation/definition lands as an *inevitable compression* of what the viewer already saw (`>= 30%` runtime) | **Yes** (primary reveal) |
-| 5 | `act5_scale_nuance` | 14–18% | Stress-test to breaking point on skew/edge cases + complete `45–90s` structural sibling fence extensions | Yes |
+| 4 | `act4_formalism_reveal` | 16–20% | Formal equation/definition lands as an *inevitable compression* of what the viewer already saw (`>= 30%` runtime) — always delivered with the **Mandatory Formula -> Plain-Intuition Double-Read** | **Yes** (primary reveal) |
+| 5 | `act5_scale_nuance` | 14–18% | Stress-test to breaking point on skew/edge cases + unhurried operational scale calibration + complete `45–90s` structural sibling fence extensions | Yes |
 | 6 | `act6_caveats_misconceptions` | 10–14% | Confront classic practitioner traps head-on (Grover rule: never regress to the misconception after refuting it) | Yes |
-| 7 | `act7_synthesis_callback` | 8–12% | Resolve the opening running example end-to-end; zoom out to the reusable mental model & durable takeaways (optional `<= 12s` closing source credit in the final beat only) | Summary only |
+| 7 | `act7_synthesis_callback` | 8–12% | Resolve the opening running example end-to-end; zoom out to the reusable mental model & crisp subject-mastery synthesis/takeaway (**ZERO** spoken book/author shoutouts and **ZERO** `"Further Reading"` end cards — credit books in the YouTube description) | Summary only |
 
 **5-Altitude Progressive Deepening Wave** *(explicitly narrate each zoom transition)*:
 `30k ft (Empowerment Promise & subject stakes)` -> `10k ft (3–4 essential questions)` -> `3k ft (cold human running example & toy anchor)` -> `500 ft (visual mechanics)` -> `0 ft (earned formula)` -> `Stress-Test Breaking Point & 45–90s Fence Extensions` -> `Full-circle zoom-out synthesis`.
@@ -134,7 +139,9 @@ Map `ChapterKnowledge.domain` to primary visual metaphors and `VisualModality` (
 Every beat carries **triple-track text** (`spoken_text`, `caption_text`, `display_latex`):
 
 1. **Visual Deixis (`±0.25s` lock):** Pair deictic words (*"this numerator"*, *"that red loop"*) with explicit `<anchor id="..."/>` cues matched 1:1 to `visual_events[].trigger = "anchor:<id>"`.
-2. **Inside-Out / Meaning-First Narration:** Speak what symbols *mean* before or alongside reading structure (*"observed agreement minus chance agreement, divided by the remaining headroom above chance"* — never *"backslash frac open paren P underscore o..."*).
+2. **MANDATORY Formula -> Plain-Intuition Double-Read (Always On):** **EVERY formula introduced in a lecture MUST be read twice.**
+   - *Pass 1 — Crisp Spoken Symbols:* Read the structure in clean, natural spoken English (e.g., *"kappa equals P sub oh minus P sub e, divided by one minus P sub e"* — never *"backslash frac open paren P underscore o..."*).
+   - *Pass 2 — Immediate Part-by-Part Plain-English Translation:* Immediately translate the **numerator**, the **denominator**, and the **whole ratio/relationship** into plain everyday intuition so viewers internalize *what it means* without memorizing symbols (e.g., *"the top is the agreement you actually earned above blind chance; the bottom is all the headroom still available above chance; so the whole ratio is simply what fraction of the possible gain above luck your team captured"*). Pair this second pass with visual braces/highlights (`SafeBraceLabel` + color-locked `Formula`).
 3. **Phonetic Respellings & Glossary:** Write pure spoken English in `spoken_text` (e.g., `"P sub oh"`, `"kappa"`, `"ninety-five percent"`) and record domain acronyms/symbols in `pronunciation_glossary` and `custom_vocabulary` (for `gemini-transcribe-1`). Keep clean readable punctuation/symbols in `caption_text` (zero `<anchor/>` or vocal tags).
 4. **Strict Tag Hygiene (`L03` & `tts_align.py`) & Voice Style Maps:**
    - **Allowed vocal tags (only 3 by default):** `<short pause>`, `<breath>`, `<chuckle>`.
