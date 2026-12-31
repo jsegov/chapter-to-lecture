@@ -131,8 +131,8 @@ def _extract_frame_by_index(mp4_path: Path, frame_idx: int) -> np.ndarray:
             str(mp4_path),
             "-vf",
             f"select=eq(n\\,{int(frame_idx)})",
-            "-vsync",
-            "0",
+            "-fps_mode",
+            "passthrough",
             "-frames:v",
             "1",
             "-f",
@@ -242,11 +242,11 @@ class PostProdTestScene(LectureScene):
 
 
 def test_planar_rgb_bloom_zero_purple_shift_soft_halo_and_draft_skip(tmp_path: Path) -> None:
-    w, h = 320, 180
+    w, h = 640, 360
     im = Image.new("RGB", (w, h), (11, 17, 28))  # Obsidian #0B111C
     draw = ImageDraw.Draw(im)
-    draw.rectangle([100, 48, 220, 76], fill=(88, 196, 221))  # Bright cyan #58C4DD
-    draw.rectangle([100, 96, 220, 128], fill=(255, 255, 255))  # Peak white highlight >185
+    draw.rectangle([180, 60, 460, 110], fill=(88, 196, 221))  # Bright cyan #58C4DD
+    draw.rectangle([180, 150, 460, 250], fill=(255, 255, 255))  # Peak white highlight >185
     raw_mp4 = _make_solid_or_drawn_mp4(tmp_path / "raw_obsidian.mp4", im, duration_s=1.0, fps=30)
 
     final_profile = rs.QUALITY_PROFILES["final"]
@@ -299,8 +299,8 @@ def test_planar_rgb_bloom_zero_purple_shift_soft_halo_and_draft_skip(tmp_path: P
         assert int(r1) < int(b1), f"Purple wash detected at ({cx},{cy}): {(r1, g1, b1)}"
 
     # 2. Dark pixels immediately adjacent to bright white highlight bar must gain a soft halo
-    halo_before = base_arr[102:122, 94:99].mean(axis=(0, 1))
-    halo_after = bloom_arr[102:122, 94:99].mean(axis=(0, 1))
+    halo_before = base_arr[170:230, 172:178].mean(axis=(0, 1))
+    halo_after = bloom_arr[170:230, 172:178].mean(axis=(0, 1))
     assert float(halo_after.mean() - halo_before.mean()) >= 2.0, (
         f"Expected soft halo glow next to highlight: before={halo_before}, after={halo_after}"
     )

@@ -294,11 +294,16 @@ def verify_backgrounds(assets_root: Path) -> list[str]:
             actual = np.asarray(im, dtype=np.uint8)
         expected = synthesize_obsidian_canvas(spec)
         if not np.array_equal(actual, expected):
-            max_diff = int(np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16))))
-            errors.append(
-                f"{spec.filename}: pixel mismatch against deterministic synthesis "
-                f"(max_diff={max_diff})"
-            )
+            diff = np.abs(actual.astype(np.int16) - expected.astype(np.int16))
+            max_diff = int(np.max(diff))
+            mismatch_ratio = float(np.count_nonzero(diff) / diff.size)
+            # Allow +/-1 LSB float32 transcendental rounding drift across CPU/libm
+            # implementations (e.g. x86_64 glibc vs Apple Silicon arm64) on <0.1% of samples.
+            if max_diff > 1 or mismatch_ratio >= 1e-3:
+                errors.append(
+                    f"{spec.filename}: pixel mismatch against deterministic synthesis "
+                    f"(max_diff={max_diff}, mismatch_ratio={mismatch_ratio:.6f})"
+                )
     return errors
 
 
