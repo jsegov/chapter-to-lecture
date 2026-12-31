@@ -1,6 +1,6 @@
 [project]
 name = "chapter-to-lecture-runtime"
-version = "1.0.0"
+version = "0.1.0"
 description = "Internal uv-managed Python runtime for the chapter-to-lecture Antigravity Plugin (no standalone CLI)"
 requires-python = ">=3.11,<3.15"
 license = "MIT"

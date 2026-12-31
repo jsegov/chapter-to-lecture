@@ -2,7 +2,7 @@
   "name": "chapter-to-lecture",
   "displayName": "Chapter-to-Lecture",
   "description": "Turn textbook chapter photos or PDFs into standalone 18-26 minute 3Blue1Brown-style YouTube lecture videos locally using TeX-free ManimCE, Gemini 3.8 Flash TTS, Playwright/D2/Matplotlib cards, and FFmpeg.",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "logo": "assets/logo.svg",
   "author": {
     "name": "jsegov",
