@@ -119,6 +119,8 @@ def test_root_plugin_json() -> None:
     assert re.fullmatch(r"\d+\.\d+\.\d+", data["version"])
     assert data["displayName"]
     assert len(data["description"]) >= 20
+    assert "18-26 minute" in data["description"]
+    assert "20-30 minute" not in data["description"]
     assert data["license"] == "MIT"
     assert data["homepage"].startswith("https://")
     assert data["repository"].startswith("https://")
@@ -149,9 +151,37 @@ def test_claude_plugin_compat_manifest() -> None:
     assert compat_path.is_file()
     data = json.loads(compat_path.read_text(encoding="utf-8"))
     assert data["name"] == "chapter-to-lecture"
+    assert "18-26 minute" in data["description"]
+    assert "20-30 minute" not in data["description"]
     assert data["skills"] == "./skills/"
     assert data["license"] == "MIT"
     assert not (REPO_ROOT / "hooks" / "hooks.json").exists()
+
+
+def test_manifest_version_parity() -> None:
+    root_plugin = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
+    claude_plugin = json.loads(
+        (REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+    )
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    uv_lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+
+    runtime_pkgs = [
+        pkg for pkg in uv_lock.get("package", []) if pkg.get("name") == "chapter-to-lecture-runtime"
+    ]
+    assert len(runtime_pkgs) == 1, (
+        "Expected exactly one chapter-to-lecture-runtime entry in uv.lock"
+    )
+
+    versions = {
+        "plugin.json": root_plugin["version"],
+        ".claude-plugin/plugin.json": claude_plugin["version"],
+        "pyproject.toml": pyproject["project"]["version"],
+        "uv.lock": runtime_pkgs[0]["version"],
+    }
+    for source, ver in versions.items():
+        assert re.fullmatch(r"\d+\.\d+\.\d+", ver), f"Invalid SemVer in {source}: {ver!r}"
+    assert len(set(versions.values())) == 1, f"Version mismatch across manifests: {versions}"
 
 
 def test_root_hooks_json() -> None:
@@ -235,6 +265,9 @@ def test_rules_agents_md_size_and_guardrails() -> None:
         "lyria-4",
         "^scene_[0-9]{2}_[a-z0-9_]+$",
         "CP-1",
+        "trace_route",
+        "CTL013",
+        "CTL016",
     ):
         assert required_token in text, (
             f"Missing guardrail token {required_token!r} in rules/AGENTS.md"
@@ -276,10 +309,21 @@ def test_skill_md_frontmatter_and_skeleton() -> None:
 def test_license_file() -> None:
     license_path = REPO_ROOT / "LICENSE"
     assert license_path.is_file()
-    text = license_path.read_text(encoding="utf-8")
-    assert "MIT License" in text
-    assert "SIL Open Font License 1.1" in text
-    assert "assets/fonts/" in text
+    license_text = license_path.read_text(encoding="utf-8")
+    assert license_text.startswith("MIT License\n")
+    assert "Permission is hereby granted, free of charge" in license_text
+    assert "SIL Open Font License" not in license_text, (
+        "Keep LICENSE pure MIT so GitHub licensee detects MIT; place font notices in THIRD_PARTY_NOTICES.md"
+    )
+    assert "Third-Party Font Notice" not in license_text
+
+    notices_path = REPO_ROOT / "THIRD_PARTY_NOTICES.md"
+    assert notices_path.is_file()
+    notices_text = notices_path.read_text(encoding="utf-8")
+    assert "SIL Open Font License 1.1" in notices_text
+    assert "assets/fonts/" in notices_text
+    for ofl_name in EXPECTED_OFL_FILES:
+        assert ofl_name in notices_text, f"Missing {ofl_name} attribution in THIRD_PARTY_NOTICES.md"
 
 
 def test_bundled_static_ttf_fonts_and_ofl_licenses() -> None:
@@ -321,6 +365,8 @@ def test_bundled_static_ttf_fonts_and_ofl_licenses() -> None:
     [
         "lectures/evals_for_ai_engineers/ch04_collaborative_eval/project.json",
         "lectures/evals_for_ai_engineers/book_memory.json",
+        "lectures/evals_for_ai_engineers/voice_config.json",
+        "voice_config.json",
         "inputs/page1.heic",
         "inputs/photo_01.jpg",
         "chapter4_scan.pdf",
@@ -346,6 +392,10 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "plugin.json",
         "hooks.json",
         "pyproject.toml",
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md",
+        "CHANGELOG.md",
+        "CONTRIBUTING.md",
         "rules/AGENTS.md",
         "assets/logo.svg",
         "assets/fonts/cmunrm.ttf",

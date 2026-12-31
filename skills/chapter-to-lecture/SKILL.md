@@ -58,6 +58,7 @@ $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA "chapter-to-lecture\ve
    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/doctor.py" --full --json
    ```
+   *(For offline Stages 0–2 verification before exporting `GEMINI_API_KEY`, pass `--allow-missing-api-key` to validate all 7 local/runtime/Playwright/Typst/D2 checks.)*
 
 3. **Normalize raw chapter photos or PDF into `<CHAPTER_DIR>/inputs/normalized/`:**
    ```bash
@@ -169,7 +170,7 @@ Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
 - For each scene `<scene_id>`:
   1. Read `<CHAPTER_DIR>/03_audio/<scene_id>_audio_manifest.json` and `<CHAPTER_DIR>/04_scenes/<scene_id>/assets/*.anchors.json`.
   2. Write `<CHAPTER_DIR>/04_scenes/<scene_id>/scene.py` subclassing `LectureScene` from `lecture_kit`.
-  3. **Automatic `PostToolUse` AST Gate (`hooks.json`):** Every write/edit to `04_scenes/<scene_id>/scene.py` automatically runs `lint_scene.py --hook` (`CTL001`–`CTL012`). Fix all reported errors immediately; optionally verify standalone with explicit manifest parity:
+  3. **Automatic `PostToolUse` AST Gate (`hooks.json`):** Every write/edit to `04_scenes/<scene_id>/scene.py` automatically runs `lint_scene.py --hook` (`CTL001`–`CTL016`). Fix all reported errors immediately; optionally verify standalone with explicit manifest parity:
      ```bash
      uv run --no-project python "$SCRIPTS/lint_scene.py" \
        "<CHAPTER_DIR>/04_scenes/<scene_id>/scene.py" \
@@ -228,5 +229,5 @@ Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
 
 - [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md) — `style_spec_3b1b_v3`: Standalone YouTube Subject Contract (`18–26 min`, `6–9` scenes), Closure Principle (*Explain Completely OR Omit Silently*), 4-Beat Causal Link Law, **Mandatory Formula -> Plain-Intuition Double-Read**, **Unhurried Concrete Operational Scale Calibration**, **No Unpacked Name-Drops**, zero spoken book shoutouts / `"Further Reading"` end cards, Winston Cold-Outsider Test, Subject-First Stage-Setting, 5-Altitude Wave, 7-Act Inversion, anti-slide-deck rules, style maps & canonical `_C` palette (Stage 2, Stage 5)
 - [`references/storyboard_schema.md`](./references/storyboard_schema.md) — Locked Pydantic v2 `StrictModel` JSON contracts (`omitted_topics[]`, `act0_stage_setting`, `source_citation`), V3 CP-1 outline template, `L01`–`L11` lint codes (all-beat `L11b`/`L11e` ban on spoken book credits & `"Further Reading"` cards), SHA-256 DAG nodes (Stage 1, Stage 2)
-- [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) — `lecture_kit.py` full API (incl. pixel-perfect orthogonal D2 `route_mobject` tracing via `Create` + `MoveAlongPath`), HTML/D2/Matplotlib `render_assets.py` payloads (incl. muted corner `source_citation` / `.card-citation`), `CTL001`–`CTL012` AST rules, RITL-DOC recipes (Stage 4, Stage 5)
-- [`references/qa_rubric.md`](./references/qa_rubric.md) — 3-Gate QA pass/fail rubric (Pedagogy & Standalone Self-Containment `L01`–`L11`, Mandatory Formula Double-Read / Scale Calibration / No Name-Drops audit, BBox + 3×3 VLM Contact Sheet w/ orthogonal D2 route trace check, Stage 3 Audio QA w/ Check #4b & `<= -36 dBFS` split quietness) and repair decision tree (Stage 5, Stage 6)
+- [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) — `lecture_kit.py` full API (incl. arc-length-locked orthogonal D2 `card.trace_route(...)`), HTML/D2/Matplotlib `render_assets.py` payloads (incl. muted corner `source_citation` / `.card-citation`), `CTL001`–`CTL016` AST rules, RITL-DOC recipes (Stage 4, Stage 5)
+- [`references/qa_rubric.md`](./references/qa_rubric.md) — 3-Gate QA pass/fail rubric (Pedagogy & Standalone Self-Containment `L01`–`L11`, Mandatory Formula Double-Read / Scale Calibration / No Name-Drops audit, `CTL001`–`CTL016` + BBox + 3×3 VLM Contact Sheet w/ orthogonal D2 `trace_route` check, Stage 3 Audio QA w/ Check #4b & `<= -36 dBFS` split quietness) and repair decision tree (Stage 5, Stage 6)

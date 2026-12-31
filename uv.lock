@@ -267,7 +267,7 @@ wheels = [
 
 [[package]]
 name = "chapter-to-lecture-runtime"
-version = "0.1.0"
+version = "1.0.0"
 source = { virtual = "." }
 dependencies = [
     { name = "d2lang" },

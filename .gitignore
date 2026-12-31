@@ -9,6 +9,7 @@ inputs/
 05_output/
 book_memory.json
 project.json
+voice_config.json
 qa_contact_sheet.png
 *.anchors.json
 

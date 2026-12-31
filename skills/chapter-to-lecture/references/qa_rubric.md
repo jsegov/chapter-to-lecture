@@ -34,7 +34,7 @@ UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv"
 ## Gate B — Visual, Geometry & VLM Contact-Sheet Audit (Stage 5)
 
 ### Layer 1: Static AST Gate (`lint_scene.py`)
-- `error_count == 0` across `CTL001`–`CTL012` (enforced automatically by `hooks.json` `PostToolUse` hook and again as pre-flight inside `render_scene.py`).
+- `error_count == 0` across `CTL001`–`CTL016` (enforced automatically by `hooks.json` `PostToolUse` hook and again as pre-flight inside `render_scene.py`).
 
 ### Layer 2: Programmatic Bounding-Box Gate (`04_scenes/<scene_id>/geometry_report.json`)
 Emitted automatically on every `LectureScene` render (`verify_frame` at beat starts, beat ends, and `scene_end`):
@@ -55,10 +55,10 @@ Inspect `04_scenes/<scene_id>/qa_contact_sheet.png` (plus `qa_contact_sheet_2.pn
 1. **Legibility & Hierarchy:** All prose, card text, axis ticks, and formula subscripts cleanly readable (`>= 26pt` equivalent at 1080p); `<= 25` display words outside HTML cards; HTML cards `<= 75` rendered words of scannable visual shorthand (never dense slide paragraphs; muted `source_citation` excluded).
 2. **Safe-Zone & Caption Hygiene:** Nothing clips cyan `SAFE_FRAME` or dips into the red `CAPTION SAFE` strip.
 3. **Zero Unintended Overlap:** Arrows, braces, labels, and formulas never collide with card text or each other.
-4. **Palette Discipline:** Pure `#000000` background, `<= 4` active semantic `_C` hues, consistent with `symbol_palette`, zero pure-black invisible text on dark cards or flipped white text on bright pills.
-5. **Anchor, Spotlight & Orthogonal D2 Route Precision:** Every `anchor_rect`, `spotlight`, `arrow_to`, and `route_mobject` aligns flush with its target box/path on the card or D2 diagram. For orthogonal D2 routes, verify the glowing trace hugs every 90° corner pixel-for-pixel (must be animated via `Create(route, rate_func=linear)` paired with `MoveAlongPath(dot, route, rate_func=linear)` — **NEVER `TracedPath(dot.get_center)`**, which chamfers 90° corners diagonally off the dotted D2 line under 30fps sampling!).
+4. **Palette & Container Discipline:** Pure `#000000` background, `<= 4` active semantic `_C` hues, consistent with `symbol_palette`, zero pure-black invisible text on dark cards or flipped white text on bright pills, zero `Indicate` fill washout on dark-glass cards (`CTL015`), and zero malformed CMU Serif Greek glyphs (`CTL014`).
+5. **Anchor, Spotlight & Orthogonal D2 Route Precision:** Every `anchor_rect`, `spotlight`, `arrow_to`, `route_mobject`, and `trace_route` aligns flush with its target box/path on the card or D2 diagram. For animated orthogonal D2 routes, verify the glowing trace hugs every 90° corner pixel-for-pixel with the leading dot locked to the tip (must use `route, dot, anim = card.trace_route(edge_id, ...)` — **NEVER `TracedPath(dot.get_center)`** [`CTL013`, chamfers 90° corners] **or naive `Create(route)` + `MoveAlongPath(dot, route)`** [desyncs the dot across unequal L-segments in ManimCE `v0.22.1`]!).
 6. **Pedagogical Clarity:** Each tile visually reinforces the beat's narration (no blank/stale frames lingering past their cue).
-7. **Standalone Visual Hygiene & Spoiler Check:** Zero `"Further Reading"` end cards / book-credit end slates, `"Book Signpost"`, `"Chapter N"`, `"Figure N-M"`, companion-handout, or unexplained internal trace-ID banners/headers/badges anywhere (including the final beat — end cleanly on crisp subject-mastery synthesis/takeaway); muted corner `.card-citation` (`source_citation`) on source-grounded HTML cards stays cleanly inside `SAFE_FRAME` above `BOTTOM_CAPTION_SAFE`; zero premature formula/symbol spoilers in early diagrams before formalism arrives.
+7. **Standalone Visual Hygiene & Spoiler Check:** Zero `"Further Reading"` end cards / book-credit end slates, `"Book Signpost"`, `"Chapter N"`, `"Figure N-M"`, companion-handout, or unexplained internal trace-ID banners/headers/badges anywhere (`CTL016`, including the final beat — end cleanly on crisp subject-mastery synthesis/takeaway); muted corner `.card-citation` (`source_citation`) on source-grounded HTML cards stays cleanly inside `SAFE_FRAME` above `BOTTOM_CAPTION_SAFE`; zero premature formula/symbol spoilers in early diagrams before formalism arrives.
 
 ### Repair Decision Tree (Max **3 Iterations** Per Scene)
 1. **Traceback (`AttributeError` / `TypeError` / `NameError`):** Read `docstring_hint` from `render_scene.py --json` + RITL-DOC recipes in `references/lecture_kit_api.md` -> patch `scene.py` -> re-render draft.
