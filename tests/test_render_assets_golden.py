@@ -601,3 +601,194 @@ def test_html_card_source_citation_footer_renders_without_overflow(tmp_path: Pat
                 )
     finally:
         renderer.close()
+
+
+# ---------------------------------------------------------------------------
+# v1.0.0 Regression Tests (P0-3 update_project & P1-7 Windows d2.exe / MPL close)
+# ---------------------------------------------------------------------------
+
+
+def test_find_d2_binary_windows_venv_exe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    scripts_dir = tmp_path / "venv" / "Scripts"
+    scripts_dir.mkdir(parents=True)
+    fake_py = scripts_dir / "python.exe"
+    fake_py.write_bytes(b"")
+    fake_d2_exe = scripts_dir / "d2.exe"
+    fake_d2_exe.write_bytes(b"")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(sys, "executable", str(fake_py))
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert ra._find_d2_binary() == str(fake_d2_exe)
+
+    # On non-Windows platforms, only `d2` (not `d2.exe`) should match
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert ra._find_d2_binary() is None
+    fake_d2_unix = scripts_dir / "d2"
+    fake_d2_unix.write_bytes(b"")
+    assert ra._find_d2_binary() == str(fake_d2_unix)
+
+
+def test_matplotlib_closes_figure_on_build_and_save_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    plt.close("all")
+    assert plt.get_fignums() == []
+
+    templates_dir = ra.resolve_templates_dir()
+    fonts_dir = ra.resolve_fonts_dir()
+
+    # 1. Error during heatmap construction (missing 'values' key)
+    with pytest.raises(KeyError):
+        ra._render_mpl_chart_asset(
+            spec={"chart_type": "heatmap"},
+            width_px=600,
+            dpr=2,
+            out_png=tmp_path / "bad_heatmap.png",
+            templates_dir=templates_dir,
+            fonts_dir=fonts_dir,
+        )
+    assert plt.get_fignums() == [], "Heatmap build error leaked an open Matplotlib figure"
+
+    # 2. Error during multi_panel_bar_line construction (missing series 'x')
+    with pytest.raises(KeyError):
+        ra._render_mpl_chart_asset(
+            spec={
+                "chart_type": "multi_panel_bar_line",
+                "panels": [{"kind": "line", "series": [{"y": [1, 2]}]}],
+            },
+            width_px=600,
+            dpr=2,
+            out_png=tmp_path / "bad_multi.png",
+            templates_dir=templates_dir,
+            fonts_dir=fonts_dir,
+        )
+    assert plt.get_fignums() == [], "Multi-panel build error leaked an open Matplotlib figure"
+
+    # 3. Unsupported chart_type
+    with pytest.raises(ra.AssetRenderError):
+        ra._render_mpl_chart_asset(
+            spec={"chart_type": "nonexistent_chart"},
+            width_px=600,
+            dpr=2,
+            out_png=tmp_path / "bad_type.png",
+            templates_dir=templates_dir,
+            fonts_dir=fonts_dir,
+        )
+    assert plt.get_fignums() == [], "Unsupported chart_type leaked an open Matplotlib figure"
+
+    # 4. Error during fig.savefig()
+    from matplotlib.figure import Figure
+
+    def _boom_savefig(self: Figure, *_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("simulated disk full during savefig")
+
+    monkeypatch.setattr(Figure, "savefig", _boom_savefig)
+    with pytest.raises(RuntimeError, match="simulated disk full"):
+        ra._render_mpl_chart_asset(
+            spec={
+                "chart_type": "heatmap",
+                "values": [[0.1, 0.9], [0.4, 0.6]],
+            },
+            width_px=600,
+            dpr=2,
+            out_png=tmp_path / "boom_save.png",
+            templates_dir=templates_dir,
+            fonts_dir=fonts_dir,
+        )
+    assert plt.get_fignums() == [], "savefig error leaked an open Matplotlib figure"
+
+
+def test_render_workspace_assets_update_project_false_preserves_project_json(
+    tmp_path: Path,
+) -> None:
+    import json
+    from datetime import UTC, datetime
+
+    from schemas import (
+        ProjectManifest,
+        SceneManifestEntry,
+        load_project_manifest,
+        save_project_manifest,
+    )
+
+    scene_id = "scene_01_chart"
+    now = datetime(2026, 12, 30, 0, 0, 0, tzinfo=UTC)
+    proj_path = tmp_path / "project.json"
+    save_project_manifest(
+        ProjectManifest(
+            book_id="test_book",
+            chapter_id="ch04_test",
+            chapter_title="Test Chapter",
+            created_at=now,
+            updated_at=now,
+            scenes={
+                scene_id: SceneManifestEntry(
+                    scene_id=scene_id,
+                    scene_index=1,
+                    audio_manifest_path=f"03_audio/{scene_id}_audio_manifest.json",
+                    code_path=f"04_scenes/{scene_id}/scene.py",
+                    status="audio_ready",
+                )
+            },
+        ),
+        proj_path,
+    )
+
+    sb_path = tmp_path / "02_pedagogy" / "director_storyboard.json"
+    sb_path.parent.mkdir(parents=True, exist_ok=True)
+    sb_path.write_text(
+        json.dumps(
+            {
+                "symbol_palette": {},
+                "scenes": [
+                    {
+                        "scene_id": scene_id,
+                        "assets": [
+                            {
+                                "asset_id": "mini_heatmap",
+                                "producer": "mpl_chart",
+                                "width_px": 500,
+                                "dpr": 2,
+                                "expected_anchors": ["plot_area", "cell_0_0"],
+                                "spec": {
+                                    "chart_type": "heatmap",
+                                    "height_px": 300,
+                                    "values": [[0.2, 0.8], [0.5, 0.5]],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    before_bytes = proj_path.read_bytes()
+    summary = ra.render_workspace_assets(
+        tmp_path,
+        scenes_arg=scene_id,
+        update_project=False,
+    )
+    assert summary["scenes"][scene_id]["count"] == 1
+    assert (tmp_path / "04_scenes" / scene_id / "assets" / "asset_index.json").is_file()
+    assert (tmp_path / "04_scenes" / scene_id / "assets" / "mini_heatmap.png").is_file()
+    assert proj_path.read_bytes() == before_bytes, (
+        "render_workspace_assets(update_project=False) must never mutate project.json"
+    )
+
+    # Now verify update_project=True DOES update project.json cleanly (and hits cache)
+    ra.render_workspace_assets(tmp_path, scenes_arg=scene_id, update_project=True)
+    updated = load_project_manifest(proj_path)
+    assert updated.scenes[scene_id].assets_bundle_hash is not None
+    assert updated.scenes[scene_id].status == "assets_ready"
+    assert "mini_heatmap" in updated.scenes[scene_id].assets

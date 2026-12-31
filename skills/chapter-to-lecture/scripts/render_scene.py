@@ -118,29 +118,64 @@ def _get_manim_version() -> str:
 
 
 def discover_scene_class(scene_py: Path) -> str:
-    """Discover the single ``LectureScene`` (or ``Scene``) subclass defined in ``scene.py``."""
-    tree = ast.parse(scene_py.read_text(encoding="utf-8"), filename=str(scene_py))
-    lecture_classes: list[str] = []
-    fallback_classes: list[str] = []
-    for node in tree.body:
-        if not isinstance(node, ast.ClassDef):
-            continue
-        base_names: set[str] = set()
-        for b in node.bases:
-            if isinstance(b, ast.Name):
-                base_names.add(b.id)
-            elif isinstance(b, ast.Attribute):
-                base_names.add(b.attr)
-        if "LectureScene" in base_names:
-            lecture_classes.append(node.name)
-        elif base_names & {"MovingCameraScene", "Scene", "ZoomedScene"}:
-            fallback_classes.append(node.name)
+    """Discover the ``LectureScene`` (or ``Scene``) subclass defined in ``scene.py``.
 
-    candidates = lecture_classes or fallback_classes
-    if len(candidates) == 1:
-        return candidates[0]
-    if len(candidates) > 1:
-        return candidates[-1]
+    Transitively tracks indirect subclasses defined in the same module (for example,
+    ``class _Base(LectureScene)`` -> ``class Scene01(_Base)``).
+    """
+    tree = ast.parse(scene_py.read_text(encoding="utf-8"), filename=str(scene_py))
+    class_defs = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+
+    def _base_names(cls_node: ast.ClassDef) -> set[str]:
+        names: set[str] = set()
+        for b in cls_node.bases:
+            if isinstance(b, ast.Name):
+                names.add(b.id)
+            elif isinstance(b, ast.Attribute):
+                names.add(b.attr)
+        return names
+
+    lecture_set: set[str] = {"LectureScene"}
+    fallback_set: set[str] = {"MovingCameraScene", "Scene", "ZoomedScene"}
+
+    changed = True
+    while changed:
+        changed = False
+        for node in class_defs:
+            bases = _base_names(node)
+            if node.name not in lecture_set and (bases & lecture_set):
+                lecture_set.add(node.name)
+                fallback_set.discard(node.name)
+                changed = True
+            elif (
+                node.name not in lecture_set
+                and node.name not in fallback_set
+                and (bases & fallback_set)
+            ):
+                fallback_set.add(node.name)
+                changed = True
+
+    lecture_classes = [node.name for node in class_defs if node.name in lecture_set]
+    fallback_classes = [node.name for node in class_defs if node.name in fallback_set]
+
+    all_parent_names: set[str] = set()
+    for node in class_defs:
+        all_parent_names.update(_base_names(node))
+
+    def _pick_best(candidates: list[str]) -> str | None:
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+        leaves = [c for c in candidates if c not in all_parent_names]
+        pool = leaves or candidates
+        public_pool = [c for c in pool if not c.startswith("_")]
+        final_pool = public_pool or pool
+        return final_pool[-1]
+
+    chosen = _pick_best(lecture_classes) or _pick_best(fallback_classes)
+    if chosen is not None:
+        return chosen
     raise ValueError(f"No LectureScene/Scene subclass found in {scene_py}")
 
 
@@ -529,6 +564,9 @@ def generate_contact_sheets(
     sheet_w, sheet_h = 1920, 1080
     tile_w, tile_h = 640, 360
 
+    for old_sheet in scene_dir.glob("qa_contact_sheet*.png"):
+        old_sheet.unlink(missing_ok=True)
+
     for page_idx in range(0, len(samples), 9):
         chunk_samples = samples[page_idx : page_idx + 9]
         chunk_frames = frames[page_idx : page_idx + 9]
@@ -606,7 +644,121 @@ def _find_manim_intermediate_mp4(media_dir: Path, scene_class: str) -> Path:
     raise FileNotFoundError(f"Manim did not produce an output MP4 under {media_dir}")
 
 
-def _ensure_scene_assets(workspace: Path, scene_id: str) -> None:
+def _tier_render_meta_path(scene_dir: Path, quality: str) -> Path:
+    """Return tier-scoped metadata path (``render_meta_draft.json`` / ``render_meta_final.json``)."""
+    return scene_dir / f"render_meta_{quality}.json"
+
+
+def _scene_needs_asset_build(
+    workspace: Path,
+    scene_entry: dict[str, Any],
+    *,
+    symbol_palette: dict[str, Any],
+    fonts_hash: str | None = None,
+) -> bool:
+    """Return True if any declared storyboard asset for ``scene_entry`` is missing or stale."""
+    assets = scene_entry.get("assets") or []
+    if not assets:
+        return False
+    scene_id = str(scene_entry["scene_id"])
+    assets_dir = workspace / "04_scenes" / scene_id / "assets"
+    index_path = assets_dir / "asset_index.json"
+    if not index_path.is_file():
+        return True
+    try:
+        idx_data = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return True
+    if not isinstance(idx_data, dict):
+        return True
+    indexed_assets = idx_data.get("assets")
+    if not isinstance(indexed_assets, dict):
+        return True
+
+    import render_assets
+
+    t_dir = render_assets.resolve_templates_dir()
+    f_hash = (
+        fonts_hash
+        if fonts_hash is not None
+        else render_assets._compute_font_dir_hash(render_assets.resolve_fonts_dir())
+    )
+    for asset in assets:
+        aid = str(asset["asset_id"])
+        if (
+            not (assets_dir / f"{aid}.png").is_file()
+            or not (assets_dir / f"{aid}.anchors.json").is_file()
+        ):
+            return True
+        rec = indexed_assets.get(aid)
+        if not isinstance(rec, dict):
+            return True
+        expected_spec_hash = render_assets.compute_asset_spec_hash(
+            {
+                "producer": str(asset["producer"]),
+                "template": asset.get("template"),
+                "spec": dict(asset.get("spec") or {}),
+                "width_px": int(asset.get("width_px", 1200)),
+                "dpr": int(asset.get("dpr", 3)),
+            },
+            template_sha256=render_assets._template_file_hash(
+                str(asset["producer"]), asset.get("template"), t_dir
+            ),
+            symbol_palette=symbol_palette,
+            fonts_sha256=f_hash,
+        )
+        if rec.get("spec_hash") != expected_spec_hash:
+            return True
+    return False
+
+
+def _prebuild_missing_scene_assets(workspace: Path, scene_ids: list[str]) -> list[str]:
+    """Compile missing/stale storyboard assets once in parent before spawning workers."""
+    storyboard_path = workspace / "02_pedagogy" / "director_storyboard.json"
+    if not storyboard_path.is_file():
+        return []
+    try:
+        sb = json.loads(storyboard_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    scenes_by_id = {str(s["scene_id"]): s for s in (sb.get("scenes") or []) if s.get("scene_id")}
+    symbol_palette = sb.get("symbol_palette") or {}
+    fonts_hash: str | None = None
+    missing_ids: list[str] = []
+    for sid in scene_ids:
+        scene_py = workspace / "04_scenes" / sid / "scene.py"
+        audio_manifest_path = workspace / "03_audio" / f"{sid}_audio_manifest.json"
+        if not scene_py.is_file() or not audio_manifest_path.is_file():
+            continue
+        sc = scenes_by_id.get(sid)
+        if not sc or not sc.get("assets"):
+            continue
+        if fonts_hash is None:
+            import render_assets
+
+            fonts_hash = render_assets._compute_font_dir_hash(render_assets.resolve_fonts_dir())
+        if _scene_needs_asset_build(
+            workspace, sc, symbol_palette=symbol_palette, fonts_hash=fonts_hash
+        ):
+            missing_ids.append(sid)
+
+    if missing_ids:
+        import render_assets
+
+        render_assets.render_workspace_assets(
+            workspace,
+            scenes_arg=",".join(missing_ids),
+            update_project=True,
+        )
+    return missing_ids
+
+
+def _ensure_scene_assets(
+    workspace: Path,
+    scene_id: str,
+    *,
+    update_project: bool = False,
+) -> None:
     storyboard_path = workspace / "02_pedagogy" / "director_storyboard.json"
     if not storyboard_path.is_file():
         return
@@ -617,22 +769,15 @@ def _ensure_scene_assets(workspace: Path, scene_id: str) -> None:
     sc = next((s for s in (sb.get("scenes") or []) if s.get("scene_id") == scene_id), None)
     if not sc or not sc.get("assets"):
         return
-    assets_dir = workspace / "04_scenes" / scene_id / "assets"
-    index_path = assets_dir / "asset_index.json"
-    needs_build = not index_path.is_file()
-    if not needs_build:
-        for asset in sc["assets"]:
-            aid = asset["asset_id"]
-            if (
-                not (assets_dir / f"{aid}.png").is_file()
-                or not (assets_dir / f"{aid}.anchors.json").is_file()
-            ):
-                needs_build = True
-                break
-    if needs_build:
+    symbol_palette = sb.get("symbol_palette") or {}
+    if _scene_needs_asset_build(workspace, sc, symbol_palette=symbol_palette):
         import render_assets
 
-        render_assets.render_workspace_assets(workspace, scenes_arg=scene_id)
+        render_assets.render_workspace_assets(
+            workspace,
+            scenes_arg=scene_id,
+            update_project=update_project,
+        )
 
 
 def render_single_scene(
@@ -645,11 +790,13 @@ def render_single_scene(
     strict_timing: bool = False,
     force: bool = False,
     math_engine: str = "typst",
+    ensure_assets: bool = True,
 ) -> dict[str, Any]:
     """Render one scene inside its isolated ``.manim_media/<tier>/`` directory.
 
-    Writes ONLY per-scene artifacts (MP4, ``render_meta.json``, ``qa_contact_sheet.png``,
-    plus ``geometry_report.json`` and ``actual_beat_offsets.json`` via ``LectureScene``).
+    Writes ONLY per-scene artifacts (MP4, ``render_meta_<tier>.json``, ``render_meta.json``,
+    ``qa_contact_sheet.png``, plus ``geometry_report.json`` and ``actual_beat_offsets.json``
+    via ``LectureScene``). Never mutates ``project.json``.
     """
     t0 = time.monotonic()
     workspace = Path(workspace_str).resolve()
@@ -668,8 +815,9 @@ def render_single_scene(
             "error": f"Missing audio manifest: {audio_manifest_path}",
         }
 
-    # Step 0: Ensure storyboard assets exist if declared
-    _ensure_scene_assets(workspace, scene_id)
+    # Step 0: Ensure storyboard assets exist if invoked standalone (never mutates project.json)
+    if ensure_assets:
+        _ensure_scene_assets(workspace, scene_id, update_project=False)
 
     # Step 1: Mandatory pre-flight AST gate
     lint_report = lint_scene.lint_file(
@@ -713,24 +861,32 @@ def render_single_scene(
     )
 
     out_mp4 = scene_dir / str(profile["mp4_name"])
+    tier_meta_path = _tier_render_meta_path(scene_dir, quality)
     render_meta_path = scene_dir / "render_meta.json"
-    if not force and render_meta_path.is_file() and out_mp4.is_file():
-        try:
-            existing = RenderMeta.model_validate_json(render_meta_path.read_text(encoding="utf-8"))
-            if (
-                existing.quality == tier_name
-                and existing.render_input_hash == render_input_hash
-                and file_sha256(out_mp4) == existing.mp4_sha256
-            ):
-                return {
-                    "ok": True,
-                    "scene_id": scene_id,
-                    "status": "cached",
-                    "cached": True,
-                    "render_meta": existing.model_dump(mode="json"),
-                }
-        except (OSError, ValueError, KeyError, RuntimeError):
-            existing = None
+    if not force and out_mp4.is_file():
+        for candidate_meta_path in (tier_meta_path, render_meta_path):
+            if not candidate_meta_path.is_file():
+                continue
+            try:
+                existing = RenderMeta.model_validate_json(
+                    candidate_meta_path.read_text(encoding="utf-8")
+                )
+                if (
+                    existing.quality == tier_name
+                    and existing.render_input_hash == render_input_hash
+                    and file_sha256(out_mp4) == existing.mp4_sha256
+                ):
+                    if candidate_meta_path != tier_meta_path:
+                        save_json_atomic(tier_meta_path, existing)
+                    return {
+                        "ok": True,
+                        "scene_id": scene_id,
+                        "status": "cached",
+                        "cached": True,
+                        "render_meta": existing.model_dump(mode="json"),
+                    }
+            except (OSError, ValueError, KeyError, RuntimeError):
+                continue
 
     # Step 3: Isolated per-scene, per-tier ManimCE render
     try:
@@ -780,6 +936,10 @@ def render_single_scene(
         str(scene_py),
         scene_class,
     ]
+    # Remove stale per-render sidecars immediately before Manim executes so prior-run
+    # geometry violations or cross-tier beat offsets can never leak into this render.
+    (scene_dir / "geometry_report.json").unlink(missing_ok=True)
+    (scene_dir / "actual_beat_offsets.json").unlink(missing_ok=True)
     try:
         proc = subprocess.run(
             manim_cmd,
@@ -893,6 +1053,7 @@ def render_single_scene(
         contact_sheet_paths=contact_sheet_paths,
         render_wall_s=wall_s,
     )
+    save_json_atomic(tier_meta_path, meta)
     save_json_atomic(render_meta_path, meta)
 
     timing_failed = strict_timing and meta.has_timing_overrun
@@ -981,9 +1142,9 @@ def render_scenes_batch(
     """Render one or more scenes concurrently, atomically merging results into ``project.json``."""
     ws = workspace.resolve()
     if scenes_arg.strip().lower() == "all":
-        scene_ids = _discover_workspace_scene_ids(ws)
+        scene_ids = list(dict.fromkeys(_discover_workspace_scene_ids(ws)))
     else:
-        scene_ids = [s.strip() for s in scenes_arg.split(",") if s.strip()]
+        scene_ids = list(dict.fromkeys(s.strip() for s in scenes_arg.split(",") if s.strip()))
     if not scene_ids:
         raise ValueError(f"No scenes resolved for --scenes {scenes_arg!r} in {ws}")
 
@@ -995,6 +1156,10 @@ def render_scenes_batch(
             math_engine = proj.config.math_engine
         except (OSError, ValueError):
             math_engine = os.environ.get("CTL_MATH_ENGINE", "typst")
+
+    # Pre-build missing/stale storyboard assets once in the parent process before spawning
+    # workers (single browser launch, atomic parent-only project.json update).
+    _prebuild_missing_scene_assets(ws, scene_ids)
 
     default_workers = min(4, max(1, (os.cpu_count() or 4) // 2))
     n_workers = max(1, min(4, int(workers if workers is not None else default_workers)))
@@ -1011,6 +1176,7 @@ def render_scenes_batch(
                 strict_timing=strict_timing,
                 force=force,
                 math_engine=math_engine,
+                ensure_assets=False,
             )
             results.append(res)
             _merge_render_meta_into_project(ws, [res])
@@ -1030,6 +1196,7 @@ def render_scenes_batch(
                     strict_timing=strict_timing,
                     force=force,
                     math_engine=math_engine,
+                    ensure_assets=False,
                 ): sid
                 for sid in scene_ids
             }

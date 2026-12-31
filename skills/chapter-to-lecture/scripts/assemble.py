@@ -32,6 +32,7 @@ import array
 import json
 import logging
 import math
+import os
 import re
 import statistics
 import subprocess
@@ -311,18 +312,27 @@ def probe_video_clip(path: Path, expected_fps: int) -> VideoStreamProbe:
     )
 
 
+def _wav_duration_s(wav_path: Path) -> float:
+    """Return WAV duration in seconds by reading only the RIFF/WAVE header."""
+    with wave.open(str(wav_path), "rb") as wf:
+        sr = wf.getframerate()
+        nframes = wf.getnframes()
+    return nframes / float(sr) if sr > 0 else 0.0
+
+
 def _wav_duration_and_rms_dbfs(wav_path: Path) -> tuple[float, float]:
     """Compute WAV duration and active RMS dBFS directly from a PCM WAV file."""
     with wave.open(str(wav_path), "rb") as wf:
         sr = wf.getframerate()
         nframes = wf.getnframes()
         sw = wf.getsampwidth()
+        nch = wf.getnchannels()
         raw = wf.readframes(nframes)
     dur_s = nframes / float(sr) if sr > 0 else 0.0
     if nframes == 0 or sw != 2:
         return dur_s, -20.0
     samples = array.array("h")
-    samples.frombytes(raw[: nframes * wf.getnchannels() * 2])
+    samples.frombytes(raw[: nframes * nch * 2])
     if sys.byteorder == "big":
         samples.byteswap()
     active_thresh = 32768.0 * (10.0 ** (-42.0 / 20.0))
@@ -376,7 +386,8 @@ def build_reconciled_timeline(
     """Build the authoritative integer-frame ``ReconciledTimeline`` across all scenes."""
     fps = 30 if quality == "final" else 15
     samples_per_frame = MASTER_SAMPLE_RATE // fps  # 1600 (30fps) or 3200 (15fps)
-    clip_name = "final_1080p30.mp4" if quality == "final" else "draft_480p15.mp4"
+    expected_tier = "final_1080p30" if quality == "final" else "draft_480p15"
+    clip_name = f"{expected_tier}.mp4"
 
     scenes_out: list[ReconciledScene] = []
     warnings: list[str] = []
@@ -397,18 +408,68 @@ def build_reconciled_timeline(
         video_probe = probe_video_clip(clip_path, expected_fps=fps)
 
         render_meta: schemas.RenderMeta | None = None
-        meta_path = scene_dir / "render_meta.json"
-        if meta_path.is_file():
-            render_meta = schemas.RenderMeta.model_validate_json(
-                meta_path.read_text(encoding="utf-8")
+        tier_meta_path = scene_dir / f"render_meta_{quality}.json"
+        legacy_meta_path = scene_dir / "render_meta.json"
+        for candidate_path in (tier_meta_path, legacy_meta_path):
+            if not candidate_path.is_file():
+                continue
+            try:
+                candidate_meta = schemas.RenderMeta.model_validate_json(
+                    candidate_path.read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError, ValidationError) as exc:
+                msg = f"Ignoring unreadable {candidate_path.name} for {sid}: {exc}"
+                logger.warning(msg)
+                warnings.append(msg)
+                continue
+            if candidate_meta.quality == expected_tier:
+                render_meta = candidate_meta
+                break
+            msg = (
+                f"Ignoring cross-tier {candidate_path.name} for {sid}: "
+                f"quality={candidate_meta.quality!r} != expected {expected_tier!r}"
             )
+            logger.warning(msg)
+            warnings.append(msg)
 
         offsets_path = scene_dir / "actual_beat_offsets.json"
         actual_offsets: schemas.ActualBeatOffsets | None = None
         if offsets_path.is_file():
-            actual_offsets = schemas.ActualBeatOffsets.model_validate_json(
-                offsets_path.read_text(encoding="utf-8")
-            )
+            try:
+                candidate_offsets = schemas.ActualBeatOffsets.model_validate_json(
+                    offsets_path.read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError, ValidationError) as exc:
+                msg = f"Ignoring unreadable actual_beat_offsets.json for {sid}: {exc}"
+                logger.warning(msg)
+                warnings.append(msg)
+                candidate_offsets = None
+
+            if candidate_offsets is not None:
+                expected_offset_frames = round(candidate_offsets.actual_total_s * fps)
+                offset_frame_delta = abs(video_probe.nb_frames - expected_offset_frames)
+                planned_frames = round(audio_manifest.total_scene_duration_s * fps)
+                if candidate_offsets.fps != fps:
+                    msg = (
+                        f"Ignoring stale cross-tier actual_beat_offsets.json for {sid}: "
+                        f"offsets.fps={candidate_offsets.fps} != target fps={fps}"
+                    )
+                    logger.warning(msg)
+                    warnings.append(msg)
+                elif (
+                    offset_frame_delta > 2
+                    and abs(video_probe.nb_frames - planned_frames) < offset_frame_delta
+                ):
+                    msg = (
+                        f"Ignoring stale actual_beat_offsets.json for {sid}: "
+                        f"offsets expect {expected_offset_frames} frames "
+                        f"({candidate_offsets.actual_total_s:.3f}s) vs video "
+                        f"{video_probe.nb_frames} frames (delta={offset_frame_delta})"
+                    )
+                    logger.warning(msg)
+                    warnings.append(msg)
+                else:
+                    actual_offsets = candidate_offsets
 
         has_overrun = bool(actual_offsets and actual_offsets.has_overrun)
         total_overrun_s = actual_offsets.total_overrun_s if actual_offsets else 0.0
@@ -440,22 +501,24 @@ def build_reconciled_timeline(
         scene_cue_misses: list[dict[str, Any]] = []
         audio_file_cursors: dict[str, float] = {}
         for beat in audio_manifest.beats:
-            wav_path = workspace / beat.audio_file
-            speech_dur_s = max(0.05, beat.speech_end_s - beat.speech_start_s)
-            wav_dur_s = (
-                _wav_duration_and_rms_dbfs(wav_path)[0] if wav_path.is_file() else speech_dur_s
-            )
             cursor_s = audio_file_cursors.get(beat.audio_file, 0.0)
-            chunk_start = (
-                beat.chunk_audio_start_s
-                if beat.chunk_audio_start_s is not None
-                else min(cursor_s, max(0.0, wav_dur_s - 0.02))
-            )
-            chunk_end = (
-                beat.chunk_audio_end_s
-                if beat.chunk_audio_end_s is not None
-                else min(wav_dur_s, chunk_start + speech_dur_s)
-            )
+            if beat.chunk_audio_start_s is not None and beat.chunk_audio_end_s is not None:
+                chunk_start = beat.chunk_audio_start_s
+                chunk_end = beat.chunk_audio_end_s
+            else:
+                wav_path = workspace / beat.audio_file
+                speech_dur_s = max(0.05, beat.speech_end_s - beat.speech_start_s)
+                wav_dur_s = _wav_duration_s(wav_path) if wav_path.is_file() else speech_dur_s
+                chunk_start = (
+                    beat.chunk_audio_start_s
+                    if beat.chunk_audio_start_s is not None
+                    else min(cursor_s, max(0.0, wav_dur_s - 0.02))
+                )
+                chunk_end = (
+                    beat.chunk_audio_end_s
+                    if beat.chunk_audio_end_s is not None
+                    else min(wav_dur_s, chunk_start + speech_dur_s)
+                )
             audio_file_cursors[beat.audio_file] = max(cursor_s, chunk_end)
 
             off_entry = offset_by_beat.get(beat.beat_id) if has_overrun else None
@@ -936,6 +999,24 @@ def parse_loudnorm_json(stderr_text: str) -> dict[str, Any]:
     return json.loads(matches[-1].group(0))
 
 
+_LOUDNORM_PASS1_KEYS = ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")
+
+
+def _loudnorm_stats_are_finite(stats: dict[str, Any]) -> bool:
+    """Return True iff all 5 Pass-1 loudnorm measurements parse as finite floats."""
+    for key in _LOUDNORM_PASS1_KEYS:
+        raw = stats.get(key)
+        if raw is None:
+            return False
+        try:
+            val = float(str(raw).strip())
+        except (ValueError, TypeError):
+            return False
+        if not math.isfinite(val):
+            return False
+    return True
+
+
 def run_two_pass_loudnorm(
     pre_master_path: Path,
     master_audio_path: Path,
@@ -985,11 +1066,11 @@ def run_two_pass_loudnorm(
     )
     stats1 = parse_loudnorm_json(p1.stderr)
 
-    # Edge-case guard: pure silence clip ("-inf")
-    if str(stats1.get("input_i", "")).strip().lower() in {"-inf", "inf", "nan", ""}:
+    # Edge-case guard: silent or ultra-short clips yielding non-finite Pass-1 stats
+    if not _loudnorm_stats_are_finite(stats1):
         logger.warning(
-            "Pass 1 loudnorm reported silent input_i=%r; bypassing Pass 2 loudnorm.",
-            stats1.get("input_i"),
+            "Pass 1 loudnorm reported non-finite stats (%s); bypassing Pass 2 loudnorm.",
+            {k: stats1.get(k) for k in _LOUDNORM_PASS1_KEYS},
         )
         _run_cmd(
             [
@@ -1379,6 +1460,30 @@ def check_stream_parity(
     return len(reasons) == 0, reasons
 
 
+def _scene_needs_color_grade(rs: ReconciledScene) -> bool:
+    """Return True if a scene has verified metadata stating it was NOT yet color-graded."""
+    return rs.render_meta is not None and not rs.render_meta.color_graded
+
+
+def build_fallback_video_filtergraph(timeline: ReconciledTimeline) -> str:
+    """Build per-input FFmpeg filtergraph normalizing streams and grading ONLY ungraded clips."""
+    target_w, target_h = (1920, 1080) if timeline.quality == "final" else (854, 480)
+    n_scenes = len(timeline.scenes)
+    parts: list[str] = []
+    for idx, rs in enumerate(timeline.scenes):
+        grade_prefix = "eq=saturation=1.30," if _scene_needs_color_grade(rs) else ""
+        out_pad = "vout" if n_scenes == 1 else f"v{idx}"
+        parts.append(
+            f"[{idx}:v]{grade_prefix}"
+            f"scale={target_w}:{target_h}:flags=bicubic,"
+            f"fps={timeline.fps},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[{out_pad}]"
+        )
+    if n_scenes > 1:
+        v_inputs = "".join(f"[v{idx}]" for idx in range(n_scenes))
+        parts.append(f"{v_inputs}concat=n={n_scenes}:v=1:a=0[vout]")
+    return ";".join(parts)
+
+
 def mux_final_mp4(
     workspace: Path,
     timeline: ReconciledTimeline,
@@ -1389,65 +1494,73 @@ def mux_final_mp4(
     *,
     has_captions: bool,
 ) -> tuple[bool, list[str]]:
-    """Run lossless ``-c:v copy`` concat & mux (or defensive normalizing fallback)."""
+    """Run lossless ``-c:v copy`` concat & mux (or per-clip normalizing fallback)."""
     output_mp4_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = workspace / "05_output" / ".tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    concat_list = tmp_dir / "concat_list.txt"
-    concat_list.write_text(
-        "\n".join(f"file '{_escape_concat_path(rs.video_probe.path)}'" for rs in timeline.scenes)
-        + "\n",
-        encoding="utf-8",
-    )
 
     parity_ok, fallback_reasons = check_stream_parity(timeline)
-    needs_grade = any(
-        rs.render_meta is not None and not rs.render_meta.color_graded for rs in timeline.scenes
-    )
-
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        str(concat_list),
-        "-i",
-        str(master_audio_path),
-        "-i",
-        str(ffmetadata_path),
-    ]
-    if has_captions:
-        cmd.extend(["-i", str(captions_srt_path)])
-
-    cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
-    if has_captions:
-        cmd.extend(["-map", "3:s:0"])
-    cmd.extend(["-map_metadata", "2", "-map_chapters", "2"])
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
 
     if parity_ok:
-        cmd.extend(["-c:v", "copy"])
-    else:
-        logger.warning(
-            "Stream parity check failed (%s); using defensive single-pass normalizing transcode.",
-            "; ".join(fallback_reasons),
-        )
-        target_w, target_h = (1920, 1080) if timeline.quality == "final" else (854, 480)
-        timescale = 30000 if timeline.quality == "final" else 15000
-        vf_chain = (
-            f"eq=saturation=1.30,scale={target_w}:{target_h}:flags=bicubic,format=yuv420p"
-            if needs_grade
-            else f"scale={target_w}:{target_h}:flags=bicubic,format=yuv420p"
+        concat_list = tmp_dir / "concat_list.txt"
+        concat_list.write_text(
+            "\n".join(
+                f"file '{_escape_concat_path(rs.video_probe.path)}'" for rs in timeline.scenes
+            )
+            + "\n",
+            encoding="utf-8",
         )
         cmd.extend(
             [
-                "-vf",
-                vf_chain,
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_list),
+                "-i",
+                str(master_audio_path),
+                "-i",
+                str(ffmetadata_path),
+            ]
+        )
+        if has_captions:
+            cmd.extend(["-i", str(captions_srt_path)])
+
+        cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
+        if has_captions:
+            cmd.extend(["-map", "3:s:0"])
+        cmd.extend(["-map_metadata", "2", "-map_chapters", "2", "-c:v", "copy"])
+    else:
+        logger.warning(
+            "Stream parity check failed (%s); using defensive per-clip normalizing transcode.",
+            "; ".join(fallback_reasons),
+        )
+        for rs in timeline.scenes:
+            cmd.extend(["-i", str(rs.video_probe.path)])
+        n_scenes = len(timeline.scenes)
+        audio_idx = n_scenes
+        meta_idx = n_scenes + 1
+        sub_idx = n_scenes + 2
+
+        cmd.extend(["-i", str(master_audio_path), "-i", str(ffmetadata_path)])
+        if has_captions:
+            cmd.extend(["-i", str(captions_srt_path)])
+
+        video_fg = build_fallback_video_filtergraph(timeline)
+        timescale = 30000 if timeline.quality == "final" else 15000
+        level = "4.1" if timeline.quality == "final" else "3.1"
+
+        cmd.extend(["-filter_complex", video_fg, "-map", "[vout]", "-map", f"{audio_idx}:a:0"])
+        if has_captions:
+            cmd.extend(["-map", f"{sub_idx}:s:0"])
+        cmd.extend(
+            [
+                "-map_metadata",
+                str(meta_idx),
+                "-map_chapters",
+                str(meta_idx),
                 "-r",
                 str(timeline.fps),
                 "-fps_mode",
@@ -1460,8 +1573,10 @@ def mux_final_mp4(
                 "18",
                 "-profile:v",
                 "high",
-                "-level",
-                "4.1",
+                "-level:v",
+                level,
+                "-pix_fmt",
+                "yuv420p",
                 "-g",
                 str(timeline.fps * 2),
                 "-keyint_min",
@@ -1474,6 +1589,8 @@ def mux_final_mp4(
                 "bt709",
                 "-colorspace",
                 "bt709",
+                "-color_range",
+                "tv",
                 "-video_track_timescale",
                 str(timescale),
             ]
@@ -1491,9 +1608,23 @@ def mux_final_mp4(
                 "title=English",
             ]
         )
-    cmd.extend(["-movflags", "+faststart", str(output_mp4_path)])
 
-    _run_cmd(cmd)
+    use_inner_tmp = ".tmp." not in output_mp4_path.name
+    mux_target = (
+        output_mp4_path.with_name(f"{output_mp4_path.stem}.tmp.{os.getpid()}.mp4")
+        if use_inner_tmp
+        else output_mp4_path
+    )
+    cmd.extend(["-movflags", "+faststart", str(mux_target)])
+
+    try:
+        _run_cmd(cmd)
+        if use_inner_tmp:
+            os.replace(mux_target, output_mp4_path)
+    except BaseException:
+        if use_inner_tmp:
+            mux_target.unlink(missing_ok=True)
+        raise
     return parity_ok, fallback_reasons
 
 
@@ -1630,12 +1761,13 @@ def _update_project_manifest_after_assembly(
             ),
         }
     )
+    expected_tier = "final_1080p30" if quality == "final" else "draft_480p15"
     input_hash = schemas.compute_assembly_input_hash(
         scene_mp4_hashes=[
             (
                 rs.scene.scene_id,
                 rs.render_meta.mp4_sha256
-                if rs.render_meta
+                if rs.render_meta is not None and rs.render_meta.quality == expected_tier
                 else schemas.file_sha256(rs.video_probe.path),
             )
             for rs in timeline.scenes
@@ -1774,22 +1906,29 @@ def assemble_lecture(
     write_captions(cues, srt_path, vtt_path)
     write_ffmetadata(storyboard.title, chapters, ffmeta_path)
 
-    # Stage 5: Stream parity gate -> lossless -c:v copy concat & mux
-    used_stream_copy, fallback_reasons = mux_final_mp4(
-        workspace,
-        timeline,
-        master_audio_path,
-        ffmeta_path,
-        srt_path,
-        output_mp4_path,
-        has_captions=len(cues) > 0,
-    )
+    # Stage 5: Stream parity gate -> atomic mux to tmp -> verify -> os.replace
+    tmp_mp4 = output_mp4_path.with_name(f"{output_mp4_path.stem}.tmp.{os.getpid()}.mp4")
+    tmp_mp4.unlink(missing_ok=True)
+    try:
+        used_stream_copy, fallback_reasons = mux_final_mp4(
+            workspace,
+            timeline,
+            master_audio_path,
+            ffmeta_path,
+            srt_path,
+            tmp_mp4,
+            has_captions=len(cues) > 0,
+        )
 
-    probe_summary = verify_muxed_output(
-        output_mp4_path,
-        timeline,
-        expect_captions=len(cues) > 0,
-    )
+        probe_summary = verify_muxed_output(
+            tmp_mp4,
+            timeline,
+            expect_captions=len(cues) > 0,
+        )
+        os.replace(tmp_mp4, output_mp4_path)
+    except BaseException:
+        tmp_mp4.unlink(missing_ok=True)
+        raise
 
     elapsed = round(time.monotonic() - t0, 3)
     report: dict[str, Any] = {

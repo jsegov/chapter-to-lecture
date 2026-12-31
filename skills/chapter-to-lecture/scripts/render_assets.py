@@ -599,6 +599,19 @@ def _parse_d2_svg_viewbox(svg_text: str) -> tuple[float, float, float, float] | 
     return None
 
 
+def _find_d2_binary() -> str | None:
+    """Locate ``d2`` on PATH or inside the active Python environment's bin/Scripts dir."""
+    d2_bin = shutil.which("d2")
+    if d2_bin:
+        return d2_bin
+    d2_name = "d2.exe" if sys.platform == "win32" else "d2"
+    for py_dir in (Path(sys.executable).parent, Path(sys.executable).resolve().parent):
+        venv_d2 = py_dir / d2_name
+        if venv_d2.is_file():
+            return str(venv_d2)
+    return None
+
+
 def _render_d2_diagram_asset(
     *,
     spec: dict[str, Any],
@@ -607,11 +620,7 @@ def _render_d2_diagram_asset(
     templates_dir: Path,
     fonts_dir: Path,
 ) -> dict[str, Any]:
-    d2_bin = shutil.which("d2")
-    if not d2_bin:
-        venv_d2 = Path(sys.executable).resolve().parent / "d2"
-        if venv_d2.is_file():
-            d2_bin = str(venv_d2)
+    d2_bin = _find_d2_binary()
     if not d2_bin:
         raise AssetRenderError("`d2` binary not found (install `d2lang>=0.12.1`).")
 
@@ -878,299 +887,307 @@ def _render_mpl_chart_asset(
     routes: dict[str, list[tuple[float, float]]] = {}
 
     with plt.style.context(str(style_path) if style_path.is_file() else "dark_background"):
-        if chart_type == "multi_panel_bar_line":
-            panels = list(spec.get("panels") or [])
-            if not panels:
-                raise AssetRenderError("multi_panel_bar_line requires non-empty `panels` list.")
-            nrows = int(spec.get("nrows", 1 if len(panels) <= 2 else 2))
-            ncols = int(spec.get("ncols", (len(panels) + nrows - 1) // nrows))
-            fig, axes_arr = plt.subplots(
-                nrows,
-                ncols,
-                figsize=(width_px / 100.0, height_px / 100.0),
-                dpi=dpi,
-                layout="constrained",
-                squeeze=False,
-            )
-            flat_axes = list(axes_arr.flat)
-            if spec.get("title"):
-                fig.suptitle(str(spec["title"]), color="#FFFFFF", fontsize=15, fontweight="bold")
-            for idx, panel in enumerate(panels):
-                ax = flat_axes[idx]
-                kind = str(panel.get("kind", "line")).lower()
-                if panel.get("title"):
-                    ax.set_title(str(panel["title"]))
-                if panel.get("xlabel"):
-                    ax.set_xlabel(str(panel["xlabel"]))
-                if panel.get("ylabel"):
-                    ax.set_ylabel(str(panel["ylabel"]))
-                if kind == "bar":
-                    x_vals = panel.get("x", list(range(len(panel.get("y", [])))))
-                    y_vals = panel.get("y", [])
-                    ax.bar(
-                        x_vals,
-                        y_vals,
-                        yerr=panel.get("yerr"),
-                        color=panel.get("color", "#58C4DD"),
-                        alpha=0.88,
-                        capsize=4,
-                    )
-                else:
-                    series = panel.get("series") or [
-                        {
-                            "x": panel.get("x", []),
-                            "y": panel.get("y", []),
-                            "label": panel.get("label"),
-                            "color": panel.get("color", "#58C4DD"),
-                        }
-                    ]
-                    for s in series:
-                        ax.plot(
-                            s["x"],
-                            s["y"],
-                            label=s.get("label"),
-                            color=s.get("color"),
-                            linewidth=2.2,
-                            marker=s.get("marker"),
-                        )
-                    if any(s.get("label") for s in series):
-                        ax.legend(loc="best")
-            for extra_ax in flat_axes[len(panels) :]:
-                extra_ax.set_visible(False)
-
-            fig.canvas.draw()
-            w_phys, h_phys = float(fig.bbox.width), float(fig.bbox.height)
-            for idx, panel in enumerate(panels):
-                ax = flat_axes[idx]
-                pbox = _axes_bbox_to_norm(ax, w_phys, h_phys)
-                anchors[f"panel_{idx}"] = pbox
-                if panel.get("anchor_id"):
-                    anchors[str(panel["anchor_id"])] = pbox
-                for region in panel.get("regions") or []:
-                    anchors[str(region["anchor_id"])] = _data_box_to_norm(
-                        ax,
-                        float(region["x0"]),
-                        float(region["y0"]),
-                        float(region["x1"]),
-                        float(region["y1"]),
-                        w_phys,
-                        h_phys,
-                    )
-
-        else:
-            fig, ax = plt.subplots(
-                figsize=(width_px / 100.0, height_px / 100.0),
-                dpi=dpi,
-                layout="constrained",
-            )
-            if chart_type == "heatmap":
-                matrix = np.asarray(spec["values"], dtype=float)
-                n_rows, n_cols = matrix.shape
-                cmap = str(spec.get("cmap", "mako"))
-                fmt = str(spec.get("fmt", ".2f"))
-                mask = (
-                    np.asarray(spec["mask"], dtype=bool) if spec.get("mask") is not None else None
+        fig: Any = None
+        try:
+            if chart_type == "multi_panel_bar_line":
+                panels = list(spec.get("panels") or [])
+                if not panels:
+                    raise AssetRenderError("multi_panel_bar_line requires non-empty `panels` list.")
+                nrows = int(spec.get("nrows", 1 if len(panels) <= 2 else 2))
+                ncols = int(spec.get("ncols", (len(panels) + nrows - 1) // nrows))
+                fig, axes_arr = plt.subplots(
+                    nrows,
+                    ncols,
+                    figsize=(width_px / 100.0, height_px / 100.0),
+                    dpi=dpi,
+                    layout="constrained",
+                    squeeze=False,
                 )
-                sns.heatmap(
-                    matrix,
-                    ax=ax,
-                    annot=bool(spec.get("annot", True)),
-                    fmt=fmt,
-                    cmap=cmap,
-                    mask=mask,
-                    xticklabels=spec.get("x_labels", True),
-                    yticklabels=spec.get("y_labels", True),
-                    linewidths=0.6,
-                    linecolor="#161B22",
-                    cbar=bool(spec.get("cbar", True)),
-                    vmin=spec.get("vmin"),
-                    vmax=spec.get("vmax"),
-                )
+                flat_axes = list(axes_arr.flat)
                 if spec.get("title"):
-                    ax.set_title(str(spec["title"]), pad=12)
-                if spec.get("xlabel"):
-                    ax.set_xlabel(str(spec["xlabel"]))
-                if spec.get("ylabel"):
-                    ax.set_ylabel(str(spec["ylabel"]))
+                    fig.suptitle(
+                        str(spec["title"]), color="#FFFFFF", fontsize=15, fontweight="bold"
+                    )
+                for idx, panel in enumerate(panels):
+                    ax = flat_axes[idx]
+                    kind = str(panel.get("kind", "line")).lower()
+                    if panel.get("title"):
+                        ax.set_title(str(panel["title"]))
+                    if panel.get("xlabel"):
+                        ax.set_xlabel(str(panel["xlabel"]))
+                    if panel.get("ylabel"):
+                        ax.set_ylabel(str(panel["ylabel"]))
+                    if kind == "bar":
+                        x_vals = panel.get("x", list(range(len(panel.get("y", [])))))
+                        y_vals = panel.get("y", [])
+                        ax.bar(
+                            x_vals,
+                            y_vals,
+                            yerr=panel.get("yerr"),
+                            color=panel.get("color", "#58C4DD"),
+                            alpha=0.88,
+                            capsize=4,
+                        )
+                    else:
+                        series = panel.get("series") or [
+                            {
+                                "x": panel.get("x", []),
+                                "y": panel.get("y", []),
+                                "label": panel.get("label"),
+                                "color": panel.get("color", "#58C4DD"),
+                            }
+                        ]
+                        for s in series:
+                            ax.plot(
+                                s["x"],
+                                s["y"],
+                                label=s.get("label"),
+                                color=s.get("color"),
+                                linewidth=2.2,
+                                marker=s.get("marker"),
+                            )
+                        if any(s.get("label") for s in series):
+                            ax.legend(loc="best")
+                for extra_ax in flat_axes[len(panels) :]:
+                    extra_ax.set_visible(False)
 
                 fig.canvas.draw()
                 w_phys, h_phys = float(fig.bbox.width), float(fig.bbox.height)
-                anchors["plot_area"] = _axes_bbox_to_norm(ax, w_phys, h_phys)
-                for r in range(n_rows):
-                    anchors[f"row_{r}"] = _data_box_to_norm(
-                        ax, 0.0, float(r), float(n_cols), float(r + 1), w_phys, h_phys
+                for idx, panel in enumerate(panels):
+                    ax = flat_axes[idx]
+                    pbox = _axes_bbox_to_norm(ax, w_phys, h_phys)
+                    anchors[f"panel_{idx}"] = pbox
+                    if panel.get("anchor_id"):
+                        anchors[str(panel["anchor_id"])] = pbox
+                    for region in panel.get("regions") or []:
+                        anchors[str(region["anchor_id"])] = _data_box_to_norm(
+                            ax,
+                            float(region["x0"]),
+                            float(region["y0"]),
+                            float(region["x1"]),
+                            float(region["y1"]),
+                            w_phys,
+                            h_phys,
+                        )
+
+            else:
+                fig, ax = plt.subplots(
+                    figsize=(width_px / 100.0, height_px / 100.0),
+                    dpi=dpi,
+                    layout="constrained",
+                )
+                if chart_type == "heatmap":
+                    matrix = np.asarray(spec["values"], dtype=float)
+                    n_rows, n_cols = matrix.shape
+                    cmap = str(spec.get("cmap", "mako"))
+                    fmt = str(spec.get("fmt", ".2f"))
+                    mask = (
+                        np.asarray(spec["mask"], dtype=bool)
+                        if spec.get("mask") is not None
+                        else None
                     )
+                    sns.heatmap(
+                        matrix,
+                        ax=ax,
+                        annot=bool(spec.get("annot", True)),
+                        fmt=fmt,
+                        cmap=cmap,
+                        mask=mask,
+                        xticklabels=spec.get("x_labels", True),
+                        yticklabels=spec.get("y_labels", True),
+                        linewidths=0.6,
+                        linecolor="#161B22",
+                        cbar=bool(spec.get("cbar", True)),
+                        vmin=spec.get("vmin"),
+                        vmax=spec.get("vmax"),
+                    )
+                    if spec.get("title"):
+                        ax.set_title(str(spec["title"]), pad=12)
+                    if spec.get("xlabel"):
+                        ax.set_xlabel(str(spec["xlabel"]))
+                    if spec.get("ylabel"):
+                        ax.set_ylabel(str(spec["ylabel"]))
+
+                    fig.canvas.draw()
+                    w_phys, h_phys = float(fig.bbox.width), float(fig.bbox.height)
+                    anchors["plot_area"] = _axes_bbox_to_norm(ax, w_phys, h_phys)
+                    for r in range(n_rows):
+                        anchors[f"row_{r}"] = _data_box_to_norm(
+                            ax, 0.0, float(r), float(n_cols), float(r + 1), w_phys, h_phys
+                        )
+                        for c in range(n_cols):
+                            anchors[f"cell_{r}_{c}"] = _data_box_to_norm(
+                                ax, float(c), float(r), float(c + 1), float(r + 1), w_phys, h_phys
+                            )
                     for c in range(n_cols):
-                        anchors[f"cell_{r}_{c}"] = _data_box_to_norm(
-                            ax, float(c), float(r), float(c + 1), float(r + 1), w_phys, h_phys
+                        anchors[f"col_{c}"] = _data_box_to_norm(
+                            ax, float(c), 0.0, float(c + 1), float(n_rows), w_phys, h_phys
                         )
-                for c in range(n_cols):
-                    anchors[f"col_{c}"] = _data_box_to_norm(
-                        ax, float(c), 0.0, float(c + 1), float(n_rows), w_phys, h_phys
-                    )
 
-            elif chart_type == "histogram_ci":
-                samples = np.asarray(spec["samples"], dtype=float)
-                bins = int(spec.get("bins", 25))
-                sns.histplot(
-                    samples,
-                    bins=bins,
-                    kde=bool(spec.get("kde", True)),
-                    ax=ax,
-                    color=str(spec.get("color", "#58C4DD")),
-                    alpha=0.55,
-                    edgecolor="#161B22",
-                )
-                ci_low = float(spec.get("ci_low", np.percentile(samples, 2.5)))
-                ci_high = float(spec.get("ci_high", np.percentile(samples, 97.5)))
-                point_est = float(spec.get("point_estimate", float(np.mean(samples))))
-                ax.axvspan(
-                    ci_low,
-                    ci_high,
-                    color="#83C167",
-                    alpha=0.20,
-                    label=spec.get("ci_label", "95% CI"),
-                )
-                ax.axvline(
-                    point_est,
-                    color="#FFFF00",
-                    linewidth=2.4,
-                    linestyle="-",
-                    label=f"Estimate ({point_est:.2f})",
-                )
-                null_val = spec.get("null_value")
-                if null_val is not None:
+                elif chart_type == "histogram_ci":
+                    samples = np.asarray(spec["samples"], dtype=float)
+                    bins = int(spec.get("bins", 25))
+                    sns.histplot(
+                        samples,
+                        bins=bins,
+                        kde=bool(spec.get("kde", True)),
+                        ax=ax,
+                        color=str(spec.get("color", "#58C4DD")),
+                        alpha=0.55,
+                        edgecolor="#161B22",
+                    )
+                    ci_low = float(spec.get("ci_low", np.percentile(samples, 2.5)))
+                    ci_high = float(spec.get("ci_high", np.percentile(samples, 97.5)))
+                    point_est = float(spec.get("point_estimate", float(np.mean(samples))))
+                    ax.axvspan(
+                        ci_low,
+                        ci_high,
+                        color="#83C167",
+                        alpha=0.20,
+                        label=spec.get("ci_label", "95% CI"),
+                    )
                     ax.axvline(
-                        float(null_val),
-                        color="#FC6255",
-                        linewidth=2.0,
-                        linestyle="--",
-                        label=f"Null ({float(null_val):.2f})",
-                    )
-                if spec.get("title"):
-                    ax.set_title(str(spec["title"]), pad=10)
-                if spec.get("xlabel"):
-                    ax.set_xlabel(str(spec["xlabel"]))
-                if spec.get("ylabel"):
-                    ax.set_ylabel(str(spec["ylabel"]))
-                ax.legend(loc="best")
-
-                fig.canvas.draw()
-                w_phys, h_phys = float(fig.bbox.width), float(fig.bbox.height)
-                y_lo, y_hi = ax.get_ylim()
-                x_span = max(ax.get_xlim()[1] - ax.get_xlim()[0], 1e-6)
-                pad_x = x_span * 0.015
-                anchors["plot_area"] = _axes_bbox_to_norm(ax, w_phys, h_phys)
-                anchors["ci_band"] = _data_box_to_norm(
-                    ax, ci_low, y_lo, ci_high, y_hi, w_phys, h_phys
-                )
-                anchors["point_estimate"] = _data_box_to_norm(
-                    ax, point_est - pad_x, y_lo, point_est + pad_x, y_hi, w_phys, h_phys
-                )
-                if null_val is not None:
-                    nv = float(null_val)
-                    anchors["null_line"] = _data_box_to_norm(
-                        ax, nv - pad_x, y_lo, nv + pad_x, y_hi, w_phys, h_phys
-                    )
-
-            elif chart_type == "scatter_clusters":
-                clusters = list(spec.get("clusters") or [])
-                palette = [
-                    "#58C4DD",
-                    "#FFFF00",
-                    "#5CD0B3",
-                    "#83C167",
-                    "#FC6255",
-                    "#FF862F",
-                    "#9A72AC",
-                ]
-                for idx, cl in enumerate(clusters):
-                    xs = np.asarray(cl["x"], dtype=float)
-                    ys = np.asarray(cl["y"], dtype=float)
-                    ax.scatter(
-                        xs,
-                        ys,
-                        s=float(cl.get("size", 22)),
-                        alpha=float(cl.get("alpha", 0.78)),
-                        color=str(cl.get("color", palette[idx % len(palette)])),
-                        label=cl.get("label", cl.get("anchor_id", f"cluster_{idx}")),
-                        edgecolors="none",
-                    )
-                pareto = spec.get("pareto_frontier")
-                if pareto:
-                    px = [float(p[0]) for p in pareto]
-                    py = [float(p[1]) for p in pareto]
-                    ax.plot(
-                        px,
-                        py,
+                        point_est,
                         color="#FFFF00",
                         linewidth=2.4,
-                        linestyle="--",
-                        label="Pareto frontier",
+                        linestyle="-",
+                        label=f"Estimate ({point_est:.2f})",
                     )
-                if spec.get("title"):
-                    ax.set_title(str(spec["title"]), pad=10)
-                if spec.get("xlabel"):
-                    ax.set_xlabel(str(spec["xlabel"]))
-                if spec.get("ylabel"):
-                    ax.set_ylabel(str(spec["ylabel"]))
-                if clusters:
+                    null_val = spec.get("null_value")
+                    if null_val is not None:
+                        ax.axvline(
+                            float(null_val),
+                            color="#FC6255",
+                            linewidth=2.0,
+                            linestyle="--",
+                            label=f"Null ({float(null_val):.2f})",
+                        )
+                    if spec.get("title"):
+                        ax.set_title(str(spec["title"]), pad=10)
+                    if spec.get("xlabel"):
+                        ax.set_xlabel(str(spec["xlabel"]))
+                    if spec.get("ylabel"):
+                        ax.set_ylabel(str(spec["ylabel"]))
                     ax.legend(loc="best")
 
-                fig.canvas.draw()
-                w_phys, h_phys = float(fig.bbox.width), float(fig.bbox.height)
-                anchors["plot_area"] = _axes_bbox_to_norm(ax, w_phys, h_phys)
-                for idx, cl in enumerate(clusters):
-                    xs = np.asarray(cl["x"], dtype=float)
-                    ys = np.asarray(cl["y"], dtype=float)
-                    if len(xs) == 0:
-                        continue
-                    key = str(cl.get("anchor_id", f"cluster_{idx}"))
-                    anchors[key] = _data_box_to_norm(
-                        ax,
-                        float(np.min(xs)),
-                        float(np.min(ys)),
-                        float(np.max(xs)),
-                        float(np.max(ys)),
-                        w_phys,
-                        h_phys,
+                    fig.canvas.draw()
+                    w_phys, h_phys = float(fig.bbox.width), float(fig.bbox.height)
+                    y_lo, y_hi = ax.get_ylim()
+                    x_span = max(ax.get_xlim()[1] - ax.get_xlim()[0], 1e-6)
+                    pad_x = x_span * 0.015
+                    anchors["plot_area"] = _axes_bbox_to_norm(ax, w_phys, h_phys)
+                    anchors["ci_band"] = _data_box_to_norm(
+                        ax, ci_low, y_lo, ci_high, y_hi, w_phys, h_phys
                     )
-                for callout in spec.get("callouts") or []:
-                    anchors[str(callout["anchor_id"])] = _data_box_to_norm(
-                        ax,
-                        float(callout["x0"]),
-                        float(callout["y0"]),
-                        float(callout["x1"]),
-                        float(callout["y1"]),
-                        w_phys,
-                        h_phys,
+                    anchors["point_estimate"] = _data_box_to_norm(
+                        ax, point_est - pad_x, y_lo, point_est + pad_x, y_hi, w_phys, h_phys
                     )
-                if pareto:
-                    pts_disp = ax.transData.transform([(float(p[0]), float(p[1])) for p in pareto])
-                    routes["pareto_frontier"] = [
-                        (
-                            round(_clamp01(float(p[0]) / w_phys), 6),
-                            round(_clamp01(1.0 - float(p[1]) / h_phys), 6),
+                    if null_val is not None:
+                        nv = float(null_val)
+                        anchors["null_line"] = _data_box_to_norm(
+                            ax, nv - pad_x, y_lo, nv + pad_x, y_hi, w_phys, h_phys
                         )
-                        for p in pts_disp
-                    ]
-            else:
-                plt.close(fig)
-                raise AssetRenderError(
-                    f"Unsupported mpl_chart chart_type {chart_type!r} "
-                    "(expected: heatmap, histogram_ci, scatter_clusters, multi_panel_bar_line)."
-                )
 
-        tmp_png = out_png.with_name(f"{out_png.name}.tmp.{os.getpid()}.png")
-        try:
-            # NEVER pass bbox_inches="tight" (preserves exact 0.0px ax.transData parity)
-            fig.savefig(tmp_png, dpi=dpi, transparent=True, format="png")
-            os.replace(tmp_png, out_png)
-        except BaseException:
-            tmp_png.unlink(missing_ok=True)
-            raise
+                elif chart_type == "scatter_clusters":
+                    clusters = list(spec.get("clusters") or [])
+                    palette = [
+                        "#58C4DD",
+                        "#FFFF00",
+                        "#5CD0B3",
+                        "#83C167",
+                        "#FC6255",
+                        "#FF862F",
+                        "#9A72AC",
+                    ]
+                    for idx, cl in enumerate(clusters):
+                        xs = np.asarray(cl["x"], dtype=float)
+                        ys = np.asarray(cl["y"], dtype=float)
+                        ax.scatter(
+                            xs,
+                            ys,
+                            s=float(cl.get("size", 22)),
+                            alpha=float(cl.get("alpha", 0.78)),
+                            color=str(cl.get("color", palette[idx % len(palette)])),
+                            label=cl.get("label", cl.get("anchor_id", f"cluster_{idx}")),
+                            edgecolors="none",
+                        )
+                    pareto = spec.get("pareto_frontier")
+                    if pareto:
+                        px = [float(p[0]) for p in pareto]
+                        py = [float(p[1]) for p in pareto]
+                        ax.plot(
+                            px,
+                            py,
+                            color="#FFFF00",
+                            linewidth=2.4,
+                            linestyle="--",
+                            label="Pareto frontier",
+                        )
+                    if spec.get("title"):
+                        ax.set_title(str(spec["title"]), pad=10)
+                    if spec.get("xlabel"):
+                        ax.set_xlabel(str(spec["xlabel"]))
+                    if spec.get("ylabel"):
+                        ax.set_ylabel(str(spec["ylabel"]))
+                    if clusters:
+                        ax.legend(loc="best")
+
+                    fig.canvas.draw()
+                    w_phys, h_phys = float(fig.bbox.width), float(fig.bbox.height)
+                    anchors["plot_area"] = _axes_bbox_to_norm(ax, w_phys, h_phys)
+                    for idx, cl in enumerate(clusters):
+                        xs = np.asarray(cl["x"], dtype=float)
+                        ys = np.asarray(cl["y"], dtype=float)
+                        if len(xs) == 0:
+                            continue
+                        key = str(cl.get("anchor_id", f"cluster_{idx}"))
+                        anchors[key] = _data_box_to_norm(
+                            ax,
+                            float(np.min(xs)),
+                            float(np.min(ys)),
+                            float(np.max(xs)),
+                            float(np.max(ys)),
+                            w_phys,
+                            h_phys,
+                        )
+                    for callout in spec.get("callouts") or []:
+                        anchors[str(callout["anchor_id"])] = _data_box_to_norm(
+                            ax,
+                            float(callout["x0"]),
+                            float(callout["y0"]),
+                            float(callout["x1"]),
+                            float(callout["y1"]),
+                            w_phys,
+                            h_phys,
+                        )
+                    if pareto:
+                        pts_disp = ax.transData.transform(
+                            [(float(p[0]), float(p[1])) for p in pareto]
+                        )
+                        routes["pareto_frontier"] = [
+                            (
+                                round(_clamp01(float(p[0]) / w_phys), 6),
+                                round(_clamp01(1.0 - float(p[1]) / h_phys), 6),
+                            )
+                            for p in pts_disp
+                        ]
+                else:
+                    raise AssetRenderError(
+                        f"Unsupported mpl_chart chart_type {chart_type!r} "
+                        "(expected: heatmap, histogram_ci, scatter_clusters, multi_panel_bar_line)."
+                    )
+
+            tmp_png = out_png.with_name(f"{out_png.name}.tmp.{os.getpid()}.png")
+            try:
+                # NEVER pass bbox_inches="tight" (preserves exact 0.0px ax.transData parity)
+                fig.savefig(tmp_png, dpi=dpi, transparent=True, format="png")
+                os.replace(tmp_png, out_png)
+            except BaseException:
+                tmp_png.unlink(missing_ok=True)
+                raise
         finally:
-            plt.close(fig)
+            if fig is not None:
+                plt.close(fig)
 
     with Image.open(out_png) as im:
         saved_w, saved_h = im.size
@@ -1390,8 +1407,9 @@ def render_workspace_assets(
     spec_file: Path | None = None,
     card_engine: str = "playwright",
     force: bool = False,
+    update_project: bool = True,
 ) -> dict[str, Any]:
-    """Compile assets for selected scenes, write ``asset_index.json`` & merge ``project.json``."""
+    """Compile assets for selected scenes, write ``asset_index.json`` & optionally merge ``project.json``."""
     storyboard_path = spec_file or (workspace / "02_pedagogy" / "director_storyboard.json")
     if not storyboard_path.is_file():
         raise FileNotFoundError(f"Storyboard / asset spec file not found: {storyboard_path}")
@@ -1419,7 +1437,9 @@ def render_workspace_assets(
 
     summary: dict[str, Any] = {"workspace": str(workspace), "scenes": {}}
     project_json = workspace / "project.json"
-    manifest = load_project_manifest(project_json) if project_json.is_file() else None
+    manifest = (
+        load_project_manifest(project_json) if (update_project and project_json.is_file()) else None
+    )
 
     try:
         for sc in selected_scenes:
@@ -1466,7 +1486,7 @@ def render_workspace_assets(
                 "assets": scene_stats,
             }
 
-            if manifest is not None and scene_id in manifest.scenes:
+            if update_project and manifest is not None and scene_id in manifest.scenes:
                 entry = manifest.scenes[scene_id]
                 entry.assets = scene_records
                 entry.assets_bundle_hash = bundle_hash
@@ -1476,7 +1496,7 @@ def render_workspace_assets(
         if renderer is not None:
             renderer.close()
 
-    if manifest is not None:
+    if update_project and manifest is not None:
         manifest.updated_at = datetime.now(UTC)
         save_project_manifest(manifest, project_json)
 

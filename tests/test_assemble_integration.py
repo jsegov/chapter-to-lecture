@@ -1046,3 +1046,315 @@ def test_assemble_four_beat_shared_chunk_varied_holds_and_captions(tmp_path: Pat
     measured_tp = float(loudness["input_tp"])
     assert -15.0 <= measured_i <= -13.0, f"Measured LUFS {measured_i} outside [-15, -13]"
     assert measured_tp <= -0.9, f"Measured True Peak {measured_tp} > -0.9 dBTP"
+
+
+# ---------------------------------------------------------------------------
+# 6. v1.0.0 Regression Tests (P0-4 Mixed Grading / Atomic Output & P1-6 Guards)
+# ---------------------------------------------------------------------------
+
+
+def _sample_frame_rgb_chroma(mp4_path: Path, timestamp_s: float) -> float:
+    """Extract one PNG frame via FFmpeg and return its median RGB chroma (max-min)."""
+    import io
+
+    from PIL import Image
+
+    proc = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-ss",
+            f"{timestamp_s:.3f}",
+            "-i",
+            str(mp4_path),
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    with Image.open(io.BytesIO(proc.stdout)) as im:
+        rgb = im.convert("RGB")
+        r, g, b = rgb.getpixel((rgb.width // 2, rgb.height // 2))
+    return float(max(r, g, b) - min(r, g, b))
+
+
+def test_parity_fallback_mixed_grading_avoids_double_saturation(tmp_path: Path) -> None:
+    """Mixed graded/ungraded fallback must grade ONLY ungraded clips (no 1.69x boost)."""
+    ws = _build_two_scene_workspace(tmp_path, overrun_s=0.0, scene2_color_graded=False)
+    s1_id = "scene_01_trace23_hook"
+    s2_id = "scene_02_kappa_trap"
+
+    # Re-render both scenes with the same saturated mid-blue color (0x3060A0) so any
+    # saturation boost is directly measurable in output RGB chroma.
+    s1_mp4 = _make_canonical_scene_mp4(
+        ws / "04_scenes" / s1_id / "final_1080p30.mp4",
+        duration_s=5.0,
+        color="0x3060A0",
+    )
+    s2_mp4 = _make_canonical_scene_mp4(
+        ws / "04_scenes" / s2_id / "final_1080p30.mp4",
+        duration_s=5.0,
+        color="0x3060A0",
+    )
+    in_s1_chroma = _sample_frame_rgb_chroma(s1_mp4, 1.0)
+    in_s2_chroma = _sample_frame_rgb_chroma(s2_mp4, 1.0)
+    assert abs(in_s1_chroma - in_s2_chroma) <= 2.0
+
+    sb = schemas.DirectorStoryboard.model_validate_json(
+        (ws / "02_pedagogy" / "director_storyboard.json").read_text(encoding="utf-8")
+    )
+    tl = assemble.build_reconciled_timeline(ws, sb, quality="final")
+
+    # Filtergraph contract: Scene 1 (graded) omits eq=saturation=1.30; Scene 2 (ungraded) applies it
+    fg_mixed = assemble.build_fallback_video_filtergraph(tl)
+    seg0, seg1, _concat = fg_mixed.split(";")
+    assert "eq=saturation=1.30" not in seg0
+    assert "eq=saturation=1.30" in seg1
+
+    # Also verify all-ungraded and none-ungraded filtergraph cases
+    assert tl.scenes[0].render_meta is not None and tl.scenes[1].render_meta is not None
+    tl.scenes[0].render_meta.color_graded = False
+    fg_all_ungraded = assemble.build_fallback_video_filtergraph(tl)
+    assert fg_all_ungraded.count("eq=saturation=1.30") == 2
+    tl.scenes[0].render_meta.color_graded = True
+    tl.scenes[1].render_meta.color_graded = True
+    fg_none_ungraded = assemble.build_fallback_video_filtergraph(tl)
+    assert "eq=saturation=1.30" not in fg_none_ungraded
+    tl.scenes[1].render_meta.color_graded = False
+
+    rc = assemble.main(["--workspace", str(ws), "--quality", "final", "--no-music"])
+    assert rc == 0
+
+    out_mp4 = ws / "05_output" / "lecture_final.mp4"
+    out_s1_chroma = _sample_frame_rgb_chroma(out_mp4, 1.5)
+    out_s2_chroma = _sample_frame_rgb_chroma(out_mp4, 7.0)
+
+    # Scene 1 (already graded) must keep original chroma (NO 1.30x double-saturation)
+    assert abs(out_s1_chroma - in_s1_chroma) <= 6.0, (
+        f"Already-graded Scene 1 was double-saturated: input chroma={in_s1_chroma}, "
+        f"output chroma={out_s1_chroma}"
+    )
+    # Scene 2 (ungraded) MUST receive the 1.30x saturation boost
+    assert out_s2_chroma > out_s1_chroma + 18.0, (
+        f"Ungraded Scene 2 was not graded relative to Scene 1: s1={out_s1_chroma}, s2={out_s2_chroma}"
+    )
+
+
+def test_assemble_atomic_output_preserves_existing_mp4_on_verify_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If post-mux verification fails, prior lecture_final.mp4 must survive untouched."""
+    ws = _build_two_scene_workspace(tmp_path, overrun_s=0.0, scene2_color_graded=True)
+    out_dir = ws / "05_output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    existing_mp4 = out_dir / "lecture_final.mp4"
+    sentinel = b"PRIOR_VALID_LECTURE_FINAL_MP4_SENTINEL"
+    existing_mp4.write_bytes(sentinel)
+
+    def _fail_verify(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("simulated post-mux verification failure")
+
+    monkeypatch.setattr(assemble, "verify_muxed_output", _fail_verify)
+
+    sb = schemas.DirectorStoryboard.model_validate_json(
+        (ws / "02_pedagogy" / "director_storyboard.json").read_text(encoding="utf-8")
+    )
+    with pytest.raises(RuntimeError, match="simulated post-mux verification failure"):
+        assemble.assemble_lecture(ws, sb, quality="final", no_music=True, no_ponder_chime=True)
+
+    assert existing_mp4.read_bytes() == sentinel
+    leftover_tmps = list(out_dir.glob("lecture_final.tmp.*.mp4"))
+    assert leftover_tmps == [], f"Leftover temp MP4(s) not cleaned up: {leftover_tmps}"
+
+
+def test_cross_tier_metadata_and_offsets_guard_plus_header_only_wav_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify tier-scoped render_meta, cross-tier guards, header-only WAV dur & stereo RMS."""
+    ws = _build_two_scene_workspace(tmp_path, overrun_s=0.0, scene2_color_graded=True)
+    s1_id = "scene_01_trace23_hook"
+    s2_id = "scene_02_kappa_trap"
+    s1_dir = ws / "04_scenes" / s1_id
+    s2_dir = ws / "04_scenes" / s2_id
+
+    sb = schemas.DirectorStoryboard.model_validate_json(
+        (ws / "02_pedagogy" / "director_storyboard.json").read_text(encoding="utf-8")
+    )
+
+    # Case 1: Scene 1 has tier-scoped render_meta_final.json + stale draft legacy render_meta.json
+    final_meta_text = (s1_dir / "render_meta.json").read_text(encoding="utf-8")
+    (s1_dir / "render_meta_final.json").write_text(final_meta_text, encoding="utf-8")
+    draft_meta_s1 = json.loads(final_meta_text)
+    draft_meta_s1["quality"] = "draft_480p15"
+    draft_meta_s1["mp4_sha256"] = "sha256:" + "d" * 64
+    draft_meta_s1["color_graded"] = False
+    (s1_dir / "render_meta.json").write_text(json.dumps(draft_meta_s1), encoding="utf-8")
+
+    # Case 2: Scene 2 has ONLY cross-tier draft render_meta.json (no render_meta_final.json)
+    # AND stale 15fps actual_beat_offsets.json with fake overrun!
+    draft_meta_s2 = json.loads((s2_dir / "render_meta.json").read_text(encoding="utf-8"))
+    draft_meta_s2["quality"] = "draft_480p15"
+    draft_meta_s2["mp4_sha256"] = "sha256:" + "e" * 64
+    draft_meta_s2["color_graded"] = False
+    (s2_dir / "render_meta.json").write_text(json.dumps(draft_meta_s2), encoding="utf-8")
+
+    stale_draft_offsets = schemas.ActualBeatOffsets.model_validate(
+        {
+            "schema_version": "1.0",
+            "scene_id": s2_id,
+            "fps": 15,
+            "planned_total_s": 5.0,
+            "actual_total_s": 6.2,
+            "has_overrun": True,
+            "total_overrun_s": 1.2,
+            "max_overrun_s": 1.2,
+            "beats": [
+                {
+                    "beat_id": "s02_b01",
+                    "planned_start_s": 0.0,
+                    "planned_end_s": 5.0,
+                    "actual_start_s": 0.0,
+                    "actual_end_s": 6.2,
+                    "overrun_s": 1.2,
+                    "cue_misses": [],
+                }
+            ],
+        }
+    )
+    schemas.save_json_atomic(s2_dir / "actual_beat_offsets.json", stale_draft_offsets)
+
+    # Guard: build_reconciled_timeline must NEVER invoke full-WAV RMS sample loop!
+    def _forbid_rms(_path: Path) -> tuple[float, float]:
+        raise AssertionError(
+            "_wav_duration_and_rms_dbfs must NOT be called in build_reconciled_timeline"
+        )
+
+    monkeypatch.setattr(assemble, "_wav_duration_and_rms_dbfs", _forbid_rms)
+    wav_dur_calls: list[Path] = []
+    real_wav_dur = assemble._wav_duration_s
+
+    def _spy_wav_dur(path: Path) -> float:
+        wav_dur_calls.append(path)
+        return real_wav_dur(path)
+
+    monkeypatch.setattr(assemble, "_wav_duration_s", _spy_wav_dur)
+
+    tl = assemble.build_reconciled_timeline(ws, sb, quality="final")
+
+    # All beats had chunk_audio_start_s/end_s -> ZERO WAV opens!
+    assert wav_dur_calls == []
+
+    # Scene 1 resolved tier-scoped render_meta_final.json cleanly
+    assert tl.scenes[0].render_meta is not None
+    assert tl.scenes[0].render_meta.quality == "final_1080p30"
+
+    # Scene 2 ignored cross-tier render_meta.json AND stale 15fps actual_beat_offsets.json
+    assert tl.scenes[1].render_meta is None
+    assert tl.scenes[1].has_overrun is False
+    assert any("cross-tier render_meta.json" in w and s2_id in w for w in tl.warnings)
+    assert any("actual_beat_offsets.json" in w and "fps=15" in w for w in tl.warnings)
+
+    # Also verify same-fps stale offsets whose actual_total_s mismatches video nb_frames are ignored
+    stale_frames_offsets = stale_draft_offsets.model_copy(
+        update={"fps": 30, "actual_total_s": 8.0, "total_overrun_s": 3.0, "max_overrun_s": 3.0}
+    )
+    schemas.save_json_atomic(s2_dir / "actual_beat_offsets.json", stale_frames_offsets)
+    tl_stale_frames = assemble.build_reconciled_timeline(ws, sb, quality="final")
+    assert tl_stale_frames.scenes[1].has_overrun is False
+    assert any("offsets expect 240 frames" in w and s2_id in w for w in tl_stale_frames.warnings)
+    # Restore original stale_draft_offsets for the project.json hash assertion below
+    schemas.save_json_atomic(s2_dir / "actual_beat_offsets.json", stale_draft_offsets)
+
+    # Verify _update_project_manifest_after_assembly hashes final_1080p30.mp4 directly for Scene 2
+    fake_out = ws / "05_output" / "lecture_final.mp4"
+    fake_out.parent.mkdir(parents=True, exist_ok=True)
+    fake_out.write_bytes(b"mp4-bytes")
+    assemble._update_project_manifest_after_assembly(
+        ws,
+        quality="final",
+        output_mp4_path=fake_out,
+        timeline=tl,
+        music_bed_path=None,
+        target_lufs=-14.0,
+    )
+    proj = schemas.load_project_manifest(ws / "project.json")
+    expected_hash = schemas.compute_assembly_input_hash(
+        scene_mp4_hashes=[
+            (s1_id, schemas.file_sha256(s1_dir / "final_1080p30.mp4")),
+            (s2_id, schemas.file_sha256(s2_dir / "final_1080p30.mp4")),
+        ],
+        audio_manifest_hashes=[
+            (s1_id, schemas.file_sha256_or_none(ws / "03_audio" / f"{s1_id}_audio_manifest.json")),
+            (s2_id, schemas.file_sha256_or_none(ws / "03_audio" / f"{s2_id}_audio_manifest.json")),
+        ],
+        beat_offset_hashes=[
+            (s1_id, schemas.file_sha256_or_none(s1_dir / "actual_beat_offsets.json")),
+            (s2_id, schemas.file_sha256_or_none(s2_dir / "actual_beat_offsets.json")),
+        ],
+        music_cfg_hash=schemas.canonical_sha256({"music_enabled": False, "music_bed_sha256": None}),
+        target_lufs=-14.0,
+        quality="final",
+    )
+    assert proj.stages.assembly_final.input_hash == expected_hash
+
+    # Verify stereo WAV works cleanly in _wav_duration_and_rms_dbfs (wf.getnchannels inside with)
+    monkeypatch.undo()
+    stereo_wav = _make_music_bed_48k(tmp_path / "stereo_check.wav", duration_s=0.5)
+    dur_s, rms_dbfs = assemble._wav_duration_and_rms_dbfs(stereo_wav)
+    assert abs(dur_s - 0.5) < 1e-4
+    assert -40.0 < rms_dbfs < -10.0
+
+
+@pytest.mark.parametrize(
+    "bad_key", ["input_i", "input_tp", "input_lra", "input_thresh", "target_offset"]
+)
+@pytest.mark.parametrize("bad_val", ["-inf", "inf", "nan", ""])
+def test_loudnorm_non_finite_guard_checks_all_five_pass1_keys(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_key: str,
+    bad_val: str,
+) -> None:
+    """Non-finite values in ANY of the 5 Pass-1 loudnorm keys must safely bypass Pass 2."""
+    stats = {
+        "input_i": "-18.20",
+        "input_tp": "-1.50",
+        "input_lra": "4.30",
+        "input_thresh": "-28.40",
+        "target_offset": "0.12",
+    }
+    assert assemble._loudnorm_stats_are_finite(stats) is True
+
+    bad_stats = {**stats, bad_key: bad_val}
+    assert assemble._loudnorm_stats_are_finite(bad_stats) is False
+
+    cmds: list[list[str]] = []
+
+    def _fake_run_cmd(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        cmds.append(cmd)
+        if len(cmds) == 1:
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=0,
+                stdout="",
+                stderr=json.dumps(bad_stats),
+            )
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(assemble, "_run_cmd", _fake_run_cmd)
+    res = assemble.run_two_pass_loudnorm(
+        tmp_path / "pre_master.wav",
+        tmp_path / "master_audio.m4a",
+    )
+    assert res["mode"] == "silent_bypass"
+    assert res["pass2"] is None
+    assert len(cmds) == 2
+    # Second command must be direct AAC encode, NOT Pass-2 loudnorm
+    assert not any("measured_I=" in arg for arg in cmds[1])
