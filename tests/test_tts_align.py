@@ -2122,3 +2122,128 @@ def test_four_beat_shared_chunk_valley_centering_and_zero_hold_drift_guard() -> 
     # Scene-final 0.0s-hold beat uses math.ceil -> zero end-sample clipping (timeline_end_s >= dur_z)!
     assert manifest_z.beats[-1].timeline_end_s >= stats_z.duration_s - 1e-6
     assert manifest_z.beats[-1].timeline_end_s - stats_z.duration_s < (1.0 / 30.0) + 1e-5
+
+
+def test_measure_split_rms_dbfs_silence_vs_active_tone() -> None:
+    wav = make_synth_wav_bytes(
+        4.0,
+        amplitude=0.25,
+        silence_windows=[(1.50, 2.00)],
+    )
+    # Inside dead silence [1.50, 2.00]: floored at -120 dBFS
+    silent_db = tts_align.measure_split_rms_dbfs(wav, 1.75)
+    assert silent_db <= -100.0
+
+    # Inside active speech-like tone: well above -30 dBFS (~ -18 dBFS for amplitude=0.25)
+    active_db = tts_align.measure_split_rms_dbfs(wav, 0.75)
+    assert -28.0 <= active_db <= -10.0
+
+    # Half-window right on the silence/speech transition reflects active speech leakage
+    edge_db = tts_align.measure_split_rms_dbfs(wav, 2.01, half_window_s=0.025)
+    assert edge_db > -35.0
+
+
+def test_find_rms_valley_s_late_and_early_asr_drift_rescue() -> None:
+    # 1. Late-drifted ASR boundary: 450ms silence at [2.55, 3.00], ASR places touching boundary
+    #    +100ms inside the next word at 3.10s (active speech!).
+    wav_late = make_synth_wav_bytes(6.0, amplitude=0.25, silence_windows=[(2.55, 3.00)])
+    assert tts_align.measure_split_rms_dbfs(wav_late, 3.10) > -30.0
+
+    split_late = tts_align.find_rms_valley_s(
+        wav_late,
+        3.10,
+        3.10,
+        min_bound_s=2.20,
+        max_bound_s=3.45,
+    )
+    assert 2.60 <= split_late <= 2.95, f"Expected center near 2.775s, got {split_late:.4f}s"
+    assert tts_align.measure_split_rms_dbfs(wav_late, split_late) < -45.0
+
+    # 1b. Extreme >150ms drift where even [min_bound_s, max_bound_s] misses the silence ->
+    #     second-stage [mid - 0.65, mid + 0.45] expansion rescues into [2.55, 3.00]!
+    split_extreme = tts_align.find_rms_valley_s(
+        wav_late,
+        3.18,
+        3.18,
+        min_bound_s=3.05,
+        max_bound_s=3.40,
+    )
+    assert 2.58 <= split_extreme <= 2.96, (
+        f"Expected rescue into [2.55, 3.00], got {split_extreme:.4f}s"
+    )
+    assert tts_align.measure_split_rms_dbfs(wav_late, split_extreme) < -45.0
+
+    # 2. Early-drifted ASR boundary: 450ms silence at [3.00, 3.45], ASR places touching boundary
+    #    -100ms inside the previous word at 2.90s (active speech!).
+    wav_early = make_synth_wav_bytes(6.0, amplitude=0.25, silence_windows=[(3.00, 3.45)])
+    assert tts_align.measure_split_rms_dbfs(wav_early, 2.90) > -30.0
+
+    split_early = tts_align.find_rms_valley_s(
+        wav_early,
+        2.90,
+        2.90,
+        min_bound_s=2.60,
+        max_bound_s=3.70,
+    )
+    assert 3.05 <= split_early <= 3.40, f"Expected center near 3.225s, got {split_early:.4f}s"
+    assert tts_align.measure_split_rms_dbfs(wav_early, split_early) < -45.0
+
+
+def test_find_rms_valley_s_multiple_pauses_picks_nearest_genuine_valley() -> None:
+    # Construct WAV with:
+    # - Earlier intra-sentence breath pause [2.05, 2.35] (300ms, far from mid=3.12)
+    # - Genuine inter-sentence pause [2.74, 3.04] (300ms, edge only 80ms before mid=3.12)
+    # - Tiny 10ms plosive closure [3.115, 3.125] right at mid=3.12 (MUST NOT pick!)
+    # - Short 50ms stop closure [3.20, 3.25] inside the next word (like /p/ in "Split" — MUST NOT pick!)
+    wav = make_synth_wav_bytes(
+        6.0,
+        amplitude=0.25,
+        silence_windows=[
+            (2.05, 2.35),
+            (2.74, 3.04),
+            (3.115, 3.125),
+            (3.20, 3.25),
+        ],
+    )
+    split_s = tts_align.find_rms_valley_s(
+        wav,
+        3.12,
+        3.12,
+        min_bound_s=1.95,
+        max_bound_s=3.50,
+    )
+    # Must land centered in the genuine inter-sentence pause [2.74, 3.04] (~2.89s),
+    # ignoring the 10ms closure at 3.12s, the 50ms intra-word closure at 3.225s, and the earlier 2.20s pause!
+    assert 2.80 <= split_s <= 2.98, f"Expected genuine valley ~2.89s, got {split_s:.4f}s"
+    assert tts_align.measure_split_rms_dbfs(wav, split_s) < -45.0
+
+
+def test_build_scene_audio_manifest_logs_hot_split_warning_when_no_silence(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    b1 = "Beat one speaks continuously right up to the end."
+    b2 = "Beat two starts immediately with zero acoustic pause."
+    sb = make_minimal_storyboard(spoken_b1=b1, caption_b1=b1, spoken_b2=b2, caption_b2=b2)
+    vc = tts_align.VoiceConfig()
+    chunks = tts_align.prepare_scene_chunks(sb.scenes[0], vc)
+    ch = chunks[0]
+
+    # Continuous active tone with ZERO silence windows -> internal split must log a hot-split warning
+    dur_s = 6.0
+    hot_wav = make_synth_wav_bytes(dur_s, amplitude=0.25, silence_windows=[])
+    stats = tts_align.inspect_wav_acoustics(hot_wav)
+    asr = [
+        tts_align.AsrWord(
+            text=ann["text"],
+            start_s=tts_align._parse_offset_s(ann["start_offset"]),
+            end_s=tts_align._parse_offset_s(ann["end_offset"]),
+        )
+        for ann in make_asr_words_for_text(ch.clean_words, dur_s)
+    ]
+    qa = tts_align.QaReport(passed=True, rms_dbfs=stats.rms_dbfs, wav_duration_s=dur_s)
+
+    with caplog.at_level("WARNING", logger="chapter_to_lecture.tts_align"):
+        tts_align.build_scene_audio_manifest(
+            sb.scenes[0], chunks, {ch.tts_chunk_id: (hot_wav, stats, asr, qa, 1, False)}, {}
+        )
+    assert any("Hot multi-beat split" in rec.message for rec in caplog.records)

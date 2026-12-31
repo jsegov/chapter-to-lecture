@@ -2033,6 +2033,47 @@ def concat_pcm_wavs(
     return buf.getvalue(), offsets_s
 
 
+_SPLIT_SILENCE_DBFS: float = -42.0
+_SPLIT_HOT_WARN_DBFS: float = -36.0
+_PCM16_FULL_SCALE_SQ: float = 32768.0 * 32768.0
+
+
+def _energy_to_dbfs(energy: float) -> float:
+    """Convert mean-square PCM16 sample energy to dBFS (floored at -120.0 dBFS)."""
+    if energy <= 0.0:
+        return -120.0
+    return 10.0 * math.log10(energy / _PCM16_FULL_SCALE_SQ)
+
+
+def measure_split_rms_dbfs(
+    wav_bytes: bytes,
+    split_s: float,
+    half_window_s: float = 0.025,
+) -> float:
+    """Measure local RMS level (dBFS) across ``[split_s - half_window_s, split_s + half_window_s]``."""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        sr = wf.getframerate()
+        nframes = wf.getnframes()
+        raw = wf.readframes(nframes)
+
+    if sr <= 0 or nframes <= 0 or half_window_s <= 0.0:
+        return -120.0
+
+    samples = array.array("h")
+    samples.frombytes(raw[: nframes * 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+
+    lo = max(0, int((split_s - half_window_s) * sr))
+    hi = min(len(samples), int((split_s + half_window_s) * sr))
+    if hi <= lo:
+        return -120.0
+
+    seg = samples[lo:hi]
+    energy = sum(float(x) * float(x) for x in seg) / len(seg)
+    return _energy_to_dbfs(energy)
+
+
 def find_rms_valley_s(
     wav_bytes: bytes,
     window_start_s: float,
@@ -2043,9 +2084,11 @@ def find_rms_valley_s(
 ) -> float:
     """Find the centered lowest-RMS 10 ms valley inside ``[window_start_s, window_end_s]``.
 
-    Expands narrow/touching ASR boundaries (`< 20ms`) by `+-35ms` (clamped inside
-    `[min_bound_s, max_bound_s]`) and returns the midpoint of the longest contiguous
-    quiet run so 15 ms FFmpeg edge fades have symmetric breathing room.
+    Adaptively widens narrow or speech-drifted ASR boundaries (`best_db > -42 dBFS`,
+    quiet run `< 30 ms` / `< 5` 5 ms frames, or clipped quiet run at window edge) first to
+    ``[min_bound_s, max_bound_s]`` and then up to ``[mid - 0.65, mid + 0.45]`` so
+    late-drifted ASR timestamps snap cleanly back into the true inter-sentence silence
+    valley with symmetric breathing room for FFmpeg's 15 ms edge fades.
     """
     with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
         sr = wf.getframerate()
@@ -2056,17 +2099,19 @@ def find_rms_valley_s(
         return max(0.0, 0.5 * (window_start_s + window_end_s))
 
     duration_s = nframes / float(sr)
-    eff_start = max(0.0, window_start_s)
-    eff_end = min(duration_s, window_end_s)
+    mid = max(0.0, min(duration_s, 0.5 * (window_start_s + window_end_s)))
+    lo_limit = max(0.0, min_bound_s) if min_bound_s is not None else 0.0
+    hi_limit = min(duration_s, max_bound_s) if max_bound_s is not None else duration_s
+    if hi_limit <= lo_limit:
+        lo_limit, hi_limit = 0.0, duration_s
 
-    if eff_end - eff_start < 0.02:
-        mid = 0.5 * (window_start_s + window_end_s)
-        lo_limit = max(0.0, min_bound_s) if min_bound_s is not None else 0.0
-        hi_limit = min(duration_s, max_bound_s) if max_bound_s is not None else duration_s
-        eff_start = max(lo_limit, mid - 0.035)
-        eff_end = min(hi_limit, mid + 0.035)
-        if eff_end <= eff_start:
-            return max(0.0, min(duration_s, mid))
+    eff_start = max(lo_limit, min(duration_s, window_start_s))
+    eff_end = min(hi_limit, max(0.0, window_end_s))
+    if eff_end - eff_start < 0.12:
+        eff_start = max(lo_limit, mid - 0.06)
+        eff_end = min(hi_limit, mid + 0.06)
+    if eff_end <= eff_start:
+        return mid
 
     samples = array.array("h")
     samples.frombytes(raw[: nframes * 2])
@@ -2074,51 +2119,111 @@ def find_rms_valley_s(
         samples.byteswap()
 
     win_n = max(1, int(sr * 0.01))  # 10 ms = 240 samples @ 24 kHz
-    step_n = max(1, win_n // 2)
-    start_idx = max(0, min(len(samples) - win_n, int(eff_start * sr)))
-    end_idx = max(start_idx + 1, min(len(samples) - win_n + 1, int(eff_end * sr)))
+    step_n = max(1, win_n // 2)  # 5 ms step
+    win_s = win_n / float(sr)
 
-    candidates: list[tuple[float, float]] = []
-    for pos in range(start_idx, end_idx, step_n):
-        seg = samples[pos : pos + win_n]
-        if not seg:
-            continue
-        energy = sum(float(x) * float(x) for x in seg) / len(seg)
-        center_s = (pos + win_n * 0.5) / float(sr)
-        candidates.append((center_s, energy))
+    silence_42_energy = _PCM16_FULL_SCALE_SQ * (10.0 ** (_SPLIT_SILENCE_DBFS / 10.0))
+    noise_floor_52_energy = _PCM16_FULL_SCALE_SQ * (10.0 ** (-52.0 / 10.0))
 
+    def _scan_window(lo_s: float, hi_s: float) -> list[tuple[float, float]]:
+        start_idx = max(0, min(len(samples) - win_n, int(lo_s * sr)))
+        end_idx = max(start_idx + 1, min(len(samples) - win_n + 1, int(hi_s * sr)))
+        cands: list[tuple[float, float]] = []
+        for pos in range(start_idx, end_idx, step_n):
+            seg = samples[pos : pos + win_n]
+            if not seg:
+                continue
+            energy = sum(float(x) * float(x) for x in seg) / len(seg)
+            center_s = (pos + win_n * 0.5) / float(sr)
+            cands.append((center_s, energy))
+        return cands
+
+    # Run tuple: (r_start_idx, r_end_idx, t_start, t_end, dur_s, center_s, edge_dist_s, center_dist_s, min_e)
+    def _extract_runs(
+        cands: list[tuple[float, float]],
+        thresh: float,
+    ) -> list[tuple[int, int, float, float, float, float, float, float, float]]:
+        runs: list[tuple[int, int, float, float, float, float, float, float, float]] = []
+        idx = 0
+        n_c = len(cands)
+        while idx < n_c:
+            if cands[idx][1] <= thresh:
+                r0 = idx
+                min_e = cands[idx][1]
+                while idx < n_c and cands[idx][1] <= thresh:
+                    min_e = min(min_e, cands[idx][1])
+                    idx += 1
+                r1 = idx - 1
+                t0, t1 = cands[r0][0], cands[r1][0]
+                dur_s = (t1 - t0) + win_s
+                center_s = 0.5 * (t0 + t1)
+                edge_dist = 0.0 if t0 <= mid <= t1 else min(abs(mid - t0), abs(mid - t1))
+                runs.append(
+                    (r0, r1, t0, t1, dur_s, center_s, edge_dist, abs(center_s - mid), min_e)
+                )
+            else:
+                idx += 1
+        return runs
+
+    candidates = _scan_window(eff_start, eff_end)
     if not candidates:
         return max(eff_start, min(eff_end, 0.5 * (eff_start + eff_end)))
 
     best_energy = min(e for _, e in candidates)
-    noise_floor_energy = (32768.0 * (10.0 ** (-52.0 / 20.0))) ** 2
-    quiet_thresh = max(best_energy * 2.0, noise_floor_energy)
+    best_db = _energy_to_dbfs(best_energy)
+    init_runs_42 = _extract_runs(candidates, silence_42_energy)
+    longest_init_frames = max((r[1] - r[0] + 1 for r in init_runs_42), default=0)
+    touches_clipped_edge = any(
+        (r[0] == 0 and eff_start > lo_limit + 1e-4)
+        or (r[1] == len(candidates) - 1 and eff_end < hi_limit - 1e-4)
+        for r in init_runs_42
+    )
 
-    # Locate the longest contiguous quiet run (ties broken by lowest min energy)
-    best_run: tuple[int, int] | None = None
-    best_run_len = -1
-    best_run_min_e = float("inf")
-    idx = 0
-    n_cand = len(candidates)
-    while idx < n_cand:
-        if candidates[idx][1] <= quiet_thresh:
-            r_start = idx
-            r_min_e = candidates[idx][1]
-            while idx < n_cand and candidates[idx][1] <= quiet_thresh:
-                r_min_e = min(r_min_e, candidates[idx][1])
-                idx += 1
-            r_end = idx - 1
-            r_len = r_end - r_start + 1
-            if r_len > best_run_len or (r_len == best_run_len and r_min_e < best_run_min_e):
-                best_run = (r_start, r_end)
-                best_run_len = r_len
-                best_run_min_e = r_min_e
+    # Adaptive silent-valley expansion when initial window lacks a clean >= 30ms silence
+    # (or when the silence run is truncated at the narrow initial-window boundary).
+    if best_db > _SPLIT_SILENCE_DBFS or longest_init_frames < 5 or touches_clipped_edge:
+        eff_start, eff_end = lo_limit, hi_limit
+        candidates = _scan_window(eff_start, eff_end)
+        if candidates:
+            best_energy = min(e for _, e in candidates)
+            best_db = _energy_to_dbfs(best_energy)
+            bound_runs_42 = _extract_runs(candidates, silence_42_energy)
+            longest_bound_frames = max((r[1] - r[0] + 1 for r in bound_runs_42), default=0)
         else:
-            idx += 1
+            longest_bound_frames = 0
 
-    if best_run is not None:
-        r_start, r_end = best_run
-        best_center = 0.5 * (candidates[r_start][0] + candidates[r_end][0])
+        # Second-stage rescue when ASR word bounds themselves drifted past the pause (> 150ms)
+        if best_db > _SPLIT_SILENCE_DBFS or longest_bound_frames < 5:
+            exp_lo = max(0.0, min(lo_limit, mid - 0.65))
+            exp_hi = min(duration_s, max(hi_limit, mid + 0.45))
+            if exp_lo < eff_start - 1e-4 or exp_hi > eff_end + 1e-4:
+                eff_start, eff_end = exp_lo, exp_hi
+                candidates = _scan_window(eff_start, eff_end)
+                if candidates:
+                    best_energy = min(e for _, e in candidates)
+
+    if not candidates:
+        return max(eff_start, min(eff_end, 0.5 * (eff_start + eff_end)))
+
+    # Smart valley selection: prefer a genuine inter-sentence silence closest to `mid`
+    # rather than a short intra-word stop closure or a distant breath.
+    quiet_thresh = max(best_energy * 2.5, silence_42_energy)
+    runs = [r for r in _extract_runs(candidates, quiet_thresh) if r[4] >= 0.025]
+    if not runs:
+        fallback_thresh = max(best_energy * 2.0, noise_floor_52_energy)
+        runs = _extract_runs(candidates, fallback_thresh)
+
+    if runs:
+        near_inter_sentence = [r for r in runs if r[4] >= 0.080 and r[6] <= 0.30]
+        if near_inter_sentence:
+            pool = near_inter_sentence
+        else:
+            runs_40ms = [r for r in runs if r[4] >= 0.040]
+            pool = runs_40ms if runs_40ms else runs
+        min_edge_dist = min(r[6] for r in pool)
+        close_pool = [r for r in pool if r[6] <= min_edge_dist + 0.025]
+        chosen = min(close_pool, key=lambda r: (-r[4], r[7], r[8]))
+        best_center = chosen[5]
     else:
         best_center = min(candidates, key=lambda item: item[1])[0]
 
@@ -4099,22 +4204,37 @@ def build_scene_audio_manifest(
             )
             t_prev_end = prev_word.end_s if prev_word is not None else 0.0
             t_next_start = next_word.start_s if next_word is not None else stats.duration_s
-            prev_word_mid = (
-                0.5 * (prev_word.start_s + prev_word.end_s) if prev_word is not None else 0.0
+            min_bound_s = max(
+                split_points[-1] + 0.15,
+                prev_word.start_s if prev_word is not None else 0.0,
             )
-            next_word_mid = (
-                0.5 * (next_word.start_s + next_word.end_s)
-                if next_word is not None
-                else stats.duration_s
+            max_bound_s = min(
+                stats.duration_s,
+                next_word.end_s if next_word is not None else stats.duration_s,
             )
+            if min_bound_s >= max_bound_s:
+                min_bound_s = split_points[-1]
+                max_bound_s = stats.duration_s
             split_s = find_rms_valley_s(
                 wav_bytes,
                 t_prev_end,
                 t_next_start,
-                min_bound_s=prev_word_mid,
-                max_bound_s=next_word_mid,
+                min_bound_s=min_bound_s,
+                max_bound_s=max_bound_s,
             )
             split_s = max(split_points[-1], min(stats.duration_s, split_s))
+            split_rms_db = measure_split_rms_dbfs(wav_bytes, split_s)
+            if split_rms_db > _SPLIT_HOT_WARN_DBFS:
+                logger.warning(
+                    "Hot multi-beat split in %s/%s (%s -> %s) at %.4fs: RMS=%.2f dBFS (> %.1f dBFS)",
+                    scene.scene_id,
+                    chunk.tts_chunk_id,
+                    chunk.beats[b_idx].beat.beat_id,
+                    chunk.beats[b_idx + 1].beat.beat_id,
+                    split_s,
+                    split_rms_db,
+                    _SPLIT_HOT_WARN_DBFS,
+                )
             split_points.append(split_s)
         split_points.append(stats.duration_s)
 

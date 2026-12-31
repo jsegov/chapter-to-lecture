@@ -1352,7 +1352,7 @@ def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
     assert any("source_citation" in f.message for f in l11a_errs)
     assert r_a.metrics.standalone_leak_count == sum(1 for f in r_a.findings if f.rule_id == "L11")
 
-    # 2. L11b: mid-lecture page & book punts -> ERROR; final beat allows warm book nod, bans page homework
+    # 2. L11b: page & book/author/further-reading plugs -> ERROR everywhere (INCLUDING final beat!)
     sb_b_bad = _make_clean_storyboard()
     sb_b_bad["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = (
         _prose_with_words(35, anchor_id="coin_flip")
@@ -1375,20 +1375,42 @@ def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
     assert any(f.beat_id == "s05_b02" and "page 67" in f.message for f in l11b_errs)
     assert any(f.beat_id == "s05_b02" and "pp. 68" in f.message for f in l11b_errs)
 
-    sb_b_closing = _make_clean_storyboard()
-    sb_b_closing["scenes"][4]["beats"][1]["audio_track"]["spoken_text"] = (
-        _prose_with_words(30)
-        + " If you'd like to explore more examples, check out the book Evals for AI Engineers by Shreya Shankar and Hamel Husain."
-    )
-    sb_b_closing["scenes"][4]["beats"][1]["audio_track"]["caption_text"] = sb_b_closing["scenes"][
-        4
-    ]["beats"][1]["audio_track"]["spoken_text"]
-    ws_b_closing = _setup_workspace(tmp_path / "l11b_closing_ok", sb_b_closing)
-    r_b_closing = lint_storyboard.lint_storyboard_data(sb_b_closing, workspace=ws_b_closing)
-    assert r_b_closing.metrics.standalone_leak_count == 0
-    assert not any(f.rule_id == "L11" for f in r_b_closing.findings)
+    # Final-beat book/author plugs, "for more examples ... book", and "further reading" are REJECTED
+    for case_name, closing_tail in (
+        (
+            "closing_book_plug",
+            " If you'd like to explore more examples, check out the book Evals for AI Engineers by Shreya Shankar and Hamel Husain.",
+        ),
+        (
+            "closing_author_plug_no_book_word",
+            " Check out Evals for AI Engineers by Shreya Shankar and Hamel Husain.",
+        ),
+        (
+            "closing_for_more_examples_book",
+            " For more examples and exercises, browse Shankar's book.",
+        ),
+        (
+            "closing_further_reading_spoken",
+            " For further reading, pause on this closing slide.",
+        ),
+    ):
+        sb_b_closing = _make_clean_storyboard()
+        closing_text = _prose_with_words(30) + closing_tail
+        sb_b_closing["scenes"][4]["beats"][1]["audio_track"]["spoken_text"] = closing_text
+        sb_b_closing["scenes"][4]["beats"][1]["audio_track"]["caption_text"] = closing_text
+        ws_b_closing = _setup_workspace(tmp_path / case_name, sb_b_closing)
+        r_b_closing = lint_storyboard.lint_storyboard_data(sb_b_closing, workspace=ws_b_closing)
+        l11b_closing = [
+            f
+            for f in r_b_closing.findings
+            if f.rule_id == "L11"
+            and f.severity == "ERROR"
+            and "[L11b]" in f.message
+            and f.beat_id == "s05_b02"
+        ]
+        assert l11b_closing, f"Expected L11b ERROR on final beat for {case_name}: {r_b_closing}"
 
-    # 3. L11c: chapter framing ERROR on titles/markers/charts/non-final beats; final beat rejects closing chapter homework
+    # 3. L11c: chapter framing ERROR everywhere (titles/markers/charts/all beats incl. final beat)
     sb_c = _make_clean_storyboard()
     sb_c["title"] = "Chapter 4: Collaborative Evaluation"
     sb_c["scenes"][0]["chapter_marker_label"] = "1. Ch. 4 Overview"
@@ -1397,7 +1419,8 @@ def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
         + " Welcome to Chapter Four; last chapter we reviewed traces."
     )
     sb_c["scenes"][4]["beats"][1]["audio_track"]["spoken_text"] = (
-        _prose_with_words(35) + " Go open Chapter 4 and preview the next chapter."
+        _prose_with_words(35)
+        + " Everything in this chapter connects back to Chapter 4 and the next chapter."
     )
     sb_c["scenes"][2]["assets"] = [
         {
@@ -1417,11 +1440,12 @@ def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
     assert any("scene.chapter_marker_label" in f.message for f in l11c_errs)
     assert any(f.beat_id == "s02_b01" and "Welcome to Chapter" in f.message for f in l11c_errs)
     assert any(f.beat_id == "s02_b01" and "last chapter" in f.message for f in l11c_errs)
-    assert any(f.beat_id == "s05_b02" and "open Chapter" in f.message for f in l11c_errs)
+    assert any(f.beat_id == "s05_b02" and "this chapter" in f.message for f in l11c_errs)
+    assert any(f.beat_id == "s05_b02" and "Chapter 4" in f.message for f in l11c_errs)
     assert any(f.beat_id == "s05_b02" and "next chapter" in f.message for f in l11c_errs)
     assert any("asset['skew_chart']" in f.message for f in l11c_errs)
 
-    # 4. L11d & L11e: figure/table numbering & visual banner leaks across speech, D2, layout_zones & cards
+    # 4. L11d & L11e: figure/table numbering & visual banner / "Further Reading" leaks across speech, D2, layout_zones & cards
     sb_de = _make_clean_storyboard()
     sb_de["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = (
         _prose_with_words(35, anchor_id="coin_flip")
@@ -1430,6 +1454,18 @@ def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
     sb_de["scenes"][1]["beats"][0]["visual_track"]["layout_zones"]["top_header"] = (
         "Book Signpost — Companion Reading"
     )
+    sb_de["scenes"][4]["beats"][1]["visual_track"]["layout_zones"]["top_header"] = "Further Reading"
+    sb_de["scenes"][4]["assets"] = [
+        {
+            "asset_id": "closing_further_reading_card",
+            "producer": "html_card",
+            "template": "checklist_card",
+            "spec": {
+                "title": "Further Reading",
+                "subtitle": "Evals for AI Engineers — Shreya Shankar & Hamel Husain",
+            },
+        }
+    ]
     sb_de["scenes"][2]["assets"] = [
         {
             "asset_id": "workflow_d2",
@@ -1453,6 +1489,11 @@ def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
         for f in r_de.findings
         if f.rule_id == "L11" and f.severity == "ERROR" and "[L11e]" in f.message
     ]
+    l11b_de_errs = [
+        f
+        for f in r_de.findings
+        if f.rule_id == "L11" and f.severity == "ERROR" and "[L11b]" in f.message
+    ]
     assert any(f.beat_id == "s02_b01" and "Figure 4-1" in f.message for f in l11d_errs)
     assert any(f.beat_id == "s02_b01" and "Table four-two" in f.message for f in l11d_errs)
     assert any(f.beat_id == "s02_b01" and "Section 4.3" in f.message for f in l11d_errs)
@@ -1466,6 +1507,20 @@ def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
     )
     assert any(
         "asset['workflow_d2']" in f.message and "Book Pointer" in f.message for f in l11e_errs
+    )
+    assert any(
+        f.beat_id == "s05_b02"
+        and "layout_zones.top_header" in f.message
+        and "Further Reading" in f.message
+        for f in l11e_errs
+    )
+    assert any(
+        "asset['closing_further_reading_card']" in f.message and "Further Reading" in f.message
+        for f in l11e_errs
+    )
+    assert any(
+        "asset['closing_further_reading_card']" in f.message and "Further Reading" in f.message
+        for f in l11b_de_errs
     )
 
     # Clean D2 diagram with dotted node IDs (phase_1.step_4) produces 0 L11 findings
@@ -1564,7 +1619,11 @@ def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
         ),
         (
             "This opens a new chapter in AI reliability, so go look at this curve closely "
-            "before we derive the chance-corrected metric."
+            "and check out this matrix by comparing both columns before we derive kappa."
+        ),
+        (
+            "Check out this matrix right here, and check out the trace graded by Alice "
+            "so we can diagnose where reviewers actually disagreed."
         ),
     ]
     sb_fp["scenes"][0]["beats"][0]["audio_track"]["spoken_text"] = fp_lines[0]
@@ -1579,6 +1638,8 @@ def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
     )
     sb_fp["scenes"][1]["beats"][1]["audio_track"]["spoken_text"] = fp_lines[3]
     sb_fp["scenes"][1]["beats"][1]["audio_track"]["caption_text"] = fp_lines[3]
+    sb_fp["scenes"][4]["beats"][1]["audio_track"]["spoken_text"] = fp_lines[4]
+    sb_fp["scenes"][4]["beats"][1]["audio_track"]["caption_text"] = fp_lines[4]
     ws_fp = _setup_workspace(tmp_path / "l11_fp_safe", sb_fp)
     r_fp = lint_storyboard.lint_storyboard_data(sb_fp, workspace=ws_fp)
     assert r_fp.metrics.standalone_leak_count == 0, (

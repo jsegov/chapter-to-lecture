@@ -11,7 +11,7 @@ Enforces all 11 deterministic v3 rules (`L01`-`L11`) at $0 API cost before Stage
   - L08: Audio <-> Visual Anchor & Asset Parity (strict 1:1 `<anchor/>` <-> `anchor:`, asset refs/anchors)
   - L09: Visual Design, Anti-Slide-Deck Caps & Copyright Policy (`<= 4` colors, `RESERVED_EMPTY`, `redraw_first`, HTML card caps & two-tier overlap)
   - L10: TeX-Free Math Dry-Run Gate (`tex2typst` + `typst.compile()` when `math_engine == "typst"`)
-  - L11: Standalone YouTube Self-Containment Gate (zero handout/study-sheet mentions, zero mid-lecture book/page/chapter/figure punts, internal IDs guard, unclosed sibling crowding guard, optional closing credit & muted `source_citation` allowances)
+  - L11: Standalone YouTube Self-Containment Gate (zero handout/study-sheet mentions, zero spoken/visual book/page/chapter/figure/further-reading plugs anywhere including final beat, internal IDs guard, unclosed sibling crowding guard, muted `source_citation` allowance)
 
 CLI usage:
     python lint_storyboard.py --workspace <chapter_dir> [--strict] [--json]
@@ -105,21 +105,25 @@ _L11_PAGE_REF_RE = re.compile(
     re.IGNORECASE,
 )
 
-# L11b (part 2): Mid-lecture book-buddy punts — ERROR on all beats EXCEPT final beat of final scene
+# L11b (part 2): Book-buddy / further-reading / author plugs — ERROR everywhere (exempt ONLY in spec.source_citation)
 _L11_BOOK_PUNT_RE = re.compile(
     r"\b(?:"
-    r"(?:in|from|inside|throughout)\s+the\s+(?:whole\s+)?(?:book|textbook)"
-    r"|(?:open|read|check(?:\s+out)?|grab|consult|see)\s+the\s+(?:book|textbook)"
+    r"(?:in|from|inside|throughout)\s+(?:the|this|their|our)\s+(?:whole\s+)?(?:book|textbook)"
+    r"|(?:open|read|check(?:\s+out)?|grab|consult|see|pick\s+up|explore)\s+(?:the|this|their|our)\s+(?:book|textbook)"
     r"|the\s+textbook(?:'s|’s)?"
     r"|book\s+(?:pointer|signpost|co-pilot|copilot|handoff|companion|homework)"
     r"|textbook\s+(?:co-pilot|copilot|handoff|formula|adjectives|listing|table|exercise|exercises)"
     r"|go\s+look\s+(?:at|up)\s+(?:the\s+)?(?:book|chapter|pages?|table|figure|textbook|study)"
     r"|warning\s+box\s+on\s+page"
+    r"|further\s+reading"
+    r"|for\s+(?:more|additional|extra)\s+(?:examples?|details?|practice|exercises?|depth|reading)[^.!?\n]{0,80}\b(?:book|textbook)"
+    r"|(?:check\s+out|grab|pick\s+up)\s+[^.!?;,\n]{2,90}?\bby\s+(?-i:[A-Z][a-z'’-][A-Za-z'’-]*?(?:\s+(?:&|and)\s+[A-Z][a-z'’-][A-Za-z'’-]*|\s+[A-Z][a-z'’-][A-Za-z'’-]*)+)"
+    r"|(?:check\s+out|grab|pick\s+up)\s+[\"'“‘]?(?-i:[A-Z][A-Za-z0-9'’:&-]+(?:\s+(?:[A-Z][A-Za-z0-9'’:&-]+|for|of|in|to|the|and|on|with|a|an)){1,8})[\"'”’]?\s+by\s+(?-i:[A-Z][a-z'’-][A-Za-z'’-]+)"
     r")\b",
     re.IGNORECASE,
 )
 
-# L11c: Chapter-index framing — ERROR on titles/headers/markers & all non-final beats
+# L11c: Chapter-index framing — ERROR everywhere (titles/headers/markers/beats; exempt ONLY in spec.source_citation)
 _L11_CHAPTER_FRAMING_RE = re.compile(
     rf"\b(?:"
     rf"(?:welcome\s+to|in|from|read|open|next|last|previous|this)\s+chapter\b"
@@ -127,12 +131,6 @@ _L11_CHAPTER_FRAMING_RE = re.compile(
     rf"|the\s+chapter(?:'s|’s)?\b"
     rf"|ch\.\s*\d+\b"
     rf")",
-    re.IGNORECASE,
-)
-
-# L11c (final-beat subset): Even in the final closing beat, never assign chapter homework or tease next chapter
-_L11_CLOSING_CHAPTER_HOMEWORK_RE = re.compile(
-    r"\b(?:welcome\s+to|last|next|previous|open|read)\s+chapter\b",
     re.IGNORECASE,
 )
 
@@ -149,7 +147,7 @@ _L11_FIG_TABLE_RE = re.compile(
 # L11e: Visual banner / header / badge leaks — ERROR on titles, markers, layout_zones & asset non-citation text
 _L11_VISUAL_BANNER_RE = re.compile(
     r"\b(?:book\s+signpost|book\s+pointer|book\s+co-pilot|textbook\s+co-pilot"
-    r"|study\s+sheet|companion\s+reading|ch\.\s*\d+|pp?\.\s*\d+)\b",
+    r"|study\s+sheet|companion\s+reading|further\s+reading|ch\.\s*\d+|pp?\.\s*\d+)\b",
     re.IGNORECASE,
 )
 
@@ -1652,7 +1650,7 @@ def _check_l11_standalone_self_containment(
             sub_rule="L11b",
             severity="ERROR",
             surface=surface,
-            detail="Mid-lecture book-buddy punt",
+            detail="Book-buddy / further-reading plug",
             scene_id=scene_id,
             beat_id=beat_id,
         )
@@ -1705,9 +1703,7 @@ def _check_l11_standalone_self_containment(
     # Global surface: storyboard.title
     _scan_title_or_card_body(storyboard.title, surface="storyboard.title")
 
-    total_scenes = len(storyboard.scenes)
-    for s_idx, scene in enumerate(storyboard.scenes):
-        is_last_scene = s_idx == total_scenes - 1
+    for scene in storyboard.scenes:
         asset_ids = {a.asset_id for a in scene.assets}
 
         # Scene title & YouTube chapter marker label
@@ -1820,9 +1816,7 @@ def _check_l11_standalone_self_containment(
                 )
 
         # Scene beats: spoken_text, caption_text & layout_zones
-        total_beats = len(scene.beats)
-        for b_idx, beat in enumerate(scene.beats):
-            is_final_beat = is_last_scene and (b_idx == total_beats - 1)
+        for beat in scene.beats:
             spoken_clean = strip_spoken_tags(beat.audio_track.spoken_text)
             caption = beat.audio_track.caption_text
 
@@ -1849,41 +1843,28 @@ def _check_l11_standalone_self_containment(
                     scene_id=scene.scene_id,
                     beat_id=beat.beat_id,
                 )
-                if not is_final_beat:
-                    _scan_l11_pattern(
-                        findings,
-                        _L11_BOOK_PUNT_RE,
-                        text_val,
-                        sub_rule="L11b",
-                        severity="ERROR",
-                        surface=field_name,
-                        detail="Mid-lecture book-buddy punt",
-                        scene_id=scene.scene_id,
-                        beat_id=beat.beat_id,
-                    )
-                    _scan_l11_pattern(
-                        findings,
-                        _L11_CHAPTER_FRAMING_RE,
-                        text_val,
-                        sub_rule="L11c",
-                        severity="ERROR",
-                        surface=field_name,
-                        detail="Chapter-index framing leak",
-                        scene_id=scene.scene_id,
-                        beat_id=beat.beat_id,
-                    )
-                else:
-                    _scan_l11_pattern(
-                        findings,
-                        _L11_CLOSING_CHAPTER_HOMEWORK_RE,
-                        text_val,
-                        sub_rule="L11c",
-                        severity="ERROR",
-                        surface=field_name,
-                        detail="Closing chapter-homework/teaser leak",
-                        scene_id=scene.scene_id,
-                        beat_id=beat.beat_id,
-                    )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_BOOK_PUNT_RE,
+                    text_val,
+                    sub_rule="L11b",
+                    severity="ERROR",
+                    surface=field_name,
+                    detail="Book-buddy / further-reading plug",
+                    scene_id=scene.scene_id,
+                    beat_id=beat.beat_id,
+                )
+                _scan_l11_pattern(
+                    findings,
+                    _L11_CHAPTER_FRAMING_RE,
+                    text_val,
+                    sub_rule="L11c",
+                    severity="ERROR",
+                    surface=field_name,
+                    detail="Chapter-index framing leak",
+                    scene_id=scene.scene_id,
+                    beat_id=beat.beat_id,
+                )
                 _scan_l11_pattern(
                     findings,
                     _L11_FIG_TABLE_RE,
