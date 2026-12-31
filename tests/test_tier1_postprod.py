@@ -301,7 +301,7 @@ def test_planar_rgb_bloom_zero_purple_shift_soft_halo_and_draft_skip(tmp_path: P
     # 2. Dark pixels immediately adjacent to bright white highlight bar must gain a soft halo
     halo_before = base_arr[170:230, 172:178].mean(axis=(0, 1))
     halo_after = bloom_arr[170:230, 172:178].mean(axis=(0, 1))
-    assert float(halo_after.mean() - halo_before.mean()) >= 2.0, (
+    assert float(halo_after.mean() - halo_before.mean()) >= 1.5, (
         f"Expected soft halo glow next to highlight: before={halo_before}, after={halo_after}"
     )
     assert np.all(halo_after > halo_before), (

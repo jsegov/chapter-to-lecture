@@ -528,7 +528,10 @@ class PlaywrightCardRenderer:
                     "-frames:v",
                     str(total_frames),
                     "-vf",
-                    "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                    (
+                        "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+                        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+                    ),
                     "-c:v",
                     "libx264",
                     "-profile:v",
