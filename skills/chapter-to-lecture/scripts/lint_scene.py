@@ -1,4 +1,4 @@
-"""100% stdlib AST linter for ManimCE v0.22.1 scenes (`CTL001`–`CTL012`).
+"""100% stdlib AST linter for ManimCE v0.22.1 scenes (`CTL001`–`CTL016`).
 
 Dual-mode tool with zero third-party dependencies (runs via ``uv run --no-project``):
   1. Antigravity ``PostToolUse`` hook mode (``--hook``):
@@ -155,6 +155,103 @@ RAW_SCENE_BASES = frozenset({"Scene", "MovingCameraScene", "ZoomedScene"})
 CUE_SINGLE_METHODS = frozenset({"wait_until", "remaining_until"})
 BEAT_METHODS = frozenset({"begin_beat", "finish_beat"})
 ANCHOR_METHODS = frozenset({"anchor_rect", "spotlight", "arrow_to", "camera_zoom_to"})
+ROUTE_METHODS = frozenset({"route_mobject", "trace_route"})
+
+GREEK_UNICODE_RE = re.compile(r"[\u0370-\u03ff\u1f00-\u1fff]")
+
+CTL016_LEAK_RE = re.compile(
+    r"(?:"
+    r"\bfurther\s+reading\b"
+    r"|\b(?:(?:companion|reference|handout|printable)\s+)?(?:study|cheat)\s+sheets?\b"
+    r"|\bbook\s+(?:signpost|pointer|co-?pilot|handoff|companion|homework)\b"
+    r"|\btextbook\s+(?:co-?pilot|handoff|companion|homework)\b"
+    r"|\bcompanion\s+reading\b"
+    r"|\bchapter\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b"
+    r"|(?<!\.)\bch\.\s*\d+\b"
+    r"|\b(?:figure|fig\.?|table|section|sec\.?|listing|box)\s+\d+\s*[-–.]\s*\d+\b"
+    r"|\btrace\s*(?:#\s*|number\s+)\d+\b"
+    r"|(?<!\.)\bpp?\.\s*\d+(?:\s*[-–]\s*\d+)?\b"
+    r"|\bpages?\s+\d+(?:\s*[-–]\s*\d+)?\b"
+    r")",
+    re.IGNORECASE,
+)
+
+FILLED_RECT_CLASSES = frozenset(
+    {
+        "RoundedRectangle",
+        "Rectangle",
+        "Square",
+        "SurroundingRectangle",
+        "BackgroundRectangle",
+    }
+)
+
+TRANSFORM_CHAIN_METHODS = frozenset(
+    {
+        "move_to",
+        "next_to",
+        "shift",
+        "scale",
+        "scale_to_fit_width",
+        "scale_to_fit_height",
+        "to_edge",
+        "to_corner",
+        "align_to",
+        "set_z_index",
+        "rotate",
+        "stretch",
+        "set_stroke",
+        "set_color",
+        "set_opacity",
+        "copy",
+        "center",
+        "set_fill",
+    }
+)
+
+CMU_DEFAULT_TEXT_FUNCS = frozenset({"SafeTitle", "ProseText", "SafeBullets", "_CMUText"})
+CMU_EXPLICIT_TEXT_FUNCS = frozenset({"Text", "SafeTypstProse"})
+
+ON_SCREEN_TEXT_FUNCS = frozenset(
+    {
+        "SafeTitle",
+        "ProseText",
+        "MonoText",
+        "SafeTypstProse",
+        "SafeBullets",
+        "SafeLabeledDot",
+        "Text",
+        "MarkupText",
+        "Title",
+        "Paragraph",
+        "BulletedList",
+        "_CMUText",
+        "SafeBraceLabel",
+        "SafeVariable",
+        "SafeMatrix",
+    }
+)
+
+ON_SCREEN_TEXT_METHODS = frozenset(
+    {
+        "badge",
+        "header",
+        "add_title",
+        "add_band",
+        "get_x_axis_label",
+        "get_y_axis_label",
+        "get_graph_label",
+        "get_T_label",
+    }
+)
+
+_SKIP_HELPER_NAMES = frozenset({"construct", "setup", "tear_down", "__init__"})
+_TAINT_PASSTHROUGH_FUNCS = frozenset(
+    {"str", "enumerate", "zip", "reversed", "sorted", "list", "tuple"}
+)
+_TAINT_PASSTHROUGH_METHODS = frozenset(
+    {"strip", "lstrip", "rstrip", "upper", "lower", "title", "replace", "format", "join", "split"}
+)
 
 HOOK_PATH_KEYS = ("TargetFile", "Path", "file_path", "path")
 
@@ -292,15 +389,33 @@ def _is_lanczos_expr(node: ast.AST) -> bool:
     return False
 
 
-def _extract_string_tokens(source: str) -> list[tokenize.TokenInfo]:
-    tokens: list[tokenize.TokenInfo] = []
+_FSTRING_START_TOK = getattr(tokenize, "FSTRING_START", -1)
+_FSTRING_MIDDLE_TOK = getattr(tokenize, "FSTRING_MIDDLE", -1)
+_FSTRING_END_TOK = getattr(tokenize, "FSTRING_END", -1)
+
+
+def _extract_tokens(
+    source: str,
+) -> tuple[list[tokenize.TokenInfo], list[tokenize.TokenInfo]]:
+    string_tokens: list[tokenize.TokenInfo] = []
+    fstring_tokens: list[tokenize.TokenInfo] = []
     try:
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
             if tok.type == tokenize.STRING:
-                tokens.append(tok)
+                string_tokens.append(tok)
+                fstring_tokens.append(tok)
+            elif tok.type in (_FSTRING_START_TOK, _FSTRING_MIDDLE_TOK, _FSTRING_END_TOK) or (
+                tok.type == tokenize.OP and tok.string in ("{", "}")
+            ):
+                fstring_tokens.append(tok)
     except tokenize.TokenError:
         pass
-    return tokens
+    return string_tokens, fstring_tokens
+
+
+def _extract_string_tokens(source: str) -> list[tokenize.TokenInfo]:
+    string_tokens, _ = _extract_tokens(source)
+    return string_tokens
 
 
 def _tokens_for_node(
@@ -347,6 +462,457 @@ def _check_non_raw_latex_node(
     return False, ""
 
 
+def _check_non_raw_latex_fstring_node(
+    node: ast.JoinedStr,
+    fstring_tokens: list[tokenize.TokenInfo],
+) -> tuple[bool, str]:
+    """Return ``(is_violation, detail)`` for CTL003 on ``ast.JoinedStr`` f-strings."""
+    const_parts = [
+        part.value
+        for part in node.values
+        if isinstance(part, ast.Constant) and isinstance(part.value, str)
+    ]
+    has_ctrl = any(ch in s for s in const_parts for ch in CONTROL_CHARS)
+    has_newline = any("\n" in s for s in const_parts)
+
+    toks = _tokens_for_node(node, fstring_tokens)
+    fstr_stack: list[tuple[bool, int]] = []
+    for tok in toks:
+        if tok.type == _FSTRING_START_TOK:
+            fstr_stack.append((_token_is_raw(tok.string), 0))
+        elif tok.type == _FSTRING_END_TOK:
+            if fstr_stack:
+                fstr_stack.pop()
+        elif tok.type == tokenize.OP and tok.string == "{":
+            if fstr_stack:
+                is_raw, depth = fstr_stack[-1]
+                fstr_stack[-1] = (is_raw, depth + 1)
+        elif tok.type == tokenize.OP and tok.string == "}":
+            if fstr_stack:
+                is_raw, depth = fstr_stack[-1]
+                if depth > 0:
+                    fstr_stack[-1] = (is_raw, depth - 1)
+        elif tok.type == _FSTRING_MIDDLE_TOK:
+            if len(fstr_stack) == 1 and fstr_stack[0][1] == 0 and not fstr_stack[0][0]:
+                if has_ctrl and (
+                    "\\" in tok.string or any(ch in tok.string for ch in CONTROL_CHARS)
+                ):
+                    return True, "contains decoded control character from unescaped backslash"
+                if has_newline and "\\n" in tok.string:
+                    return True, "contains unescaped \\n sequence in non-raw math f-string"
+                if "\\" in tok.string:
+                    return True, "contains backslash in non-raw math f-string"
+        elif tok.type == tokenize.STRING and not fstr_stack and not _token_is_raw(tok.string):
+            if has_ctrl and ("\\" in tok.string or any(ch in tok.string for ch in CONTROL_CHARS)):
+                return True, "contains decoded control character from unescaped backslash"
+            if has_newline and "\\n" in tok.string:
+                return True, "contains unescaped \\n sequence in non-raw math f-string"
+            if "\\" in tok.string:
+                return True, "contains backslash in non-raw math f-string"
+
+    if has_ctrl:
+        return True, "contains decoded control character"
+    return False, ""
+
+
+def _static_binding_key(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    ):
+        return f"self.{node.attr}"
+    return None
+
+
+def _int_const(node: ast.AST | None) -> int | None:
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+    ):
+        return int(node.value)
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, (ast.USub, ast.UAdd))
+        and isinstance(node.operand, ast.Constant)
+        and isinstance(node.operand.value, int)
+        and not isinstance(node.operand.value, bool)
+    ):
+        val = int(node.operand.value)
+        return -val if isinstance(node.op, ast.USub) else val
+    return None
+
+
+def _numeric_const(
+    node: ast.AST | None,
+    num_vars: dict[str, float] | None = None,
+) -> float | None:
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, (int, float))
+        and not isinstance(node.value, bool)
+    ):
+        return float(node.value)
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, (ast.USub, ast.UAdd))
+        and isinstance(node.operand, ast.Constant)
+        and isinstance(node.operand.value, (int, float))
+        and not isinstance(node.operand.value, bool)
+    ):
+        val = float(node.operand.value)
+        return -val if isinstance(node.op, ast.USub) else val
+    if num_vars is not None and node is not None:
+        key = _static_binding_key(node)
+        if key is not None and key in num_vars:
+            return num_vars[key]
+    return None
+
+
+def _unwrap_transform_chain(
+    node: ast.AST,
+    num_vars: dict[str, float] | None = None,
+) -> tuple[ast.AST, float | None]:
+    """Peel Manim positioning/styling chains, returning ``(base_node, set_fill_opacity)``."""
+    cur = node
+    set_fill_opacity: float | None = None
+    while (
+        isinstance(cur, ast.Call)
+        and isinstance(cur.func, ast.Attribute)
+        and cur.func.attr in TRANSFORM_CHAIN_METHODS
+    ):
+        if cur.func.attr == "set_fill" and set_fill_opacity is None:
+            op_node = _get_kwarg(cur, "opacity")
+            if op_node is None and len(cur.args) >= 2:
+                op_node = cur.args[1]
+            num = _numeric_const(op_node, num_vars)
+            if num is not None:
+                set_fill_opacity = num
+        cur = cur.func.value
+    return cur, set_fill_opacity
+
+
+def _is_cmu_font_value(node: ast.AST | None) -> bool | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        low = node.value.strip().lower()
+        return "cmu" in low or "computer modern" in low
+    return None
+
+
+def _iter_string_literals(
+    node: ast.AST | None,
+    str_vars: dict[str, list[str]] | None = None,
+) -> list[str]:
+    """Extract constant string fragments (including `+`, f-strings, lists/tuples, 1-step vars)."""
+    if node is None:
+        return []
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.JoinedStr):
+        return [
+            part.value
+            for part in node.values
+            if isinstance(part, ast.Constant) and isinstance(part.value, str)
+        ]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _iter_string_literals(node.left, str_vars)
+        right = _iter_string_literals(node.right, str_vars)
+        if len(left) == 1 and len(right) == 1:
+            return [left[0] + right[0]]
+        return left + right
+    if isinstance(node, (ast.List, ast.Tuple)):
+        out: list[str] = []
+        for elt in node.elts:
+            out.extend(_iter_string_literals(elt, str_vars))
+        return out
+    if isinstance(node, ast.IfExp):
+        return _iter_string_literals(node.body, str_vars) + _iter_string_literals(
+            node.orelse, str_vars
+        )
+    if str_vars is not None:
+        key = _static_binding_key(node)
+        if key is not None and key in str_vars:
+            return list(str_vars[key])
+    return []
+
+
+def _extract_fn_param_map(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    is_method: bool,
+) -> tuple[dict[str, int | None], set[str], str | None, dict[str, ast.AST]]:
+    """Map parameter names to call-site positional indices, allowed kwargs, vararg, and defaults."""
+    posonly = list(fn.args.posonlyargs)
+    regular = list(fn.args.args)
+    pos_all = posonly + regular
+    skip_first = is_method and bool(pos_all) and pos_all[0].arg in ("self", "cls")
+    if skip_first:
+        pos_all = pos_all[1:]
+
+    posonly_names = {a.arg for a in posonly}
+    param_to_pos: dict[str, int | None] = {}
+    param_kw_allowed: set[str] = set()
+    for idx, arg in enumerate(pos_all):
+        param_to_pos[arg.arg] = idx
+        if arg.arg not in posonly_names:
+            param_kw_allowed.add(arg.arg)
+    for arg in fn.args.kwonlyargs:
+        param_to_pos[arg.arg] = None
+        param_kw_allowed.add(arg.arg)
+
+    vararg_name = fn.args.vararg.arg if fn.args.vararg is not None else None
+
+    param_defaults: dict[str, ast.AST] = {}
+    all_pos_with_self = list(fn.args.posonlyargs) + list(fn.args.args)
+    if fn.args.defaults:
+        offset = len(all_pos_with_self) - len(fn.args.defaults)
+        for arg, dflt in zip(all_pos_with_self[offset:], fn.args.defaults, strict=False):
+            param_defaults[arg.arg] = dflt
+    for arg, dflt in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=False):
+        if dflt is not None:
+            param_defaults[arg.arg] = dflt
+
+    return param_to_pos, param_kw_allowed, vararg_name, param_defaults
+
+
+def _expr_taint_params(
+    node: ast.AST | None,
+    tainted_from: dict[str, set[str]],
+) -> set[str]:
+    """Return parameter names flowing into ``node`` via direct reference or string/iter ops."""
+    if node is None:
+        return set()
+    if isinstance(node, ast.Name):
+        return set(tainted_from.get(node.id, ()))
+    if isinstance(node, ast.Subscript):
+        return _expr_taint_params(node.value, tainted_from)
+    if isinstance(node, ast.Starred):
+        return _expr_taint_params(node.value, tainted_from)
+    if isinstance(node, ast.JoinedStr):
+        out: set[str] = set()
+        for val in node.values:
+            if isinstance(val, ast.FormattedValue):
+                out.update(_expr_taint_params(val.value, tainted_from))
+        return out
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _expr_taint_params(node.left, tainted_from) | _expr_taint_params(
+            node.right, tainted_from
+        )
+    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+        out = set()
+        for val in node.values:
+            out.update(_expr_taint_params(val, tainted_from))
+        return out
+    if isinstance(node, ast.IfExp):
+        return _expr_taint_params(node.body, tainted_from) | _expr_taint_params(
+            node.orelse, tainted_from
+        )
+    if isinstance(node, (ast.List, ast.Tuple)):
+        out = set()
+        for elt in node.elts:
+            out.update(_expr_taint_params(elt, tainted_from))
+        return out
+    if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
+        comp_taint = dict(tainted_from)
+        for gen in node.generators:
+            iter_params = _expr_taint_params(gen.iter, comp_taint)
+            _bind_taint_target(gen.target, iter_params, comp_taint)
+        return _expr_taint_params(node.elt, comp_taint)
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name) and node.func.id in _TAINT_PASSTHROUGH_FUNCS:
+            out = set()
+            for arg in node.args:
+                out.update(_expr_taint_params(arg, tainted_from))
+            return out
+        if isinstance(node.func, ast.Attribute) and node.func.attr in _TAINT_PASSTHROUGH_METHODS:
+            out = _expr_taint_params(node.func.value, tainted_from)
+            for arg in node.args:
+                out.update(_expr_taint_params(arg, tainted_from))
+            return out
+    return set()
+
+
+def _bind_taint_target(
+    target: ast.AST,
+    params: set[str],
+    tainted_from: dict[str, set[str]],
+) -> None:
+    if isinstance(target, ast.Name):
+        if params:
+            tainted_from[target.id] = set(params)
+        else:
+            tainted_from.pop(target.id, None)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            _bind_taint_target(elt, params, tainted_from)
+
+
+def _extract_text_args_for_builtin(call: ast.Call, short: str | None) -> list[ast.AST]:
+    """Return text-bearing argument AST nodes for built-in on-screen text calls."""
+    out: list[ast.AST] = []
+    if short in ("SafeBullets", "BulletedList", "Paragraph"):
+        out.extend(call.args)
+        for kw in call.keywords:
+            if kw.arg in ("text", "items"):
+                out.append(kw.value)
+        return out
+    if short in ("SafeBraceLabel", "SafeVariable"):
+        if len(call.args) >= 2:
+            out.append(call.args[1])
+        if (kw := _get_kwarg(call, "label")) is not None:
+            out.append(kw)
+        return out
+    if short == "SafeMatrix":
+        if call.args:
+            out.append(call.args[0])
+        if (kw := _get_kwarg(call, "entries")) is not None:
+            out.append(kw)
+        return out
+    if short in ON_SCREEN_TEXT_FUNCS:
+        if call.args:
+            out.append(call.args[0])
+        for kw_name in ("text", "markup", "label"):
+            if (kw := _get_kwarg(call, kw_name)) is not None:
+                out.append(kw)
+        return out
+
+    if isinstance(call.func, ast.Attribute) and call.func.attr in ON_SCREEN_TEXT_METHODS:
+        attr = call.func.attr
+        if attr == "add_band":
+            if len(call.args) >= 4:
+                out.append(call.args[3])
+            if (kw := _get_kwarg(call, "label")) is not None:
+                out.append(kw)
+        elif attr == "get_graph_label":
+            if len(call.args) >= 2:
+                out.append(call.args[1])
+            if (kw := _get_kwarg(call, "label")) is not None:
+                out.append(kw)
+        elif attr == "get_T_label":
+            if len(call.args) >= 3:
+                out.append(call.args[2])
+            if (kw := _get_kwarg(call, "label")) is not None:
+                out.append(kw)
+        else:
+            if call.args:
+                out.append(call.args[0])
+            for kw_name in ("text", "title", "label"):
+                if (kw := _get_kwarg(call, kw_name)) is not None:
+                    out.append(kw)
+    return out
+
+
+def _extract_cmu_text_args_for_builtin(call: ast.Call, short: str | None) -> list[ast.AST]:
+    """Return text-bearing argument AST nodes for CMU-Serif text constructors."""
+    out: list[ast.AST] = []
+    if short == "SafeBullets":
+        out.extend(call.args)
+        return out
+    if short in CMU_DEFAULT_TEXT_FUNCS or short in CMU_EXPLICIT_TEXT_FUNCS:
+        if call.args:
+            out.append(call.args[0])
+        for kw_name in ("text", "markup"):
+            if (kw := _get_kwarg(call, kw_name)) is not None:
+                out.append(kw)
+    return out
+
+
+def _extract_call_args_by_spec(
+    call: ast.Call,
+    spec: tuple[frozenset[int], frozenset[str], int | None],
+) -> list[ast.AST]:
+    """Return call-site argument AST nodes matching ``(pos_indices, kw_names, vararg_start)``."""
+    pos_indices, kw_names, vararg_start = spec
+    out: list[ast.AST] = []
+    for idx, arg in enumerate(call.args):
+        if idx in pos_indices or (vararg_start is not None and idx >= vararg_start):
+            out.append(arg)
+    for kw in call.keywords:
+        if kw.arg in kw_names:
+            out.append(kw.value)
+    return out
+
+
+def _collect_func_defs(
+    tree: ast.AST,
+) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]]:
+    """Collect module-level helpers and class methods with ``is_method`` flag."""
+    found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]] = []
+    body = getattr(tree, "body", [])
+    for stmt in body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if stmt.name not in _SKIP_HELPER_NAMES:
+                found.append((stmt, False))
+        elif isinstance(stmt, ast.ClassDef):
+            for cstmt in stmt.body:
+                if (
+                    isinstance(cstmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and cstmt.name not in _SKIP_HELPER_NAMES
+                ):
+                    is_static = any(
+                        _short_call_name(dec) == "staticmethod" for dec in cstmt.decorator_list
+                    )
+                    found.append((cstmt, not is_static))
+    return found
+
+
+def _iter_shallow_stmts(stmts: list[ast.stmt]) -> list[ast.stmt]:
+    """Yield statements inside a function body without descending into nested defs/classes."""
+    out: list[ast.stmt] = []
+    for stmt in stmts:
+        out.append(stmt)
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for attr in ("body", "orelse", "finalbody"):
+            sub = getattr(stmt, attr, None)
+            if isinstance(sub, list):
+                out.extend(_iter_shallow_stmts(sub))
+        if isinstance(stmt, ast.Try):
+            for handler in stmt.handlers:
+                out.extend(_iter_shallow_stmts(handler.body))
+    return out
+
+
+def _iter_shallow_calls_with_taint(
+    node: ast.AST,
+    tainted_from: dict[str, set[str]],
+) -> list[tuple[ast.Call, dict[str, set[str]]]]:
+    """Yield ``(call, taint_map)`` inside ``node``, binding comprehension generator targets."""
+    out: list[tuple[ast.Call, dict[str, set[str]]]] = []
+
+    def _rec(cur: ast.AST, cur_taint: dict[str, set[str]]) -> None:
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return
+        if isinstance(cur, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            comp_taint = dict(cur_taint)
+            for gen in cur.generators:
+                _rec(gen.iter, comp_taint)
+                iter_params = _expr_taint_params(gen.iter, comp_taint)
+                _bind_taint_target(gen.target, iter_params, comp_taint)
+                for if_node in gen.ifs:
+                    _rec(if_node, comp_taint)
+            if isinstance(cur, ast.DictComp):
+                _rec(cur.key, comp_taint)
+                _rec(cur.value, comp_taint)
+            else:
+                _rec(cur.elt, comp_taint)
+            return
+        if isinstance(cur, ast.Call):
+            out.append((cur, cur_taint))
+        for child in ast.iter_child_nodes(cur):
+            if isinstance(child, ast.stmt):
+                continue
+            _rec(child, cur_taint)
+
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.stmt):
+            continue
+        _rec(child, tainted_from)
+    return out
+
+
 def _resolve_scene_context(
     scene_path: Path | None,
     audio_manifest_path: Path | None,
@@ -361,16 +927,18 @@ def _resolve_scene_context(
         match = SCENE_PATH_RE.search(norm)
         if match:
             scene_id = match.group(2)
-            candidate = (
-                scene_path.resolve().parents[2] / "03_audio" / f"{scene_id}_audio_manifest.json"
-            )
-            if candidate.is_file():
-                resolved_manifest = candidate
+            resolved_scene = scene_path.resolve()
+            if len(resolved_scene.parents) > 2:
+                candidate = (
+                    resolved_scene.parents[2] / "03_audio" / f"{scene_id}_audio_manifest.json"
+                )
+                if candidate.is_file():
+                    resolved_manifest = candidate
 
     if resolved_manifest is not None and resolved_manifest.is_file():
         try:
             manifest_data = json.loads(resolved_manifest.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             manifest_data = None
 
     if scene_path is not None:
@@ -380,7 +948,7 @@ def _resolve_scene_context(
             try:
                 raw_index = json.loads(index_path.read_text(encoding="utf-8"))
                 assets_data = _load_assets_from_index(assets_dir, raw_index)
-            except (OSError, json.JSONDecodeError):
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 assets_data = None
 
     return manifest_data, assets_data
@@ -412,7 +980,8 @@ def _load_assets_from_index(
                 candidates.append(p)
             else:
                 candidates.append(assets_dir / p.name)
-                candidates.append(assets_dir.parents[2] / p)
+                if len(assets_dir.parents) > 2:
+                    candidates.append(assets_dir.parents[2] / p)
         candidates.append(assets_dir / f"{asset_id}.anchors.json")
         for cand in candidates:
             if cand.is_file():
@@ -422,7 +991,7 @@ def _load_assets_from_index(
                         anchors_keys = set(adata["anchors"].keys())
                     if isinstance(adata.get("routes"), dict):
                         routes_keys = set(adata["routes"].keys())
-                except (OSError, json.JSONDecodeError):
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                     pass
                 break
         result[asset_id] = {"anchors": anchors_keys, "routes": routes_keys}
@@ -445,14 +1014,35 @@ class _SceneLinter(ast.NodeVisitor):
     ) -> None:
         self.source = source
         self.math_engine = math_engine
-        self.string_tokens = _extract_string_tokens(source)
+        self.string_tokens, self.fstring_tokens = _extract_tokens(source)
         self.diagnostics: list[LintDiagnostic] = []
 
-        # Tracked bindings per scope (flat best-effort for scene choreography)
+        # Tracked bindings per lexical scope (non-self.* restored on FunctionDef exit)
         self.image_vars: set[str] = set()
         self.vgroup_vars: set[str] = set()
         self.brace_vars: set[str] = set()
         self.card_asset_map: dict[str, str] = {}
+        self.filled_vars: dict[str, tuple[Any, ...]] = {}
+        self.filled_list_vars: set[str] = set()
+        self.rect_vars: set[str] = set()
+        self.vgroup_len: dict[str, int] = {}
+        self.route_vars: set[str] = set()
+        self.route_dot_vars: set[str] = set()
+        self.str_vars: dict[str, list[str]] = {}
+        self.num_vars: dict[str, float] = {}
+        self._in_loop_depth: int = 0
+        self._current_fn_param_defaults: dict[str, ast.AST] = {}
+
+        # Intramodule pre-pass summaries (CTL014, CTL015, CTL016)
+        self.func_filled: dict[str, tuple[Any, ...]] = {}
+        self.func_text_params: dict[str, tuple[frozenset[int], frozenset[str], int | None]] = {}
+        self.func_cmu_text_params: dict[str, tuple[frozenset[int], frozenset[str], int | None]] = {}
+        self.func_font_kw: dict[str, str] = {}
+
+        # CTL013 scene-wide route & TracedPath state
+        self.has_route_mobject: bool = False
+        self.move_along_route_dots: set[str] = set()
+        self.traced_path_calls: list[tuple[ast.Call, str | None]] = []
 
         # Audio manifest context (CTL009)
         self.manifest_beats: set[str] | None = None
@@ -493,15 +1083,7 @@ class _SceneLinter(ast.NodeVisitor):
         )
 
     def _binding_key(self, node: ast.AST) -> str | None:
-        if isinstance(node, ast.Name):
-            return node.id
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "self"
-        ):
-            return f"self.{node.attr}"
-        return None
+        return _static_binding_key(node)
 
     def _is_image_expr(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Starred):
@@ -532,6 +1114,711 @@ class _SceneLinter(ast.NodeVisitor):
             if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
                 return arg0.value
         return None
+
+    def _is_rect_ctor_expr(self, node: ast.AST) -> bool:
+        base, _ = _unwrap_transform_chain(node)
+        if isinstance(base, ast.Call):
+            short = _short_call_name(base.func)
+            if short in FILLED_RECT_CLASSES:
+                return True
+            if isinstance(base.func, ast.Attribute) and base.func.attr == "anchor_rect":
+                return True
+        return False
+
+    def _classify_filled_expr(
+        self,
+        node: ast.AST | None,
+        *,
+        filled_vars: dict[str, tuple[Any, ...]] | None = None,
+        filled_list_vars: set[str] | None = None,
+        rect_vars: set[str] | None = None,
+        num_vars: dict[str, float] | None = None,
+    ) -> tuple[Any, ...] | None:
+        """Classify whether ``node`` evaluates to a filled shape/container or tuple thereof."""
+        if node is None:
+            return None
+        fvars = self.filled_vars if filled_vars is None else filled_vars
+        flists = self.filled_list_vars if filled_list_vars is None else filled_list_vars
+        rvars = self.rect_vars if rect_vars is None else rect_vars
+        nvars = self.num_vars if num_vars is None else num_vars
+
+        base, set_fill_op = _unwrap_transform_chain(node, nvars)
+
+        key = _static_binding_key(base)
+        if key is not None:
+            existing = fvars.get(key)
+            if set_fill_op is not None:
+                if set_fill_op <= 0.0 and existing == ("shape",):
+                    return None
+                if set_fill_op > 0.0:
+                    if existing is not None:
+                        return existing
+                    if key in rvars:
+                        return ("shape",)
+            return existing
+
+        if isinstance(base, ast.Subscript):
+            cbase, _ = _unwrap_transform_chain(base.value, nvars)
+            ckey = _static_binding_key(cbase)
+            if ckey is not None and ckey in flists:
+                return ("shape",)
+            ccls = self._classify_filled_expr(
+                cbase,
+                filled_vars=fvars,
+                filled_list_vars=flists,
+                rect_vars=rvars,
+                num_vars=nvars,
+            )
+            idx_val = _int_const(base.slice)
+            if ccls is not None:
+                if ccls[0] == "vgroup" and idx_val is not None and idx_val in ccls[1]:
+                    return ("shape",)
+                if ccls[0] == "spotlight" and idx_val is not None and idx_val != -1:
+                    return ("shape",)
+            return None
+
+        if isinstance(base, ast.Tuple):
+            slots = tuple(
+                self._classify_filled_expr(
+                    elt,
+                    filled_vars=fvars,
+                    filled_list_vars=flists,
+                    rect_vars=rvars,
+                    num_vars=nvars,
+                )
+                for elt in base.elts
+            )
+            if any(s is not None for s in slots):
+                return ("tuple", slots)
+            return None
+
+        if not isinstance(base, ast.Call):
+            return None
+
+        short = _short_call_name(base.func)
+
+        if short in FILLED_RECT_CLASSES:
+            if set_fill_op is not None:
+                return ("shape",) if set_fill_op > 0.0 else None
+            op_node = _get_kwarg(base, "fill_opacity")
+            if op_node is None:
+                return ("shape",) if short == "BackgroundRectangle" else None
+            num = _numeric_const(op_node, nvars)
+            return ("shape",) if num is not None and num > 0.0 else None
+
+        if isinstance(base.func, ast.Attribute) and base.func.attr == "anchor_rect":
+            if set_fill_op is not None:
+                return ("shape",) if set_fill_op > 0.0 else None
+            op_node = _get_kwarg(base, "fill_opacity")
+            num = _numeric_const(op_node, nvars)
+            return ("shape",) if num is not None and num > 0.0 else None
+
+        if isinstance(base.func, ast.Attribute) and base.func.attr == "spotlight":
+            return ("spotlight",)
+
+        if isinstance(base.func, ast.Attribute) and base.func.attr == "badge":
+            return ("vgroup", frozenset({0}))
+
+        if short == "VGroup":
+            bg_idxs: set[int] = set()
+            has_starred_filled = False
+            for idx, arg in enumerate(base.args):
+                if isinstance(arg, ast.Starred):
+                    sbase, _ = _unwrap_transform_chain(arg.value, nvars)
+                    skey = _static_binding_key(sbase)
+                    if skey is not None and skey in flists:
+                        has_starred_filled = True
+                    continue
+                acls = self._classify_filled_expr(
+                    arg,
+                    filled_vars=fvars,
+                    filled_list_vars=flists,
+                    rect_vars=rvars,
+                    num_vars=nvars,
+                )
+                if acls is not None and acls[0] in ("shape", "vgroup", "spotlight"):
+                    bg_idxs.add(idx)
+            if bg_idxs or has_starred_filled:
+                return ("vgroup", frozenset(bg_idxs))
+            return None
+
+        if short is not None and short in self.func_filled:
+            ret_cls = self.func_filled[short]
+            if ret_cls == ("shape",):
+                if set_fill_op is not None:
+                    return ("shape",) if set_fill_op > 0.0 else None
+                op_node = _get_kwarg(base, "fill_opacity")
+                if op_node is not None:
+                    num = _numeric_const(op_node, nvars)
+                    if num is not None and num <= 0.0:
+                        return None
+            return ret_cls
+
+        return None
+
+    def _is_filled_sequence_expr(
+        self,
+        node: ast.AST | None,
+        *,
+        filled_vars: dict[str, tuple[Any, ...]] | None = None,
+        filled_list_vars: set[str] | None = None,
+        rect_vars: set[str] | None = None,
+        num_vars: dict[str, float] | None = None,
+    ) -> bool:
+        if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+            return all(
+                (
+                    cls := self._classify_filled_expr(
+                        elt,
+                        filled_vars=filled_vars,
+                        filled_list_vars=filled_list_vars,
+                        rect_vars=rect_vars,
+                        num_vars=num_vars,
+                    )
+                )
+                is not None
+                and cls[0] in ("shape", "vgroup", "spotlight")
+                for elt in node.elts
+            )
+        if isinstance(node, ast.ListComp):
+            cls = self._classify_filled_expr(
+                node.elt,
+                filled_vars=filled_vars,
+                filled_list_vars=filled_list_vars,
+                rect_vars=rect_vars,
+                num_vars=num_vars,
+            )
+            return cls is not None and cls[0] in ("shape", "vgroup", "spotlight")
+        return False
+
+    # ---- 3-Pass Intramodule Pre-Pass (CTL014, CTL015, CTL016) -------------
+
+    def preanalyze(self, tree: ast.AST) -> None:
+        """Run 3-pass intramodule AST pre-pass over module helpers & scene methods."""
+        func_defs = _collect_func_defs(tree)
+        if not func_defs:
+            return
+
+        # Pass 1 & 2: Fixpoint filled-container return summaries (supports 1-hop & 2-hop helpers)
+        for _ in range(3):
+            changed = False
+            for fn, is_method in func_defs:
+                summary = self._summarize_func_filled(fn, is_method)
+                if summary is not None and self.func_filled.get(fn.name) != summary:
+                    self.func_filled[fn.name] = summary
+                    changed = True
+            if not changed:
+                break
+
+        # Pass 3: Fixpoint on-screen text & CMU-Serif parameter summaries
+        for _ in range(2):
+            changed = False
+            for fn, is_method in func_defs:
+                t_spec, cmu_spec, fwd_font = self._summarize_func_text_params(fn, is_method)
+                if t_spec is not None and self.func_text_params.get(fn.name) != t_spec:
+                    self.func_text_params[fn.name] = t_spec
+                    changed = True
+                if cmu_spec is not None and self.func_cmu_text_params.get(fn.name) != cmu_spec:
+                    self.func_cmu_text_params[fn.name] = cmu_spec
+                    changed = True
+                if fwd_font is not None and self.func_font_kw.get(fn.name) != fwd_font:
+                    self.func_font_kw[fn.name] = fwd_font
+                    changed = True
+            if not changed:
+                break
+
+    def _summarize_func_filled(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        is_method: bool,
+    ) -> tuple[Any, ...] | None:
+        _, _, _, param_defaults = _extract_fn_param_map(fn, is_method)
+        local_filled: dict[str, tuple[Any, ...]] = {}
+        local_filled_lists: set[str] = set()
+        local_rect_vars: set[str] = set()
+        local_vgroup_vars: set[str] = set()
+        local_vgroup_len: dict[str, int] = {}
+        local_num_vars: dict[str, float] = {}
+        for pname, dflt in param_defaults.items():
+            num = _numeric_const(dflt)
+            if num is not None:
+                local_num_vars[pname] = num
+
+        returns: list[tuple[Any, ...]] = []
+
+        def _walk_block(stmts: list[ast.stmt], in_loop: bool) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if isinstance(stmt, ast.Assign):
+                    for tgt in stmt.targets:
+                        self._record_prepass_binding(
+                            tgt,
+                            stmt.value,
+                            local_filled,
+                            local_filled_lists,
+                            local_rect_vars,
+                            local_vgroup_vars,
+                            local_vgroup_len,
+                            local_num_vars,
+                        )
+                elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                    self._record_prepass_binding(
+                        stmt.target,
+                        stmt.value,
+                        local_filled,
+                        local_filled_lists,
+                        local_rect_vars,
+                        local_vgroup_vars,
+                        local_vgroup_len,
+                        local_num_vars,
+                    )
+                elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                    self._track_prepass_mutation(
+                        stmt.value,
+                        local_filled,
+                        local_filled_lists,
+                        local_rect_vars,
+                        local_vgroup_vars,
+                        local_vgroup_len,
+                        local_num_vars,
+                        in_loop=in_loop,
+                    )
+                elif isinstance(stmt, ast.Return) and stmt.value is not None:
+                    cls = self._classify_filled_expr(
+                        stmt.value,
+                        filled_vars=local_filled,
+                        filled_list_vars=local_filled_lists,
+                        rect_vars=local_rect_vars,
+                        num_vars=local_num_vars,
+                    )
+                    if cls is not None:
+                        returns.append(cls)
+                elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+                    _walk_block(stmt.body, True)
+                    _walk_block(stmt.orelse, in_loop)
+                elif isinstance(stmt, ast.If):
+                    _walk_block(stmt.body, in_loop)
+                    _walk_block(stmt.orelse, in_loop)
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                    _walk_block(stmt.body, in_loop)
+                elif isinstance(stmt, ast.Try):
+                    _walk_block(stmt.body, in_loop)
+                    for h in stmt.handlers:
+                        _walk_block(h.body, in_loop)
+                    _walk_block(stmt.orelse, in_loop)
+                    _walk_block(stmt.finalbody, in_loop)
+
+        _walk_block(fn.body, False)
+        if not returns:
+            return None
+        return returns[-1]
+
+    def _record_prepass_binding(
+        self,
+        target: ast.AST,
+        value: ast.AST,
+        local_filled: dict[str, tuple[Any, ...]],
+        local_filled_lists: set[str],
+        local_rect_vars: set[str],
+        local_vgroup_vars: set[str],
+        local_vgroup_len: dict[str, int],
+        local_num_vars: dict[str, float],
+    ) -> None:
+        if isinstance(target, (ast.Tuple, ast.List)):
+            val_cls = self._classify_filled_expr(
+                value,
+                filled_vars=local_filled,
+                filled_list_vars=local_filled_lists,
+                rect_vars=local_rect_vars,
+                num_vars=local_num_vars,
+            )
+            if val_cls is not None and val_cls[0] == "tuple":
+                for elt, slot_cls in zip(target.elts, val_cls[1], strict=False):
+                    ekey = _static_binding_key(elt)
+                    if ekey is None:
+                        continue
+                    local_filled.pop(ekey, None)
+                    local_filled_lists.discard(ekey)
+                    local_rect_vars.discard(ekey)
+                    local_vgroup_vars.discard(ekey)
+                    local_vgroup_len.pop(ekey, None)
+                    local_num_vars.pop(ekey, None)
+                    if slot_cls is not None:
+                        local_filled[ekey] = slot_cls
+            elif isinstance(value, (ast.Tuple, ast.List)):
+                for elt, val_elt in zip(target.elts, value.elts, strict=False):
+                    self._record_prepass_binding(
+                        elt,
+                        val_elt,
+                        local_filled,
+                        local_filled_lists,
+                        local_rect_vars,
+                        local_vgroup_vars,
+                        local_vgroup_len,
+                        local_num_vars,
+                    )
+            return
+
+        key = _static_binding_key(target)
+        if key is None:
+            return
+
+        num = _numeric_const(value, local_num_vars)
+        if num is not None:
+            local_num_vars[key] = num
+        else:
+            local_num_vars.pop(key, None)
+
+        if self._is_rect_ctor_expr(value):
+            local_rect_vars.add(key)
+        else:
+            local_rect_vars.discard(key)
+
+        base, _ = _unwrap_transform_chain(value, local_num_vars)
+        if isinstance(base, ast.Call) and _short_call_name(base.func) == "VGroup":
+            local_vgroup_vars.add(key)
+            local_vgroup_len[key] = len(base.args)
+        else:
+            local_vgroup_vars.discard(key)
+            local_vgroup_len.pop(key, None)
+
+        cls = self._classify_filled_expr(
+            value,
+            filled_vars=local_filled,
+            filled_list_vars=local_filled_lists,
+            rect_vars=local_rect_vars,
+            num_vars=local_num_vars,
+        )
+        if cls is not None:
+            local_filled[key] = cls
+        else:
+            local_filled.pop(key, None)
+
+        if self._is_filled_sequence_expr(
+            value,
+            filled_vars=local_filled,
+            filled_list_vars=local_filled_lists,
+            rect_vars=local_rect_vars,
+            num_vars=local_num_vars,
+        ):
+            local_filled_lists.add(key)
+        else:
+            local_filled_lists.discard(key)
+
+    def _track_prepass_mutation(
+        self,
+        call: ast.Call,
+        local_filled: dict[str, tuple[Any, ...]],
+        local_filled_lists: set[str],
+        local_rect_vars: set[str],
+        local_vgroup_vars: set[str],
+        local_vgroup_len: dict[str, int],
+        local_num_vars: dict[str, float],
+        *,
+        in_loop: bool,
+    ) -> None:
+        if not isinstance(call.func, ast.Attribute):
+            return
+        vkey = _static_binding_key(call.func.value)
+        if vkey is None:
+            return
+        attr = call.func.attr
+        if attr == "add" and vkey in local_vgroup_vars:
+            cur_len = local_vgroup_len.get(vkey, 0)
+            existing = local_filled.get(vkey)
+            bg_idxs = (
+                set(existing[1]) if existing is not None and existing[0] == "vgroup" else set()
+            )
+            added_filled = False
+            for offset, arg in enumerate(call.args):
+                acls = self._classify_filled_expr(
+                    arg,
+                    filled_vars=local_filled,
+                    filled_list_vars=local_filled_lists,
+                    rect_vars=local_rect_vars,
+                    num_vars=local_num_vars,
+                )
+                if acls is not None and acls[0] in ("shape", "vgroup", "spotlight"):
+                    bg_idxs.add(cur_len + offset)
+                    added_filled = True
+            local_vgroup_len[vkey] = cur_len + len(call.args)
+            if bg_idxs:
+                local_filled[vkey] = ("vgroup", frozenset(bg_idxs))
+            if in_loop and added_filled and cur_len == 0:
+                local_filled_lists.add(vkey)
+        elif attr == "append" and call.args:
+            acls = self._classify_filled_expr(
+                call.args[0],
+                filled_vars=local_filled,
+                filled_list_vars=local_filled_lists,
+                rect_vars=local_rect_vars,
+                num_vars=local_num_vars,
+            )
+            if acls is not None and acls[0] in ("shape", "vgroup", "spotlight"):
+                local_filled_lists.add(vkey)
+            else:
+                local_filled_lists.discard(vkey)
+        elif attr == "set_fill" and (vkey in local_rect_vars or vkey in local_filled):
+            op_node = _get_kwarg(call, "opacity")
+            if op_node is None and len(call.args) >= 2:
+                op_node = call.args[1]
+            num = _numeric_const(op_node, local_num_vars)
+            if num is not None:
+                if num > 0.0:
+                    if vkey not in local_filled:
+                        local_filled[vkey] = ("shape",)
+                elif local_filled.get(vkey) == ("shape",):
+                    local_filled.pop(vkey, None)
+
+    def _summarize_func_text_params(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        is_method: bool,
+    ) -> tuple[
+        tuple[frozenset[int], frozenset[str], int | None] | None,
+        tuple[frozenset[int], frozenset[str], int | None] | None,
+        str | None,
+    ]:
+        param_to_pos, param_kw_allowed, vararg_name, param_defaults = _extract_fn_param_map(
+            fn, is_method
+        )
+        all_params = set(param_to_pos)
+        if vararg_name is not None:
+            all_params.add(vararg_name)
+        if not all_params:
+            return None, None, None
+
+        tainted_from: dict[str, set[str]] = {p: {p} for p in all_params}
+        text_params: set[str] = set()
+        cmu_params: set[str] = set()
+        forwarded_font: str | None = None
+
+        for stmt in _iter_shallow_stmts(fn.body):
+            if isinstance(stmt, ast.For):
+                iter_taint = _expr_taint_params(stmt.iter, tainted_from)
+                _bind_taint_target(stmt.target, iter_taint, tainted_from)
+            elif isinstance(stmt, ast.Assign):
+                val_taint = _expr_taint_params(stmt.value, tainted_from)
+                for tgt in stmt.targets:
+                    _bind_taint_target(tgt, val_taint, tainted_from)
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                val_taint = _expr_taint_params(stmt.value, tainted_from)
+                _bind_taint_target(stmt.target, val_taint, tainted_from)
+
+            for call, call_taint in _iter_shallow_calls_with_taint(stmt, tainted_from):
+                short = _short_call_name(call.func)
+
+                # 1. On-screen text parameters (for CTL016)
+                text_args = _extract_text_args_for_builtin(call, short)
+                if not text_args and short is not None and short in self.func_text_params:
+                    text_args = _extract_call_args_by_spec(call, self.func_text_params[short])
+                for arg_node in text_args:
+                    text_params.update(_expr_taint_params(arg_node, call_taint))
+
+                # 2. CMU-Serif text parameters (for CTL014)
+                cmu_args: list[ast.AST] = []
+                is_cmu_default = False
+                if short in CMU_DEFAULT_TEXT_FUNCS:
+                    cmu_args = _extract_cmu_text_args_for_builtin(call, short)
+                    font_kw = _get_kwarg(call, "font")
+                    if font_kw is None:
+                        is_cmu_default = True
+                    elif (flag := _is_cmu_font_value(font_kw)) is not None:
+                        is_cmu_default = flag
+                    elif isinstance(font_kw, ast.Name) and font_kw.id in all_params:
+                        forwarded_font = font_kw.id
+                        dflt = param_defaults.get(font_kw.id)
+                        if dflt is not None and _is_cmu_font_value(dflt) is True:
+                            is_cmu_default = True
+                elif short in CMU_EXPLICIT_TEXT_FUNCS:
+                    cmu_args = _extract_cmu_text_args_for_builtin(call, short)
+                    font_kw = _get_kwarg(call, "font")
+                    if (flag := _is_cmu_font_value(font_kw)) is not None:
+                        is_cmu_default = flag
+                    elif isinstance(font_kw, ast.Name) and font_kw.id in all_params:
+                        forwarded_font = font_kw.id
+                        dflt = param_defaults.get(font_kw.id)
+                        if dflt is not None and _is_cmu_font_value(dflt) is True:
+                            is_cmu_default = True
+                elif short is not None and short in self.func_cmu_text_params:
+                    cmu_args = _extract_call_args_by_spec(call, self.func_cmu_text_params[short])
+                    font_kw = _get_kwarg(call, "font")
+                    if font_kw is None:
+                        is_cmu_default = True
+                    elif (flag := _is_cmu_font_value(font_kw)) is not None:
+                        is_cmu_default = flag
+                    elif isinstance(font_kw, ast.Name) and font_kw.id in all_params:
+                        forwarded_font = font_kw.id
+                        dflt = param_defaults.get(font_kw.id)
+                        if dflt is None or _is_cmu_font_value(dflt) is True:
+                            is_cmu_default = True
+                if is_cmu_default:
+                    for arg_node in cmu_args:
+                        cmu_params.update(_expr_taint_params(arg_node, call_taint))
+
+        def _build_spec(
+            pnames: set[str],
+        ) -> tuple[frozenset[int], frozenset[str], int | None] | None:
+            if not pnames:
+                return None
+            pos_idxs: set[int] = set()
+            kw_names: set[str] = set()
+            vararg_start: int | None = None
+            num_pos = sum(1 for v in param_to_pos.values() if v is not None)
+            for pname in pnames:
+                if pname == vararg_name:
+                    vararg_start = num_pos
+                    continue
+                pos = param_to_pos.get(pname)
+                if pos is not None:
+                    pos_idxs.add(pos)
+                if pname in param_kw_allowed:
+                    kw_names.add(pname)
+            if not pos_idxs and not kw_names and vararg_start is None:
+                return None
+            return (frozenset(pos_idxs), frozenset(kw_names), vararg_start)
+
+        return _build_spec(text_params), _build_spec(cmu_params), forwarded_font
+
+    # ---- Per-Function Lexical Scoping -------------------------------------
+
+    def _snapshot_scope(self) -> dict[str, Any]:
+        return {
+            "image_vars": set(self.image_vars),
+            "vgroup_vars": set(self.vgroup_vars),
+            "brace_vars": set(self.brace_vars),
+            "card_asset_map": dict(self.card_asset_map),
+            "filled_vars": dict(self.filled_vars),
+            "filled_list_vars": set(self.filled_list_vars),
+            "rect_vars": set(self.rect_vars),
+            "vgroup_len": dict(self.vgroup_len),
+            "route_vars": set(self.route_vars),
+            "route_dot_vars": set(self.route_dot_vars),
+            "str_vars": dict(self.str_vars),
+            "num_vars": dict(self.num_vars),
+            "param_defaults": dict(self._current_fn_param_defaults),
+        }
+
+    def _restore_scope(self, saved: dict[str, Any]) -> None:
+        # Preserve self.* updates made inside the function, restore non-self.* locals
+        self.image_vars = {k for k in self.image_vars if k.startswith("self.")} | {
+            k for k in saved["image_vars"] if not k.startswith("self.")
+        }
+        self.vgroup_vars = {k for k in self.vgroup_vars if k.startswith("self.")} | {
+            k for k in saved["vgroup_vars"] if not k.startswith("self.")
+        }
+        self.brace_vars = {k for k in self.brace_vars if k.startswith("self.")} | {
+            k for k in saved["brace_vars"] if not k.startswith("self.")
+        }
+        self.card_asset_map = {
+            **{k: v for k, v in saved["card_asset_map"].items() if not k.startswith("self.")},
+            **{k: v for k, v in self.card_asset_map.items() if k.startswith("self.")},
+        }
+        self.filled_vars = {
+            **{k: v for k, v in saved["filled_vars"].items() if not k.startswith("self.")},
+            **{k: v for k, v in self.filled_vars.items() if k.startswith("self.")},
+        }
+        self.filled_list_vars = {k for k in self.filled_list_vars if k.startswith("self.")} | {
+            k for k in saved["filled_list_vars"] if not k.startswith("self.")
+        }
+        self.rect_vars = {k for k in self.rect_vars if k.startswith("self.")} | {
+            k for k in saved["rect_vars"] if not k.startswith("self.")
+        }
+        self.vgroup_len = {
+            **{k: v for k, v in saved["vgroup_len"].items() if not k.startswith("self.")},
+            **{k: v for k, v in self.vgroup_len.items() if k.startswith("self.")},
+        }
+        self.route_vars = {k for k in self.route_vars if k.startswith("self.")} | {
+            k for k in saved["route_vars"] if not k.startswith("self.")
+        }
+        self.route_dot_vars = {k for k in self.route_dot_vars if k.startswith("self.")} | {
+            k for k in saved["route_dot_vars"] if not k.startswith("self.")
+        }
+        self.str_vars = {
+            **{k: v for k, v in saved["str_vars"].items() if not k.startswith("self.")},
+            **{k: v for k, v in self.str_vars.items() if k.startswith("self.")},
+        }
+        self.num_vars = {
+            **{k: v for k, v in saved["num_vars"].items() if not k.startswith("self.")},
+            **{k: v for k, v in self.num_vars.items() if k.startswith("self.")},
+        }
+        self._current_fn_param_defaults = saved["param_defaults"]
+
+    def _clear_single_binding(self, key: str) -> None:
+        self.image_vars.discard(key)
+        self.card_asset_map.pop(key, None)
+        self.vgroup_vars.discard(key)
+        self.brace_vars.discard(key)
+        self.filled_vars.pop(key, None)
+        self.filled_list_vars.discard(key)
+        self.rect_vars.discard(key)
+        self.vgroup_len.pop(key, None)
+        self.route_vars.discard(key)
+        self.route_dot_vars.discard(key)
+        self.str_vars.pop(key, None)
+        self.num_vars.pop(key, None)
+
+    def _visit_function_like(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        saved = self._snapshot_scope()
+        _, _, vararg_name, param_defaults = _extract_fn_param_map(node, False)
+        self._current_fn_param_defaults = param_defaults
+        # Clear shadowed parameter names from inherited bindings and register numeric defaults
+        param_names = (
+            [a.arg for a in node.args.posonlyargs]
+            + [a.arg for a in node.args.args]
+            + [a.arg for a in node.args.kwonlyargs]
+        )
+        if vararg_name:
+            param_names.append(vararg_name)
+        if node.args.kwarg:
+            param_names.append(node.args.kwarg.arg)
+        for pname in param_names:
+            self._clear_single_binding(pname)
+        for pname, dflt in param_defaults.items():
+            num = _numeric_const(dflt)
+            if num is not None:
+                self.num_vars[pname] = num
+        self.generic_visit(node)
+        self._restore_scope(saved)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function_like(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function_like(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        self.visit(node.iter)
+        self.visit(node.target)
+        # If iterating over a known filled-container list/literal, bind loop var as filled
+        iter_key = self._binding_key(node.iter)
+        iter_is_filled = (iter_key is not None and iter_key in self.filled_list_vars) or (
+            self._is_filled_sequence_expr(node.iter)
+        )
+        if isinstance(node.target, ast.Name):
+            self._clear_single_binding(node.target.id)
+            if iter_is_filled:
+                self.filled_vars[node.target.id] = ("shape",)
+        self._in_loop_depth += 1
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self._in_loop_depth -= 1
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+    def visit_While(self, node: ast.While) -> None:
+        self.visit(node.test)
+        self._in_loop_depth += 1
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self._in_loop_depth -= 1
+        for stmt in node.orelse:
+            self.visit(stmt)
 
     # ---- Imports (CTL001, CTL007, CTL008) ---------------------------------
 
@@ -678,12 +1965,63 @@ class _SceneLinter(ast.NodeVisitor):
             )
         self.generic_visit(node)
 
-    # ---- Assignments & Mutations (CTL005 tracking, CTL007 .points) --------
+    # ---- Assignments & Mutations (CTL005, CTL007, CTL013-016 tracking) ----
+
+    def _is_route_mobject_expr(self, node: ast.AST | None) -> bool:
+        if node is None:
+            return False
+        base, _ = _unwrap_transform_chain(node, self.num_vars)
+        key = self._binding_key(base)
+        if key is not None and key in self.route_vars:
+            return True
+        return (
+            isinstance(base, ast.Call)
+            and isinstance(base.func, ast.Attribute)
+            and base.func.attr == "route_mobject"
+        )
+
+    def _is_route_dot_expr(self, node: ast.AST | None) -> bool:
+        if node is None:
+            return False
+        base, _ = _unwrap_transform_chain(node, self.num_vars)
+        if not isinstance(base, ast.Call) or _short_call_name(base.func) != "Dot":
+            return False
+        pt_arg = base.args[0] if base.args else _get_kwarg(base, "point")
+        if (
+            isinstance(pt_arg, ast.Call)
+            and isinstance(pt_arg.func, ast.Attribute)
+            and pt_arg.func.attr in ("get_start", "get_end", "point_from_proportion")
+        ):
+            return self._is_route_mobject_expr(pt_arg.func.value)
+        return False
 
     def _record_binding(self, target: ast.AST, value: ast.AST | None) -> None:
-        key = self._binding_key(target)
-        if key is None or value is None:
+        if value is None:
             return
+        if isinstance(target, (ast.Tuple, ast.List)):
+            val_cls = self._classify_filled_expr(value)
+            if val_cls is not None and val_cls[0] == "tuple":
+                for elt, slot_cls in zip(target.elts, val_cls[1], strict=False):
+                    ekey = self._binding_key(elt)
+                    if ekey is None:
+                        continue
+                    self._clear_single_binding(ekey)
+                    if slot_cls is not None:
+                        self.filled_vars[ekey] = slot_cls
+            elif isinstance(value, (ast.Tuple, ast.List)):
+                for elt, val_elt in zip(target.elts, value.elts, strict=False):
+                    self._record_binding(elt, val_elt)
+            else:
+                for elt in target.elts:
+                    ekey = self._binding_key(elt)
+                    if ekey is not None:
+                        self._clear_single_binding(ekey)
+            return
+
+        key = self._binding_key(target)
+        if key is None:
+            return
+
         if self._is_image_expr(value):
             self.image_vars.add(key)
             asset_id = self._resolve_card_asset_id(value)
@@ -693,15 +2031,98 @@ class _SceneLinter(ast.NodeVisitor):
             self.image_vars.discard(key)
             self.card_asset_map.pop(key, None)
 
-        if isinstance(value, ast.Call) and _short_call_name(value.func) == "VGroup":
+        base, _ = _unwrap_transform_chain(value, self.num_vars)
+        if isinstance(base, ast.Call) and _short_call_name(base.func) == "VGroup":
             self.vgroup_vars.add(key)
+            self.vgroup_len[key] = len(base.args)
         else:
             self.vgroup_vars.discard(key)
+            self.vgroup_len.pop(key, None)
 
         if self._is_brace_expr(value):
             self.brace_vars.add(key)
         else:
             self.brace_vars.discard(key)
+
+        if self._is_rect_ctor_expr(value):
+            self.rect_vars.add(key)
+        else:
+            self.rect_vars.discard(key)
+
+        num = _numeric_const(value, self.num_vars)
+        if num is not None:
+            self.num_vars[key] = num
+        else:
+            self.num_vars.pop(key, None)
+
+        cls = self._classify_filled_expr(value)
+        if cls is not None:
+            self.filled_vars[key] = cls
+        else:
+            self.filled_vars.pop(key, None)
+
+        if self._is_filled_sequence_expr(value):
+            self.filled_list_vars.add(key)
+        else:
+            self.filled_list_vars.discard(key)
+
+        if self._is_route_mobject_expr(value):
+            self.route_vars.add(key)
+        else:
+            self.route_vars.discard(key)
+
+        if self._is_route_dot_expr(value):
+            self.route_dot_vars.add(key)
+        else:
+            self.route_dot_vars.discard(key)
+
+        str_vals = _iter_string_literals(value, self.str_vars)
+        if str_vals:
+            self.str_vars[key] = str_vals
+        else:
+            self.str_vars.pop(key, None)
+
+    def _track_mutating_call(self, node: ast.Call) -> None:
+        if not isinstance(node.func, ast.Attribute):
+            return
+        vkey = self._binding_key(node.func.value)
+        if vkey is None:
+            return
+        attr = node.func.attr
+        if attr == "add" and vkey in self.vgroup_vars:
+            cur_len = self.vgroup_len.get(vkey, 0)
+            existing = self.filled_vars.get(vkey)
+            bg_idxs = (
+                set(existing[1]) if existing is not None and existing[0] == "vgroup" else set()
+            )
+            added_filled = False
+            for offset, arg in enumerate(node.args):
+                acls = self._classify_filled_expr(arg)
+                if acls is not None and acls[0] in ("shape", "vgroup", "spotlight"):
+                    bg_idxs.add(cur_len + offset)
+                    added_filled = True
+            self.vgroup_len[vkey] = cur_len + len(node.args)
+            if bg_idxs:
+                self.filled_vars[vkey] = ("vgroup", frozenset(bg_idxs))
+            if self._in_loop_depth > 0 and added_filled and cur_len == 0:
+                self.filled_list_vars.add(vkey)
+        elif attr == "append" and node.args:
+            acls = self._classify_filled_expr(node.args[0])
+            if acls is not None and acls[0] in ("shape", "vgroup", "spotlight"):
+                self.filled_list_vars.add(vkey)
+            else:
+                self.filled_list_vars.discard(vkey)
+        elif attr == "set_fill" and (vkey in self.rect_vars or vkey in self.filled_vars):
+            op_node = _get_kwarg(node, "opacity")
+            if op_node is None and len(node.args) >= 2:
+                op_node = node.args[1]
+            num = _numeric_const(op_node, self.num_vars)
+            if num is not None:
+                if num > 0.0:
+                    if vkey not in self.filled_vars:
+                        self.filled_vars[vkey] = ("shape",)
+                elif self.filled_vars.get(vkey) == ("shape",):
+                    self.filled_vars.pop(vkey, None)
 
     def _check_points_subscript(self, target: ast.AST, stmt: ast.AST) -> None:
         if (
@@ -745,12 +2166,13 @@ class _SceneLinter(ast.NodeVisitor):
             )
         self.generic_visit(node)
 
-    # ---- Calls (CTL001..CTL012) -------------------------------------------
+    # ---- Calls (CTL001..CTL016) -------------------------------------------
 
     def visit_Call(self, node: ast.Call) -> None:
         short = _short_call_name(node.func)
         dotted = _dotted_name(node.func) or ""
 
+        self._track_mutating_call(node)
         self._check_ctl001_call(node, short)
         if self.math_engine == "typst":
             self._check_ctl002_call(node, short)
@@ -763,6 +2185,10 @@ class _SceneLinter(ast.NodeVisitor):
         self._check_ctl010_call(node, short)
         self._check_ctl011_call(node, short)
         self._check_ctl012_call(node, short)
+        self._check_ctl013_call(node, short)
+        self._check_ctl014_call(node, short)
+        self._check_ctl015_call(node, short)
+        self._check_ctl016_call(node, short)
 
         self.generic_visit(node)
 
@@ -937,20 +2363,15 @@ class _SceneLinter(ast.NodeVisitor):
             items = list(arg.elts) if isinstance(arg, (ast.List, ast.Tuple)) else [arg]
             for item in items:
                 if isinstance(item, ast.JoinedStr):
-                    for part in item.values:
-                        if (
-                            isinstance(part, ast.Constant)
-                            and isinstance(part.value, str)
-                            and any(ch in part.value for ch in CONTROL_CHARS)
-                        ):
-                            self._add(
-                                "CTL003",
-                                "ERROR",
-                                item,
-                                f"Non-raw LaTeX f-string in `{short}(...)` (contains decoded control character)",
-                                'Prefix math f-strings with raw literal `rf"..."`.',
-                            )
-                            break
+                    violated, detail = _check_non_raw_latex_fstring_node(item, self.fstring_tokens)
+                    if violated:
+                        self._add(
+                            "CTL003",
+                            "ERROR",
+                            item,
+                            f"Non-raw LaTeX f-string in `{short}(...)` ({detail})",
+                            'Prefix math f-strings with raw literal `rf"..."`.',
+                        )
                     continue
                 violated, detail = _check_non_raw_latex_node(item, self.string_tokens)
                 if violated:
@@ -1217,7 +2638,7 @@ class _SceneLinter(ast.NodeVisitor):
         if not isinstance(node.func, ast.Attribute):
             return
         method = node.func.attr
-        if method not in ANCHOR_METHODS and method != "route_mobject":
+        if method not in ANCHOR_METHODS and method not in ROUTE_METHODS:
             return
         asset_id = self._resolve_card_asset_id(node.func.value)
         if asset_id is None or asset_id not in self.assets_data:
@@ -1247,7 +2668,7 @@ class _SceneLinter(ast.NodeVisitor):
                         f"Unknown anchor `{item.value}` on asset `{asset_id}` in `.{method}(...)` (available: {avail})",
                         "Use an anchor key present in `<asset_id>.anchors.json`.",
                     )
-        elif method == "route_mobject":
+        elif method in ROUTE_METHODS:
             known_routes = self.assets_data[asset_id]["routes"]
             arg0 = node.args[0] if node.args else _get_kwarg(node, "edge_id")
             if (
@@ -1260,9 +2681,107 @@ class _SceneLinter(ast.NodeVisitor):
                     "CTL012",
                     "ERROR",
                     arg0,
-                    f"Unknown route `{arg0.value}` on asset `{asset_id}` in `.route_mobject(...)` (available: {avail})",
+                    f"Unknown route `{arg0.value}` on asset `{asset_id}` in `.{method}(...)` (available: {avail})",
                     "Use a route key present in `<asset_id>.anchors.json`.",
                 )
+
+    def _check_ctl013_call(self, node: ast.Call, short: str | None) -> None:
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "route_mobject":
+            self.has_route_mobject = True
+        if short == "MoveAlongPath":
+            mob_arg = node.args[0] if len(node.args) >= 1 else _get_kwarg(node, "mobject")
+            path_arg = node.args[1] if len(node.args) >= 2 else _get_kwarg(node, "path")
+            if mob_arg is not None and self._is_route_mobject_expr(path_arg):
+                mkey = self._binding_key(mob_arg)
+                if mkey is not None:
+                    self.move_along_route_dots.add(mkey)
+        elif short == "TracedPath":
+            fn_arg = node.args[0] if node.args else _get_kwarg(node, "traced_point_func")
+            dot_key: str | None = None
+            if isinstance(fn_arg, ast.Attribute):
+                dot_key = self._binding_key(fn_arg.value)
+            elif fn_arg is not None:
+                dot_key = self._binding_key(fn_arg)
+            self.traced_path_calls.append((node, dot_key))
+
+    def _check_ctl014_call(self, node: ast.Call, short: str | None) -> None:
+        if short is None:
+            return
+        candidate_args: list[ast.AST] = []
+        if short in CMU_DEFAULT_TEXT_FUNCS:
+            font_kw = _get_kwarg(node, "font")
+            is_cmu = False
+            if font_kw is None:
+                is_cmu = True
+            elif (flag := _is_cmu_font_value(font_kw)) is not None:
+                is_cmu = flag
+            elif isinstance(font_kw, ast.Name) and font_kw.id in self._current_fn_param_defaults:
+                is_cmu = _is_cmu_font_value(self._current_fn_param_defaults[font_kw.id]) is True
+            if is_cmu:
+                candidate_args = _extract_cmu_text_args_for_builtin(node, short)
+        elif short in CMU_EXPLICIT_TEXT_FUNCS:
+            font_kw = _get_kwarg(node, "font")
+            if _is_cmu_font_value(font_kw) is True:
+                candidate_args = _extract_cmu_text_args_for_builtin(node, short)
+        elif short in self.func_cmu_text_params:
+            font_kw = _get_kwarg(node, self.func_font_kw.get(short, "font"))
+            if _is_cmu_font_value(font_kw) is not False:
+                candidate_args = _extract_call_args_by_spec(node, self.func_cmu_text_params[short])
+        elif short in self.func_text_params and short in self.func_font_kw:
+            font_kw = _get_kwarg(node, self.func_font_kw[short])
+            if _is_cmu_font_value(font_kw) is True:
+                candidate_args = _extract_call_args_by_spec(node, self.func_text_params[short])
+
+        for arg_node in candidate_args:
+            for text in _iter_string_literals(arg_node, self.str_vars):
+                m = GREEK_UNICODE_RE.search(text)
+                if m:
+                    self._add(
+                        "CTL014",
+                        "ERROR",
+                        arg_node,
+                        f"Greek Unicode glyph `{m.group(0)}` in CMU Serif `{short}(...)` renders as a malformed upright text glyph",
+                        'Spell out Greek names ("Kappa", "Alpha") in CMU Serif, or use `Formula(...)` / `ProseText(..., font="Inter")`.',
+                    )
+                    break
+
+    def _check_ctl015_call(self, node: ast.Call, short: str | None) -> None:
+        if short != "Indicate":
+            return
+        target = node.args[0] if node.args else _get_kwarg(node, "mobject")
+        if target is None:
+            return
+        cls = self._classify_filled_expr(target)
+        if cls is not None and cls[0] in ("shape", "vgroup", "spotlight"):
+            self._add(
+                "CTL015",
+                "ERROR",
+                node,
+                "`Indicate(...)` on a filled container washes out the dark-glass background and interior text",
+                "Use border-only `Circumscribe(..., fade_out=True)` on filled cards/pills/boxes; reserve `Indicate(...)` for text, formulas, or unfilled strokes.",
+            )
+
+    def _check_ctl016_call(self, node: ast.Call, short: str | None) -> None:
+        if short is None:
+            return
+        candidate_args = _extract_text_args_for_builtin(node, short)
+        if not candidate_args and short in self.func_text_params:
+            candidate_args = _extract_call_args_by_spec(node, self.func_text_params[short])
+        if not candidate_args:
+            return
+
+        for arg_node in candidate_args:
+            for text in _iter_string_literals(arg_node, self.str_vars):
+                m = CTL016_LEAK_RE.search(text)
+                if m:
+                    self._add(
+                        "CTL016",
+                        "ERROR",
+                        arg_node,
+                        f"Standalone visual leak `{m.group(0)}` in `{short}(...)` breaks YouTube self-containment (Rule L11)",
+                        "Remove textbook/handout/chapter/figure/page/further-reading banners from on-screen visuals; keep attribution in the YouTube description.",
+                    )
+                    break
 
     def finalize(self) -> None:
         if self.manifest_cues is not None:
@@ -1278,6 +2797,17 @@ class _SceneLinter(ast.NodeVisitor):
                     )
                 )
 
+        route_dots = self.move_along_route_dots | self.route_dot_vars
+        for call_node, dot_key in self.traced_path_calls:
+            if self.has_route_mobject or (dot_key is not None and dot_key in route_dots):
+                self._add(
+                    "CTL013",
+                    "ERROR",
+                    call_node,
+                    "`TracedPath(...)` chamfers 90° orthogonal D2 route corners at discrete frame steps",
+                    "Use `route, dot, anim = card.trace_route(edge_id, ...)` from `lecture_kit` for exact 90° corners and pixel-locked arc-length dot sync.",
+                )
+
 
 # ---------------------------------------------------------------------------
 # Public Linting Functions
@@ -1291,13 +2821,16 @@ def lint_source(
     audio_manifest: str | Path | None = None,
     math_engine: str | None = None,
 ) -> LintReport:
-    """Lint Python scene source text against AST rules ``CTL001``–``CTL012``."""
+    """Lint Python scene source text against AST rules ``CTL001``–``CTL016``."""
     resolved_engine = math_engine or os.environ.get("CTL_MATH_ENGINE", "typst")
     report = LintReport(path=str(path), math_engine=resolved_engine)
     try:
         tree = ast.parse(source, filename=str(path))
-    except SyntaxError as exc:
-        report.syntax_error = f"SyntaxError at line {exc.lineno}: {exc.msg}"
+    except (SyntaxError, ValueError) as exc:
+        if isinstance(exc, SyntaxError):
+            report.syntax_error = f"SyntaxError at line {exc.lineno}: {exc.msg}"
+        else:
+            report.syntax_error = f"ValueError: {exc}"
         return report
 
     scene_path = Path(path) if str(path) != "<memory>" else None
@@ -1310,6 +2843,7 @@ def lint_source(
         manifest_data=manifest_data,
         assets_data=assets_data,
     )
+    visitor.preanalyze(tree)
     visitor.visit(tree)
     visitor.finalize()
     report.diagnostics = sorted(
@@ -1391,7 +2925,10 @@ def handle_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if not resolved_path.is_file():
         return {}
 
-    report = lint_file(resolved_path)
+    try:
+        report = lint_file(resolved_path)
+    except (OSError, UnicodeDecodeError):
+        return {}
     if report.error_count == 0:
         return {}
 
@@ -1448,7 +2985,7 @@ def run_hook() -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lint_scene.py",
-        description="Stdlib-only AST linter for ManimCE v0.22.1 lecture scenes (CTL001-CTL012).",
+        description="Stdlib-only AST linter for ManimCE v0.22.1 lecture scenes (CTL001-CTL016).",
     )
     parser.add_argument(
         "scene_path",
@@ -1510,7 +3047,7 @@ def main(argv: list[str] | None = None) -> int:
             audio_manifest=args.audio_manifest,
             math_engine=args.math_engine,
         )
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         if args.as_json:
             print(json.dumps({"passed": False, "error_count": 1, "syntax_error": str(exc)}))
         else:

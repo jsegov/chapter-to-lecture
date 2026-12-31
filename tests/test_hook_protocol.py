@@ -287,3 +287,78 @@ def test_hook_fail_open_on_malformed_json_and_missing_file(tmp_path: Path) -> No
     miss_proc, _ = _run_hook_command(missing_payload)
     assert miss_proc.returncode == 0
     assert json.loads(miss_proc.stdout) == {}
+
+
+def test_hook_surfaces_ctl013_through_ctl016_violations(tmp_path: Path) -> None:
+    rel_path = "lectures/book/ch04/04_scenes/scene_09_v100_rules/scene.py"
+    scene_file = tmp_path / rel_path
+    scene_file.parent.mkdir(parents=True, exist_ok=True)
+    scene_file.write_text(
+        """\
+from manim import Dot, Indicate, MoveAlongPath, RoundedRectangle, TracedPath
+from lecture_kit import LectureScene, ProseText, SafeTitle, _C
+
+
+class SceneV100Violations(LectureScene):
+    def construct(self) -> None:
+        title = SafeTitle("Cohen's κ — Chapter 4")
+        card = self.load_card("flow")
+        route = card.route_mobject("loop_back")
+        dot = Dot(route.get_start())
+        trail = TracedPath(dot.get_center, stroke_width=4.5)
+        box = RoundedRectangle(width=4.0, height=2.0, fill_opacity=0.92)
+        self.add(title, trail, dot, box)
+        self.play(MoveAlongPath(dot, route), Indicate(box))
+""",
+        encoding="utf-8",
+    )
+
+    payload = _make_post_tool_use_payload(
+        tool_name="write_to_file",
+        arg_key="TargetFile",
+        target_path=rel_path,
+        cwd=tmp_path,
+    )
+    proc, _ = _run_hook_command(payload)
+    assert proc.returncode == 0, f"stderr={proc.stderr}"
+    parsed = json.loads(proc.stdout)
+    assert set(parsed.keys()) == {"overwriteResult"}
+    msg = parsed["overwriteResult"]
+    for rule in ("CTL013", "CTL014", "CTL015", "CTL016"):
+        assert rule in msg, f"Missing {rule} in hook overwriteResult:\n{msg}"
+
+
+def test_hook_handles_null_bytes_and_invalid_utf8_safely(tmp_path: Path) -> None:
+    # 1. Null-byte scene.py -> syntax error surfaced in overwriteResult, exit 0
+    null_rel = "04_scenes/scene_97_null/scene.py"
+    null_file = tmp_path / null_rel
+    null_file.parent.mkdir(parents=True, exist_ok=True)
+    null_file.write_bytes(b"x = 1\x00\n")
+
+    null_payload = _make_post_tool_use_payload(
+        tool_name="write_file",
+        arg_key="Path",
+        target_path=null_rel,
+        cwd=tmp_path,
+    )
+    null_proc, _ = _run_hook_command(null_payload)
+    assert null_proc.returncode == 0
+    null_parsed = json.loads(null_proc.stdout)
+    assert set(null_parsed.keys()) == {"overwriteResult"}
+    assert "SYNTAX ERROR" in null_parsed["overwriteResult"]
+
+    # 2. Invalid UTF-8 bytes in scene.py -> fail-open {}, exit 0
+    bin_rel = "04_scenes/scene_98_binary/scene.py"
+    bin_file = tmp_path / bin_rel
+    bin_file.parent.mkdir(parents=True, exist_ok=True)
+    bin_file.write_bytes(b"\xff\xfe\x80\x81not-utf8")
+
+    bin_payload = _make_post_tool_use_payload(
+        tool_name="edit_file",
+        arg_key="Path",
+        target_path=bin_rel,
+        cwd=tmp_path,
+    )
+    bin_proc, _ = _run_hook_command(bin_payload)
+    assert bin_proc.returncode == 0
+    assert json.loads(bin_proc.stdout) == {}

@@ -48,6 +48,7 @@ from manim import (
     Circle,
     CurvedArrow,
     DecimalNumber,
+    Dot,
     FadeIn,
     FadeOut,
     FadeTransform,
@@ -69,10 +70,12 @@ from manim import (
     TransformMatchingShapes,
     TransformMatchingTex,
     Typst,
+    UpdateFromAlphaFunc,
     ValueTracker,
     VGroup,
     VMobject,
     config,
+    linear,
 )
 from manim.constants import RESAMPLING_ALGORITHMS
 from PIL import Image
@@ -636,7 +639,7 @@ def translate_formula_to_typst(expr: str) -> str:
         grp_str = (
             f"{{{{ {translated_body} : {label} }}}}" if label else f"{{{{ {translated_body} }}}}"
         )
-        converted = converted.replace(f'"{token}"', grp_str).replace(token, grp_str)
+        converted = re.sub(rf'"?{re.escape(token)}"?(?!\d)', lambda _, _g=grp_str: _g, converted)
 
     return _guard_typst_dark_ink(converted)
 
@@ -711,6 +714,10 @@ class _FormulaMorphGroup(AnimationGroup):
         self._eq1 = eq1
         self._eq2 = eq2
         super().__init__(*animations, **kwargs)
+
+    def _setup_scene(self, scene: Any) -> None:
+        scene.remove(self._eq1)
+        super()._setup_scene(scene)
 
     def clean_up_from_scene(self, scene: Any) -> None:
         super().clean_up_from_scene(scene)
@@ -1642,6 +1649,91 @@ class AnchorOverlayCard(ImageMobject):
         mob._ctl_parent_card = self
         return mob
 
+    def trace_route(
+        self,
+        edge_id: str,
+        *,
+        color: str = YELLOW_C,
+        dot_color: str | None = None,
+        stroke_width: float = 4.5,
+        dot_radius: float = 0.10,
+        run_time: float = 1.5,
+        rate_func: Any = linear,
+        z_index: float | None = None,
+    ) -> tuple[VMobject, Dot, AnimationGroup]:
+        """Trace a D2 route polyline with exact 90° corners and an arc-length-locked leading dot.
+
+        Returns ``(route, dot, anim)`` ready for ``self.play(anim)``. Both ``route`` and
+        ``dot`` are tagged ``_ctl_ignore_overlap = True`` and ``_ctl_parent_card = self``,
+        layered cleanly above the card via ``z_index``, and introduced into the scene
+        automatically (``introducer=True``) without requiring prior ``self.add(...)``.
+        """
+        if edge_id not in self.routes:
+            avail = ", ".join(sorted(self.routes)) or "<none>"
+            raise KeyError(
+                f"Unknown route {edge_id!r} on card {self._ctl_name!r} (available: {avail})"
+            )
+
+        raw_pts = [self.point_at(pt[0], pt[1]) for pt in self.routes[edge_id]]
+        # Deduplicate consecutive identical vertices so Cairo never gets zero-length segments
+        pts: list[np.ndarray] = []
+        for pt in raw_pts:
+            arr = np.array(pt, dtype=float)
+            if not pts or float(np.linalg.norm(arr - pts[-1])) > 1e-9:
+                pts.append(arr)
+        if len(pts) < 2:
+            raise ValueError(
+                f"Route {edge_id!r} on card {self._ctl_name!r} requires >= 2 distinct points "
+                f"(got {len(raw_pts)})."
+            )
+
+        seg_lens = [float(np.linalg.norm(pts[i + 1] - pts[i])) for i in range(len(pts) - 1)]
+        total_len = sum(seg_lens)
+        cum_lens = [0.0]
+        for sl in seg_lens:
+            cum_lens.append(cum_lens[-1] + sl)
+
+        def _slice_at(alpha: float) -> tuple[list[np.ndarray], np.ndarray]:
+            a = max(0.0, min(1.0, float(alpha)))
+            if a <= 0.0 or total_len <= 1e-9:
+                return [pts[0], pts[0]], pts[0]
+            if a >= 1.0:
+                return pts, pts[-1]
+            target = a * total_len
+            for idx, sl in enumerate(seg_lens):
+                if target <= cum_lens[idx + 1] or idx == len(seg_lens) - 1:
+                    t = (target - cum_lens[idx]) / sl if sl > 1e-9 else 1.0
+                    tip = pts[idx] + t * (pts[idx + 1] - pts[idx])
+                    return pts[: idx + 1] + [tip], tip
+            return pts, pts[-1]
+
+        base_z = float(z_index) if z_index is not None else float(self.z_index) + 1.0
+        route = VMobject(color=color, stroke_width=stroke_width)
+        route.set_points_as_corners(pts)
+        route.set_z_index(base_z)
+        route._ctl_ignore_overlap = True
+        route._ctl_parent_card = self
+
+        dot = Dot(point=pts[0].copy(), radius=dot_radius, color=dot_color or color)
+        dot.set_z_index(base_z + 0.1)
+        dot._ctl_ignore_overlap = True
+        dot._ctl_parent_card = self
+
+        def _update_route(mob: VMobject, alpha: float) -> None:
+            partial, _ = _slice_at(alpha)
+            mob.set_points_as_corners(partial)
+
+        def _update_dot(mob: Dot, alpha: float) -> None:
+            _, tip = _slice_at(alpha)
+            mob.move_to(tip)
+
+        anim = AnimationGroup(
+            UpdateFromAlphaFunc(route, _update_route, rate_func=rate_func, introducer=True),
+            UpdateFromAlphaFunc(dot, _update_dot, rate_func=rate_func, introducer=True),
+            run_time=run_time,
+        )
+        return route, dot, anim
+
 
 def card_group(*mobs: Mobject) -> Group:
     """Group ``AnchorOverlayCard`` and ``VMobject`` callouts safely (never ``VGroup``)."""
@@ -1887,14 +1979,18 @@ class LectureScene(MovingCameraScene):
         register_bundled_fonts()
 
         env_scene_dir = os.environ.get("CTL_SCENE_DIR")
-        self.scene_dir = Path(env_scene_dir) if env_scene_dir else Path.cwd()
+        self.scene_dir = (Path(env_scene_dir) if env_scene_dir else Path.cwd()).resolve()
         self.stage = StageManager(self)
         self._geometry_violations: list[dict[str, Any]] = []
         self._geometry_warnings: list[dict[str, Any]] = []
 
         manifest_env = os.environ.get("CTL_AUDIO_MANIFEST")
         manifest_path: Path | None = Path(manifest_env) if manifest_env else None
-        if manifest_path is None and self.scene_dir.parent.name == "04_scenes":
+        if (
+            manifest_path is None
+            and self.scene_dir.parent.name == "04_scenes"
+            and len(self.scene_dir.parents) >= 2
+        ):
             candidate = (
                 self.scene_dir.parents[1]
                 / "03_audio"
@@ -1917,7 +2013,9 @@ class LectureScene(MovingCameraScene):
         **kwargs: Any,
     ) -> AnchorOverlayCard:
         """Load a pre-compiled 3x RGBA PNG + ``anchors.json`` from ``<scene_dir>/assets/``."""
-        assets_dir = self.scene_dir / "assets"
+        scene_dir = self.scene_dir.resolve()
+        workspace_root = scene_dir.parents[1] if len(scene_dir.parents) >= 2 else None
+        assets_dir = scene_dir / "assets"
         index_path = assets_dir / "asset_index.json"
         png_path = assets_dir / f"{asset_id}.png"
         anchors_path = assets_dir / f"{asset_id}.anchors.json"
@@ -1932,9 +2030,10 @@ class LectureScene(MovingCameraScene):
                 if entry.get("png_path"):
                     cand_png = Path(entry["png_path"])
                     if not cand_png.is_absolute():
+                        ws_png = workspace_root / cand_png if workspace_root is not None else None
                         cand_png = (
-                            self.scene_dir.parents[1] / cand_png
-                            if (self.scene_dir.parents[1] / cand_png).is_file()
+                            ws_png
+                            if ws_png is not None and ws_png.is_file()
                             else assets_dir / cand_png.name
                         )
                     if cand_png.is_file():
@@ -1942,9 +2041,10 @@ class LectureScene(MovingCameraScene):
                 if entry.get("anchors_path"):
                     cand_anc = Path(entry["anchors_path"])
                     if not cand_anc.is_absolute():
+                        ws_anc = workspace_root / cand_anc if workspace_root is not None else None
                         cand_anc = (
-                            self.scene_dir.parents[1] / cand_anc
-                            if (self.scene_dir.parents[1] / cand_anc).is_file()
+                            ws_anc
+                            if ws_anc is not None and ws_anc.is_file()
                             else assets_dir / cand_anc.name
                         )
                     if cand_anc.is_file():

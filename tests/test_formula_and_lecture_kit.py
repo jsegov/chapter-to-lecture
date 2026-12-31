@@ -329,3 +329,248 @@ def test_zoomed_card_verify_frame_and_caption_safe_zoom(tmp_path: Path) -> None:
     scene.camera.frame.set(width=target_frame.width).move_to(target_frame.get_center())
     violations = scene.verify_frame("zoomed_check")
     assert violations == [], f"Unexpected violations during zoomed AnchorOverlayCard: {violations}"
+
+
+# ---------------------------------------------------------------------------
+# v1.0.0 Slice A Regressions: P0-1, P0-2, P1-1, P1-4
+# ---------------------------------------------------------------------------
+
+
+def test_formula_eleven_labeled_groups_and_color_map_g10() -> None:
+    """P0-1: >= 11 labeled groups must not corrupt CTLGRP10 via CTLGRP1 prefix match."""
+    latex_expr = " + ".join(rf"{{{{ x_{i} : g{i} }}}}" for i in range(11)) + r" + \frac{1}{2}"
+    typst_out = lk.translate_formula_to_typst(latex_expr)
+    assert "CTLGRP" not in typst_out
+    assert "g1 }}0" not in typst_out
+    assert ": g10 }}" in typst_out
+
+    plain_expr = " + ".join(f"{{{{ x_{i} : g{i} }}}}" for i in range(12))
+    plain_typst = lk.translate_formula_to_typst(plain_expr)
+    assert "CTLGRP" not in plain_typst
+    assert ": g10 }}" in plain_typst
+    assert ": g11 }}" in plain_typst
+
+    eq = lk.Formula(
+        latex_expr,
+        color_map={"g1": lk._C.BLUE, "g10": lk._C.YELLOW},
+    )
+    assert len(eq.select("g1")) >= 1
+    assert len(eq.select("g10")) >= 1
+    g10_colors = {str(m.color).lower() for m in eq.select("g10")}
+    assert lk._C.YELLOW.lower() in g10_colors
+
+
+def test_morph_formula_zero_ghosting_during_mid_animation_frames() -> None:
+    """P0-2: _FormulaMorphGroup must remove eq1 at animation start so it never ghosts."""
+    from manim import Scene, tempconfig
+
+    mid_frame_eq1_present: list[bool] = []
+    mid_frame_mobject_counts: list[int] = []
+
+    class _MorphProbeScene(Scene):
+        def construct(self) -> None:
+            self.eq1 = lk.Formula(r"{{ \kappa : k }} = {{ P_o - P_e : num }}")
+            self.eq2 = lk.Formula(r"{{ \kappa : k }} = {{ 0.85 - 0.71 : vals }}")
+            self.add(self.eq1)
+            assert self.eq1 in self.mobjects
+            self.play(lk.morph_formula(self.eq1, self.eq2, key_map={"num": "vals"}, run_time=0.4))
+            assert self.eq1 not in self.mobjects
+            assert self.eq2 in self.mobjects
+
+        def update_to_time(self, t: float) -> None:
+            super().update_to_time(t)
+            if hasattr(self, "eq1"):
+                mid_frame_eq1_present.append(self.eq1 in self.mobjects)
+                mid_frame_mobject_counts.append(len(self.mobjects))
+
+    with tempconfig(
+        {
+            "write_to_movie": False,
+            "disable_caching": True,
+            "frame_rate": 15,
+            "pixel_height": 180,
+            "pixel_width": 320,
+        }
+    ):
+        probe = _MorphProbeScene()
+        probe.render()
+
+    assert len(mid_frame_eq1_present) >= 4
+    assert not any(mid_frame_eq1_present), (
+        f"eq1 ghosted in scene.mobjects during morph_formula frames: {mid_frame_eq1_present}"
+    )
+    assert all(c > 0 for c in mid_frame_mobject_counts)
+
+
+def test_anchor_overlay_card_trace_route_arc_length_lock_and_lifecycle(tmp_path: Path) -> None:
+    """P1-1: AnchorOverlayCard.trace_route locks dot to tip (0.000 error) and introduces both."""
+    from manim import Scene, tempconfig
+
+    png_path = tmp_path / "l_route_card.png"
+    anc_path = tmp_path / "l_route_card.anchors.json"
+    # Square 1000x1000 card so normalized u/v increments map 1:1 to world x/y distances
+    Image.new("RGBA", (1000, 1000), (13, 17, 23, 255)).save(png_path)
+    anc_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "asset_id": "l_route_card",
+                "producer": "d2_diagram",
+                "spec_hash": "sha256:" + "3" * 64,
+                "canvas_px": {
+                    "width": 500,
+                    "height": 500,
+                    "dpr": 2,
+                    "physical_width": 1000,
+                    "physical_height": 1000,
+                },
+                "anchors": {},
+                "routes": {
+                    # Unequal 1:5 orthogonal L-route with duplicate start vertex to test dedup
+                    "unequal_l": [[0.1, 0.1], [0.1, 0.1], [0.2, 0.1], [0.2, 0.6]],
+                    "degenerate": [[0.5, 0.5], [0.5, 0.5]],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    card = lk.AnchorOverlayCard(png_path, anc_path, zone=lk.MAIN_STAGE)
+    with pytest.raises(KeyError, match="Unknown route"):
+        card.trace_route("missing_edge")
+    with pytest.raises(ValueError, match=">= 2 distinct points"):
+        card.trace_route("degenerate")
+
+    route, dot, anim = card.trace_route(
+        "unequal_l",
+        color=lk._C.RED,
+        dot_color=lk._C.YELLOW,
+        stroke_width=4.5,
+        dot_radius=0.10,
+        run_time=0.4,
+    )
+    assert getattr(route, "_ctl_ignore_overlap", False) is True
+    assert getattr(dot, "_ctl_ignore_overlap", False) is True
+    assert getattr(route, "_ctl_parent_card", None) is card
+    assert getattr(dot, "_ctl_parent_card", None) is card
+    assert dot.z_index > route.z_index > card.z_index
+
+    p0 = card.point_at(0.1, 0.1)
+    p1 = card.point_at(0.2, 0.1)
+    p2 = card.point_at(0.2, 0.6)
+
+    # Verify exact 0.000000 dot-to-tip lock and constant arc-length speed across unequal legs
+    anim.begin()
+    max_err = 0.0
+    for alpha in (0.0, 0.05, 1.0 / 6.0, 0.25, 0.5, 0.75, 0.95, 1.0):
+        anim.interpolate(alpha)
+        tip = route.get_end()
+        err = float(np.linalg.norm(dot.get_center() - tip))
+        max_err = max(max_err, err)
+        if abs(alpha - 1.0 / 6.0) < 1e-9:
+            assert float(np.linalg.norm(dot.get_center() - p1)) < 1e-6
+        if abs(alpha - 0.5) < 1e-9:
+            expected_mid = p1 + 0.4 * (p2 - p1)
+            assert float(np.linalg.norm(dot.get_center() - expected_mid)) < 1e-6
+    assert max_err < 1e-6, f"Dot detached from route tip by {max_err}"
+
+    # Verify exact 90-degree corner vertex preserved at alpha=1.0 (zero chamfering)
+    assert float(np.linalg.norm(route.get_start() - p0)) < 1e-6
+    assert float(np.linalg.norm(route.get_end() - p2)) < 1e-6
+    corner_dists = [float(np.linalg.norm(pt - p1)) for pt in route.points]
+    assert min(corner_dists) < 1e-6, "90-degree corner vertex was chamfered!"
+
+    # Verify introducer=True lifecycle inside a real Scene.render() without prior self.add()
+    class _TracePlayScene(Scene):
+        def construct(self) -> None:
+            sc_card = lk.AnchorOverlayCard(png_path, anc_path, zone=lk.MAIN_STAGE)
+            self.add(sc_card)
+            self.tr_route, self.tr_dot, tr_anim = sc_card.trace_route(
+                "unequal_l", color=lk._C.RED, dot_color=lk._C.YELLOW, run_time=0.25
+            )
+            self.play(tr_anim)
+            assert self.tr_route in self.mobjects
+            assert self.tr_dot in self.mobjects
+
+    with tempconfig(
+        {
+            "write_to_movie": False,
+            "disable_caching": True,
+            "frame_rate": 15,
+            "pixel_height": 180,
+            "pixel_width": 320,
+        }
+    ):
+        trace_scene = _TracePlayScene()
+        trace_scene.render()
+
+
+def test_lecture_scene_relative_ctl_scene_dir_load_card(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-4: Relative CTL_SCENE_DIR='.' or 'scene_01' must resolve cleanly without IndexError."""
+    scene_dir = tmp_path / "04_scenes" / "scene_01_rel"
+    assets_dir = scene_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    png_path = assets_dir / "rel_card.png"
+    anc_path = assets_dir / "rel_card.anchors.json"
+    Image.new("RGBA", (600, 400), (13, 17, 23, 255)).save(png_path)
+    anc_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "asset_id": "rel_card",
+                "producer": "html_card",
+                "spec_hash": "sha256:" + "4" * 64,
+                "canvas_px": {
+                    "width": 300,
+                    "height": 200,
+                    "dpr": 2,
+                    "physical_width": 600,
+                    "physical_height": 400,
+                },
+                "anchors": {"box_a": {"x": 0.1, "y": 0.1, "w": 0.4, "h": 0.4}},
+                "routes": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (assets_dir / "asset_index.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "scene_id": "scene_01_rel",
+                "assets_bundle_hash": "sha256:" + "5" * 64,
+                "assets": {
+                    "rel_card": {
+                        "asset_id": "rel_card",
+                        "png_path": "04_scenes/scene_01_rel/assets/rel_card.png",
+                        "anchors_path": "04_scenes/scene_01_rel/assets/rel_card.anchors.json",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Case 1: CTL_SCENE_DIR="." from inside scene_dir
+    monkeypatch.chdir(scene_dir)
+    monkeypatch.setenv("CTL_SCENE_DIR", ".")
+    sc1 = lk.LectureScene()
+    sc1.setup()
+    assert sc1.scene_dir.is_absolute()
+    assert sc1.scene_dir == scene_dir.resolve()
+    card1 = sc1.load_card("rel_card")
+    assert card1.width > 0
+    assert "box_a" in card1.anchors
+
+    # Case 2: CTL_SCENE_DIR="scene_01_rel" from 04_scenes parent
+    monkeypatch.chdir(scene_dir.parent)
+    monkeypatch.setenv("CTL_SCENE_DIR", "scene_01_rel")
+    sc2 = lk.LectureScene()
+    sc2.setup()
+    assert sc2.scene_dir == scene_dir.resolve()
+    card2 = sc2.load_card("rel_card")
+    assert card2.width > 0
+    assert "box_a" in card2.anchors

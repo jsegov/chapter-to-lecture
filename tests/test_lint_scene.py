@@ -1,4 +1,4 @@
-"""Pure-stdlib unit & hook-protocol tests for ``lint_scene.py`` (`CTL001`–`CTL012`)."""
+"""Pure-stdlib unit & hook-protocol tests for ``lint_scene.py`` (`CTL001`–`CTL016`)."""
 
 from __future__ import annotations
 
@@ -604,3 +604,501 @@ def test_standalone_cli_exit_codes(tmp_path: Path) -> None:
         check=False,
     )
     assert p_syn.returncode == 2
+
+
+# ---------------------------------------------------------------------------
+# P1-3: CTL003 Non-Raw F-Strings, Shallow Path, Null Bytes & Invalid UTF-8
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        'f = Formula(f"\\neq {x}")\n',
+        'f = Formula(f"\\nu = {x}")\n',
+        'f = Formula(f"\\nabla f = {x}")\n',
+        'f = Formula(f"\\kappa = {x}")\n',
+        'f = Formula(f"\\frac{{{a}}}{{{b}}}")\n',
+    ],
+)
+def test_ctl003_non_raw_fstrings_rejected(snippet: str) -> None:
+    rep = lint_scene.lint_source(snippet)
+    assert any(d.rule_id == "CTL003" and d.severity == "ERROR" for d in rep.diagnostics), (
+        rep.diagnostics
+    )
+
+
+def test_ctl003_raw_and_plain_fstrings_accepted() -> None:
+    src = (
+        'a = Formula(rf"\\neq {x}")\n'
+        'b = Formula(rf"{{ \\kappa : k }} = {val:.2f}")\n'
+        'c = Formula(f"kappa = {val:.2f}")\n'
+        'd = Formula(f"""\nkappa = {val}\n""")\n'
+    )
+    rep = lint_scene.lint_source(src)
+    assert not any(d.rule_id == "CTL003" for d in rep.diagnostics), rep.diagnostics
+
+
+def test_p1_3_shallow_path_load_assets_no_index_error(tmp_path: Path) -> None:
+    """Shallow assets_dir with <= 2 parents (e.g. /tmp/assets) must not raise IndexError."""
+    shallow_assets = Path("/tmp/assets")
+    assert len(shallow_assets.parents) <= 2
+    res = lint_scene._load_assets_from_index(
+        shallow_assets,
+        {
+            "assets": {
+                "demo": {
+                    "asset_id": "demo",
+                    "anchors_path": "04_scenes/scene_01/assets/demo.anchors.json",
+                }
+            }
+        },
+    )
+    assert "demo" in res
+    assert res["demo"] == {"anchors": set(), "routes": set()}
+
+    # Also verify a sibling anchors file next to a shallow assets_dir resolves cleanly
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    (assets_dir / "demo.anchors.json").write_text(
+        json.dumps({"anchors": {"a1": {}}, "routes": {"r1": []}}),
+        encoding="utf-8",
+    )
+    res2 = lint_scene._load_assets_from_index(
+        assets_dir,
+        {"assets": {"demo": {"asset_id": "demo", "anchors_path": "rel/demo.anchors.json"}}},
+    )
+    assert res2["demo"] == {"anchors": {"a1"}, "routes": {"r1"}}
+
+
+def test_p1_3_null_bytes_and_invalid_utf8_cli_and_hook_safety(tmp_path: Path) -> None:
+    # 1. Null byte in source -> syntax_error (no unhandled ValueError), CLI exit code 2
+    rep_null = lint_scene.lint_source("x = 1\x00\n")
+    assert rep_null.syntax_error is not None
+    assert rep_null.error_count == 1
+    assert not rep_null.passed
+
+    null_file = tmp_path / "null_scene.py"
+    null_file.write_bytes(b"x = 1\x00\n")
+    p_null = subprocess.run(
+        [sys.executable, str(LINT_SCRIPT), str(null_file), "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_null.returncode == 2
+    assert json.loads(p_null.stdout)["syntax_error"]
+
+    # 2. Invalid UTF-8 bytes -> CLI exits 2 cleanly (no traceback) in both JSON and text mode
+    bin_scene = tmp_path / "04_scenes" / "scene_01_bin" / "scene.py"
+    bin_scene.parent.mkdir(parents=True)
+    bin_scene.write_bytes(b"\xff\xfe\x00\x01invalid utf-8")
+
+    p_bin_json = subprocess.run(
+        [sys.executable, str(LINT_SCRIPT), str(bin_scene), "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_bin_json.returncode == 2
+    assert "Traceback" not in p_bin_json.stderr
+    assert json.loads(p_bin_json.stdout)["passed"] is False
+
+    p_bin_txt = subprocess.run(
+        [sys.executable, str(LINT_SCRIPT), str(bin_scene)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_bin_txt.returncode == 2
+    assert "Traceback" not in p_bin_txt.stderr
+
+    # 3. Direct handle_hook_payload() call on invalid UTF-8 fails open with {} (never raises)
+    hook_out = lint_scene.handle_hook_payload(
+        {
+            "cwd": str(tmp_path),
+            "toolCall": {
+                "name": "write_to_file",
+                "args": {"TargetFile": "04_scenes/scene_01_bin/scene.py"},
+            },
+        }
+    )
+    assert hook_out == {}
+
+
+# ---------------------------------------------------------------------------
+# CTL012: `.trace_route(...)` Route Parity
+# ---------------------------------------------------------------------------
+
+
+def test_ctl012_trace_route_unknown_route_rejected(tmp_path: Path) -> None:
+    scene_dir = tmp_path / "04_scenes" / "scene_02_trace"
+    assets_dir = scene_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (assets_dir / "flow.anchors.json").write_text(
+        json.dumps(
+            {
+                "anchors": {"node_a": {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}},
+                "routes": {"loop_back_retest": [[0.1, 0.2], [0.8, 0.2], [0.8, 0.8]]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (assets_dir / "asset_index.json").write_text(
+        json.dumps(
+            {
+                "assets": {
+                    "flow": {
+                        "asset_id": "flow",
+                        "anchors_path": "04_scenes/scene_02_trace/assets/flow.anchors.json",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    scene_py = scene_dir / "scene.py"
+    scene_py.write_text(
+        """\
+from lecture_kit import LectureScene
+class S(LectureScene):
+    def construct(self):
+        card = self.load_card("flow")
+        r_ok, d_ok, a_ok = card.trace_route("loop_back_retest")
+        r_bad, d_bad, a_bad = card.trace_route("typo_trace_route")
+        r_kw, d_kw, a_kw = card.trace_route(edge_id="typo_kw_route")
+""",
+        encoding="utf-8",
+    )
+    rep = lint_scene.lint_file(scene_py)
+    errs = [d for d in rep.diagnostics if d.rule_id == "CTL012" and d.severity == "ERROR"]
+    assert len(errs) == 2
+    assert any("typo_trace_route" in d.message and ".trace_route" in d.message for d in errs)
+    assert any("typo_kw_route" in d.message and ".trace_route" in d.message for d in errs)
+
+
+# ---------------------------------------------------------------------------
+# CTL013: Orthogonal D2 Route Corner Chamfering via TracedPath
+# ---------------------------------------------------------------------------
+
+
+def test_ctl013_traced_path_with_route_mobject_positive_and_negative() -> None:
+    bad_src = """\
+from lecture_kit import LectureScene
+class S(LectureScene):
+    def construct(self):
+        card = self.load_card("flow")
+        route = card.route_mobject("loop_back")
+        dot = Dot(route.get_start())
+        trail = TracedPath(dot.get_center, stroke_width=4.5)
+        self.play(MoveAlongPath(dot, route))
+"""
+    rep_bad = lint_scene.lint_source(bad_src)
+    ctl013 = [d for d in rep_bad.diagnostics if d.rule_id == "CTL013" and d.severity == "ERROR"]
+    assert len(ctl013) == 1
+    assert "card.trace_route(" in ctl013[0].hint
+    assert "Create(route" not in ctl013[0].hint
+
+    # Order-independent: TracedPath before route_mobject in the same scene still caught
+    bad_order = """\
+from lecture_kit import LectureScene
+class S(LectureScene):
+    def construct(self):
+        trail = TracedPath(traced_point_func=dot.get_center)
+        rt = card.route_mobject("edge_1")
+"""
+    rep_order = lint_scene.lint_source(bad_order)
+    assert any(d.rule_id == "CTL013" for d in rep_order.diagnostics)
+
+    # Negative: smooth parametric orbit using TracedPath with NO route_mobject -> 0 hits
+    ok_orbit = """\
+from lecture_kit import LectureScene
+class S(LectureScene):
+    def construct(self):
+        planet = Dot()
+        orbit = TracedPath(planet.get_center, stroke_width=3.0)
+        self.add(orbit, planet)
+"""
+    rep_ok = lint_scene.lint_source(ok_orbit)
+    assert not any(d.rule_id == "CTL013" for d in rep_ok.diagnostics)
+
+
+# ---------------------------------------------------------------------------
+# CTL014: CMU Serif Broken Greek Glyph
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        't = SafeTitle("Cohen\'s κ")\n',
+        't = ProseText("Reliability α = 0.80")\n',
+        't = SafeBullets("First point", "Metric Δ drift")\n',
+        't = _CMUText("σ = 1.2")\n',
+        't = Text("κ = 0.48", font="CMU Serif")\n',
+        't = SafeTypstProse("κ = 0.48", font="Computer Modern")\n',
+        'lbl = "Cohen\'s κ"\nt = ProseText(lbl)\n',
+        """\
+def _left_header(text):
+    return ProseText(text, font_size=28)
+h = _left_header("Fleiss's κ")
+""",
+        """\
+class S(LectureScene):
+    def _swap_title(self, text):
+        return SafeTitle(text)
+    def construct(self):
+        self._swap_title("Krippendorff's α")
+""",
+        """\
+def _pill(text, *, font="Inter"):
+    return ProseText(text, font=font)
+p = _pill("Explicit CMU κ", font="CMU Serif")
+""",
+    ],
+)
+def test_ctl014_greek_in_cmu_serif_rejected(snippet: str) -> None:
+    rep = lint_scene.lint_source(snippet)
+    assert any(d.rule_id == "CTL014" and d.severity == "ERROR" for d in rep.diagnostics), (
+        rep.diagnostics
+    )
+
+
+def test_ctl014_negative_inter_formula_comments_and_wrappers() -> None:
+    clean_src = '''\
+"""Docstring with κ, α, Δ, Σ should never trigger CTL014."""
+# Comment with κ = 0.48 and α >= 0.80
+
+def _pill(text, *, font="Inter"):
+    return ProseText(text, font=font)
+
+class S(LectureScene):
+    def _swap_title(self, text, **kwargs):
+        return SafeTitle(text, **kwargs)
+
+    def construct(self):
+        t1 = ProseText("Human κ = 0.48", font="Inter")
+        t2 = SafeTitle("Cohen's κ", font="Inter")
+        t3 = Formula(r"\\kappa = \\alpha")
+        t4 = Text("κ in default sans-serif")
+        t5 = SafeTypstProse("κ in typst")
+        p1 = _pill("Target κ >= 0.60")
+        h1 = self._swap_title("Cohen's κ", font="Inter")
+        b1 = self.stage.badge("κ >= 0.60")
+'''
+    rep = lint_scene.lint_source(clean_src)
+    assert not any(d.rule_id == "CTL014" for d in rep.diagnostics), rep.diagnostics
+
+
+# ---------------------------------------------------------------------------
+# CTL015: Filled-Container Indicate Washout
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "box = RoundedRectangle(width=4, height=2, fill_opacity=0.9)\nIndicate(box)\n",
+        "box = Rectangle().set_fill(BLUE, opacity=0.8).move_to(ORIGIN)\nIndicate(box)\n",
+        "box = RoundedRectangle(width=4, height=2)\nbox.set_fill(BLUE, 0.85)\nIndicate(box)\n",
+        "box = RoundedRectangle(width=4, height=2)\nIndicate(box.set_fill(BLUE, opacity=0.85))\n",
+        "bg = BackgroundRectangle(txt)\nIndicate(bg)\n",
+        'r = card.anchor_rect("box_a", fill_opacity=0.25)\nIndicate(r)\n',
+        "bg = RoundedRectangle(fill_opacity=0.9)\ngrp = VGroup(bg, ProseText('hi'))\nIndicate(grp)\n",
+        "bg = RoundedRectangle(fill_opacity=0.9)\ngrp = VGroup(bg, ProseText('hi'))\nIndicate(grp[0])\n",
+        'b = self.stage.badge("Step 1")\nIndicate(b)\n',
+        'b = self.stage.badge("Step 1")\nIndicate(b[0])\n',
+        's = card.spotlight("box_a")\nIndicate(s)\n',
+        's = card.spotlight("box_a")\nIndicate(s[0])\n',
+        """\
+def _glass_box(w, h, *, fill_opacity=0.90):
+    return RoundedRectangle(width=w, height=h, fill_opacity=fill_opacity)
+def _card(title):
+    bg = _glass_box(4, 2)
+    return VGroup(bg, ProseText(title, font="Inter"))
+c = _card("Hello")
+Indicate(c)
+""",
+        """\
+def _pill(text):
+    bg = RoundedRectangle(fill_opacity=0.95)
+    return VGroup(bg, ProseText(text, font="Inter"))
+pills = [_pill("A"), _pill("B")]
+Indicate(pills[1])
+""",
+        """\
+def _pill(text):
+    bg = RoundedRectangle(fill_opacity=0.95)
+    return VGroup(bg, ProseText(text, font="Inter"))
+pills = [_pill(t) for t in ("A", "B")]
+for p in pills:
+    Indicate(p)
+""",
+        """\
+def _matrix():
+    bg = RoundedRectangle(fill_opacity=0.95)
+    cells = VGroup(ProseText("1", font="Inter"))
+    pooled = VGroup(RoundedRectangle(fill_opacity=0.9), ProseText("sum", font="Inter"))
+    return VGroup(bg, cells, pooled), cells, pooled
+full, cells, pooled = _matrix()
+Indicate(pooled)
+""",
+    ],
+)
+def test_ctl015_indicate_on_filled_containers_rejected(snippet: str) -> None:
+    rep = lint_scene.lint_source(snippet)
+    ctl015 = [d for d in rep.diagnostics if d.rule_id == "CTL015" and d.severity == "ERROR"]
+    assert len(ctl015) >= 1, rep.diagnostics
+    assert "Circumscribe(..., fade_out=True)" in ctl015[0].hint
+
+
+def test_ctl015_negative_unfilled_targets_and_lexical_scoping() -> None:
+    clean_src = """\
+def _pill(text):
+    bg = RoundedRectangle(fill_opacity=0.95)
+    lbl = ProseText(text, font="Inter")
+    return VGroup(bg, lbl)
+
+def _matrix():
+    bg = RoundedRectangle(fill_opacity=0.95)
+    cells = VGroup(ProseText("1", font="Inter"))
+    pooled = VGroup(RoundedRectangle(fill_opacity=0.9), ProseText("sum", font="Inter"))
+    return VGroup(bg, cells, pooled), cells, pooled
+
+def _other_helper():
+    x = RoundedRectangle(fill_opacity=0.95)
+    return x
+
+class S(LectureScene):
+    def construct(self):
+        # x from _other_helper must not bleed into construct()
+        x = ProseText("hello", font="Inter")
+        x.set_fill(YELLOW, opacity=1.0)
+        Indicate(x)
+
+        rect = card.anchor_rect("box_a")
+        Indicate(rect)
+
+        unfilled = RoundedRectangle(width=4, height=2, stroke_color=YELLOW)
+        Indicate(unfilled)
+
+        spot = card.spotlight("box_a")
+        Indicate(spot[-1])
+
+        pill = _pill("OK")
+        Indicate(pill[1])
+
+        badge = self.stage.badge("Step 1")
+        Indicate(badge[1])
+
+        full, pairwise_cells, pooled = _matrix()
+        Indicate(pairwise_cells)
+
+        eq = Formula(r"{{ \\kappa : k }}")
+        Indicate(eq.select("k"))
+        Indicate(mat.get_entry(0, 0))
+        Indicate(Dot())
+        Indicate(Arrow(LEFT, RIGHT))
+"""
+    rep = lint_scene.lint_source(clean_src)
+    assert not any(d.rule_id == "CTL015" for d in rep.diagnostics), rep.diagnostics
+
+
+# ---------------------------------------------------------------------------
+# CTL016: Standalone Visual Leak in scene.py (Rule L11)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        't = ProseText("FURTHER READING", font="Inter")\n',
+        't = SafeTitle("Companion Study Sheet")\n',
+        't = ProseText("Cheat Sheet", font="Inter")\n',
+        't = SafeTitle("Chapter 4 Overview")\n',
+        't = ProseText("See Chapter Four", font="Inter")\n',
+        't = ProseText("Ch. 4 Summary", font="Inter")\n',
+        't = ProseText("Figure 4-1 Workflow", font="Inter")\n',
+        't = ProseText("Fig. 4.2 Matrix", font="Inter")\n',
+        't = ProseText("Table 2-1 Results", font="Inter")\n',
+        't = ProseText("Section 4.3", font="Inter")\n',
+        't = ProseText("Trace #23", font="Inter")\n',
+        't = ProseText("See p. 67", font="Inter")\n',
+        't = ProseText("pp. 67-70", font="Inter")\n',
+        't = ProseText("Pages 12-15", font="Inter")\n',
+        't = ProseText("Textbook Companion", font="Inter")\n',
+        'b = self.stage.badge("Chapter 4")\n',
+        'm = SafeMatrix([["OK", "Figure 4-1"]])\n',
+        'bl = SafeBraceLabel(mob, "See p. 42")\n',
+        't = ProseText(f"Further Reading: {book}", font="Inter")\n',
+        't = ProseText("Chapter " + "4", font="Inter")\n',
+        'lbl = "Study Sheet"\nt = ProseText(lbl, font="Inter")\n',
+        """\
+def _card(heading, lines):
+    hdr = ProseText(heading, font="Inter")
+    body = [ProseText(line, font="Inter") for line in lines]
+    return VGroup(hdr, *body)
+c = _card("Overview", ["Clean line", "See Chapter 4"])
+""",
+    ],
+)
+def test_ctl016_standalone_visual_leaks_rejected(snippet: str) -> None:
+    rep = lint_scene.lint_source(snippet)
+    assert any(d.rule_id == "CTL016" and d.severity == "ERROR" for d in rep.diagnostics), (
+        rep.diagnostics
+    )
+
+
+def test_ctl016_negative_non_text_calls_comments_and_safe_strings() -> None:
+    clean_src = '''\
+"""Chapter 4 Study Sheet — Figure 4-1, Trace #23, p. 67 (docstring is fine)."""
+# Further Reading: Chapter 4, Figure 4-1, p. 67 (comment is fine)
+
+class S(LectureScene):
+    def construct(self):
+        chapter_4 = self.load_card("ch04_fig41_trace_23")
+        self.stage.register("chapter_4_card", chapter_4)
+        self.timeline.wait_until("figure_4_1_cue")
+        r = chapter_4.anchor_rect("chapter_4_box")
+        rt = chapter_4.route_mobject("trace_23_route")
+        t1 = ProseText("Listing 2", font="Inter")
+        t2 = ProseText("Trace 1", font="Inter")
+        t3 = ProseText("S.P. 500", font="Inter")
+        t4 = ProseText("p = 0.05", font="Inter")
+        t5 = SafeTitle("Collaborative Evaluation Playbook")
+'''
+    rep = lint_scene.lint_source(clean_src)
+    assert not any(d.rule_id == "CTL016" for d in rep.diagnostics), rep.diagnostics
+
+
+# ---------------------------------------------------------------------------
+# Read-Only Empirical Verification Against All 8 Chapter 4 v3 Scenes
+# ---------------------------------------------------------------------------
+
+
+def test_chapter4_v3_eight_real_scenes_zero_false_positives() -> None:
+    scenes_root = (
+        REPO_ROOT
+        / "lectures"
+        / "evals_for_ai_engineers"
+        / "ch04_collaborative_eval_v3"
+        / "04_scenes"
+    )
+    if not scenes_root.is_dir():
+        pytest.skip("Chapter 4 v3 scenes directory not present")
+
+    scene_files = sorted(scenes_root.glob("*/scene.py"))
+    assert len(scene_files) == 8
+
+    flagged: dict[str, list[tuple[str, int]]] = {}
+    for sp in scene_files:
+        rep = lint_scene.lint_file(sp)
+        assert rep.syntax_error is None, f"{sp}: {rep.syntax_error}"
+        assert rep.warning_count == 0, f"{sp} warnings: {rep.diagnostics}"
+        if rep.diagnostics:
+            flagged[sp.parent.name] = [(d.rule_id, d.line) for d in rep.diagnostics]
+
+    assert flagged == {
+        "scene_02_dictator_and_loop": [("CTL013", 921)],
+        "scene_08_traps_and_synthesis": [("CTL016", 1396)],
+    }
