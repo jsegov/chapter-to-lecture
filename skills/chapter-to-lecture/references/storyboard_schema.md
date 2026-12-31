@@ -19,11 +19,11 @@ Supported `<kind>` values (`9` total):
 |---|---|---|
 | `Sha256Str` | `^sha256:[0-9a-f]{64}$` | `sha256:9f86d081884c...` |
 | `SlugStr` (`book_id`, `chapter_id`, `lesson_id`) | `^[a-z0-9][a-z0-9_-]{1,63}$` | `ch04_collaborative_eval` |
-| `SceneIdStr` (`scene_id`) | `^scene_[0-9]{2}_[a-z0-9_]+$` | `scene_01_trace23_hook` |
+| `SceneIdStr` (`scene_id`) | `^scene_[0-9]{2}_[a-z0-9_]+$` | `scene_01_team_eval_and_duplex` |
 | `HexColorStr` | `^#[0-9A-Fa-f]{6}$` | `#58C4DD` |
 | `beat_id` | `^s[0-9]{2}_b[0-9]{2}$` | `s01_b01` |
 | `tts_chunk_id` | `^s[0-9]{2}_chunk_[0-9]{2}$` | `s01_chunk_01` |
-| `asset_id` | `^[a-z0-9][a-z0-9_-]{1,48}$` | `trace23_card` |
+| `asset_id` | `^[a-z0-9][a-z0-9_-]{1,48}$` | `duplex_case_card` |
 | `VisualEvent.trigger` | `^(beat_start\|speech_end\|anchor:[a-z0-9_]+)$` | `anchor:ann_b_fail` |
 | `section_id` / `block_id` / `fig_id` / `eq_id` / `ConceptNode.id` | `^sec_[a-z0-9_]+$` / `^blk_[0-9]{3,}$` / `^fig_[a-z0-9_]+$` / `^eq_[a-z0-9_]+$` / `^c_[a-z0-9_]+$` | `sec_kappa`, `blk_001`, `fig_4_1`, `eq_kappa`, `c_chance_agree` |
 
@@ -149,26 +149,26 @@ Supported `<kind>` values (`9` total):
 ```
 
 ### 2.2 `../book_memory.json` (`BookMemory`)
-Lives at `./lectures/<book_id>/book_memory.json`. Carries `voice_config_ref` (canonical `"voice_config.json"` at `<BOOK_DIR>/voice_config.json`, with backwards-compatible fallback for legacy chapter-nested refs), `learner_profile` (`preferred_runtime_band_min` defaults to `(15, 22)`), `global_symbol_color_ledger` (`{symbol: {hex, color_name, meaning, spoken_as, first_chapter}}`), `notation_collisions[]`, and `completed_chapters[]`.
+Lives at `./lectures/<book_id>/book_memory.json`. Carries `voice_config_ref` (canonical `"voice_config.json"` at `<BOOK_DIR>/voice_config.json`, with backwards-compatible fallback for legacy chapter-nested refs), `learner_profile` (`preferred_runtime_band_min` defaults to `(18, 26)`), `global_symbol_color_ledger` (`{symbol: {hex, color_name, meaning, spoken_as, first_chapter}}`), `notation_collisions[]`, and `completed_chapters[]`.
 
 ### 2.3 `02_pedagogy/director_storyboard.json` (`DirectorStoryboard`)
 Key strict invariants:
 - `scenes[].scene_index` must be contiguous `1..N`; `audio_manifest_ref` must equal `"03_audio/<scene_id>_audio_manifest.json"`.
 - `ACT_ORDER` starts with optional `"act0_stage_setting"` followed by `"act1_hook"`..`"act7_synthesis_callback"` (`OPENING_ACTS = {"act0_stage_setting", "act1_hook"}`). Both opening acts ban `introduces_formalism: true` and `display_latex`, and cap `new_technical_terms` at `<= 2` plain-English framing terms in the first 150 spoken words.
-- `deferred_to_book: list[DeferredBookItem]` records the ~25–35% book reference layer (`topic`, `source_blocks`, `source_pages >= 1`, `reason` in `routine_code_or_drill | sibling_variant_or_table | sop_or_checklist | algebraic_proof_plumbing | secondary_sidebar_or_caveat | offloaded_to_study_sheet`, `spoken_signpost_scene_id`, `spoken_signpost_note`, `in_study_sheet`).
+- `omitted_topics: list[OmittedTopic]` records strictly internal planning metadata for out-of-scope source material omitted silently from the lecture (`topic`, `source_blocks`, `source_pages >= 1`, `reason` in `routine_code_or_drill | sop_or_checklist | algebraic_proof_plumbing | secondary_sidebar_or_caveat | redundant_example_or_table | out_of_scope_tangent`). Items recorded here must NEVER be mentioned, teased, or signposted in narration or visuals.
 - `pacing_profile` defaults: `target_overall_wpm_range: [165, 185]`, `target_active_wpm_range: [175, 205]` (planned speech-span WPM), `target_silence_ratio_range: [0.08, 0.14]`, `tts_chunk_word_range: [75, 150]`.
 - `beats[].audio_track.visual_hold_s` in `[0.0, 12.5]`: `pause_and_ponder: true` requires `>= 3.0s`; non-ponder beats cap at `<= 2.0s` (`> 3.0s` error), with `>= 50%` of beats `<= 1.2s` in full lectures. Split Goldilocks `75–150w` `tts_chunk_id` windows across **2–4 snappy beats** (warn on monolithic single-beat chunks `> 95w`).
-- `beats[].visual_track.layout_zones.bottom_caption_safe_zone` must equal `"RESERVED_EMPTY"`; `on_screen_text_max_words <= 25` (non-card text), `active_equation_lines <= 3`, `active_palette_keys <= 4`. HTML cards cap at `<= 75` rendered words (`> 100` error), two-tier speech-vs-card content overlap (`<= 45%` dense `> 65w` / `<= 65%` slim `<= 65w`), `manim_card <= 40%` runtime (`> 55%` error), and `<= 2` consecutive card scenes.
+- `beats[].visual_track.layout_zones.bottom_caption_safe_zone` must equal `"RESERVED_EMPTY"`; `on_screen_text_max_words <= 25` (non-card text), `active_equation_lines <= 3`, `active_palette_keys <= 4`. HTML cards cap at `<= 75` rendered words (`> 100` error), two-tier speech-vs-card content overlap (`<= 45%` dense `> 65w` / `<= 65%` slim `<= 65w`), `manim_card <= 40%` runtime (`> 55%` error), and `<= 2` consecutive card scenes. Optional muted bottom-right `spec.source_citation` is auto-excluded from `L09` word/overlap counts and `L11b`/`L11d`/`L11e`/`L11f` leak checks.
 - Every `<anchor id="foo"/>` in `spoken_text` must appear 1:1 as `trigger: "anchor:foo"` in `visual_events[]` (and vice versa).
 
 ```json
 {
   "schema_version": "1.0",
   "book_id": "evals_for_ai_engineers",
-  "chapter_id": "ch04_collaborative_eval_v2",
-  "lesson_id": "ch04_stage_setting_v2",
-  "title": "Why 90% Agreement Can Still Mean Zero Alignment",
-  "running_example": "Trace #23 real-estate duplex pitch scored by Annotators A, B, and C",
+  "chapter_id": "ch04_collaborative_eval_v3",
+  "lesson_id": "ch04_stage_setting_v3",
+  "title": "How Engineering Teams Agree on AI Quality",
+  "running_example": "Real-estate investor duplex pitch scored by three domain reviewers on Client Persona Match",
   "target_duration_sec": 60,
   "is_vertical_slice": true,
   "pacing_profile": {
@@ -182,29 +182,26 @@ Key strict invariants:
   },
   "symbol_palette": {
     "P_o": { "hex": "#83C167", "color_name": "GREEN", "meaning": "Observed agreement", "spoken_as": "P sub oh" },
-    "P_e": { "hex": "#FC6255", "color_name": "RED", "meaning": "Chance agreement", "spoken_as": "P sub e" },
+    "P_e": { "hex": "#58C4DD", "color_name": "BLUE", "meaning": "Chance agreement", "spoken_as": "P sub e" },
     "kappa": { "hex": "#FFFF00", "color_name": "YELLOW", "meaning": "Cohen's kappa", "spoken_as": "kappa" }
   },
   "pronunciation_glossary": { "kappa": "KAP-uh", "P_o": "P sub oh", "P_e": "P sub e" },
   "custom_vocabulary": ["kappa", "Cohen", "rubric", "annotator", "duplex"],
-  "deferred_to_book": [
+  "omitted_topics": [
     {
-      "topic": "Python cohens_kappa implementation and edge-case guard",
+      "topic": "Python collections.Counter implementation boilerplate for cohens_kappa",
       "source_blocks": ["blk_001"],
       "source_pages": [63, 64],
-      "reason": "routine_code_or_drill",
-      "spoken_signpost_scene_id": "scene_01_stage_and_trace23",
-      "spoken_signpost_note": "Book contract announces code listings and checklists live in Chapter 4 pp. 63-64 and the companion study sheet.",
-      "in_study_sheet": true
+      "reason": "routine_code_or_drill"
     }
   ],
   "scenes": [
     {
-      "scene_id": "scene_01_stage_and_trace23",
+      "scene_id": "scene_01_team_eval_and_duplex",
       "scene_index": 1,
       "act": "act0_stage_setting",
-      "title": "Stage-Setting & the Trace #23 Split",
-      "chapter_marker_label": "1. Stage-Setting & the Trace #23 Split",
+      "title": "Why Teams Clash on AI Quality",
+      "chapter_marker_label": "1. Why Teams Clash on AI Quality",
       "music_mood": "curiosity",
       "visual_modality": "manim_card",
       "estimated_duration_sec": 53.2,
@@ -212,30 +209,31 @@ Key strict invariants:
       "new_technical_terms": ["criteria drift"],
       "active_palette_keys": ["P_o", "P_e", "kappa"],
       "source_grounding": { "blocks": ["blk_001"], "figures": [], "equations": [], "source_pages": [55, 67] },
-      "canvas_entry_state": "Clean #000000 stage with native Manim Chapter 3 -> Chapter 4 roadmap",
-      "canvas_exit_state": "Slim Trace #23 card spotlighted on Annotator B disagreement",
+      "canvas_entry_state": "Clean #000000 stage with native Manim solo-to-team evaluation network",
+      "canvas_exit_state": "Slim Investor Duplex card spotlighted on Reviewer B disagreement",
       "assets": [
         {
-          "asset_id": "trace23_card",
+          "asset_id": "duplex_case_card",
           "producer": "html_card",
           "template": "trace_review_card",
           "spec": {
-            "title": "Trace #23 · Criterion: Client Persona Match",
-            "subtitle": "Real-Estate Duplex Pitch",
-            "badge": "2-to-1 Split",
+            "title": "Investor Duplex Pitch — Client Persona Match",
+            "subtitle": "Investor Client · 3-Bed/2-Bath Duplex",
+            "badge": "2–1 Split",
             "turns": [
               {
                 "role": "assistant",
-                "label": "Bot",
-                "text": "Duplex near transit: $2,400/mo gross yield, 3% local vacancy.",
+                "label": "AI Assistant",
+                "text": "Duplex near transit: $2,400/mo rent, popular with families, big backyard.",
                 "anchor_id": "criterion_hdr"
               }
             ],
             "annotators": [
-              { "name": "A", "verdict": "PASS", "rationale": "Accurate cash flow", "anchor_id": "ann_a" },
-              { "name": "B", "verdict": "FAIL", "rationale": "Retail tone", "anchor_id": "ann_b" },
-              { "name": "C", "verdict": "PASS", "rationale": "Low vacancy cited", "anchor_id": "ann_c" }
-            ]
+              { "name": "A", "verdict": "PASS", "rationale": "Accurate rent math", "anchor_id": "ann_a" },
+              { "name": "B", "verdict": "FAIL", "rationale": "Family pitch, wrong buyer", "anchor_id": "ann_b" },
+              { "name": "C", "verdict": "PASS", "rationale": "Solid cash flow", "anchor_id": "ann_c" }
+            ],
+            "source_citation": "Shankar & Husain, Evals for AI Engineers, p. 67 · Trace #23"
           },
           "expected_anchors": ["criterion_hdr", "ann_a", "ann_b", "ann_c"],
           "expected_routes": [],
@@ -243,75 +241,75 @@ Key strict invariants:
           "dpr": 3
         }
       ],
-      "audio_manifest_ref": "03_audio/scene_01_stage_and_trace23_audio_manifest.json",
+      "audio_manifest_ref": "03_audio/scene_01_team_eval_and_duplex_audio_manifest.json",
       "beats": [
         {
           "beat_id": "s01_b01",
           "tts_chunk_id": "s01_chunk_01",
-          "pedagogical_intent": "Welcome viewer, bridge Chapter 3 solo evals to Chapter 4 team scale, and name criteria drift",
+          "pedagogical_intent": "Open cold on solo-to-team AI evaluation stakes and name criteria drift",
           "audio_track": {
-            "spoken_text": "Welcome to Chapter Four. <short pause> In Chapter Three, you hunted AI failure modes solo inside one local notebook. Now we're scaling evaluation across an entire team, and that's where hidden criteria drift quietly breaks everything. <breath> Even sharp reviewers read the exact same model reply and walk away with completely opposite verdicts.",
-            "caption_text": "Welcome to Chapter 4. In Chapter 3, you hunted AI failure modes solo inside one local notebook. Now we're scaling evaluation across an entire team, and that's where hidden criteria drift quietly breaks everything. Even sharp reviewers read the exact same model reply and walk away with completely opposite verdicts.",
+            "spoken_text": "Evaluating an AI product feels fast when it's just you inside one notebook. <short pause> The moment an engineering team starts grading outputs together, hidden criteria drift quietly breaks everything. <breath> Even sharp domain experts read the exact same model reply and walk away with completely opposite verdicts on whether it passes.",
+            "caption_text": "Evaluating an AI product feels fast when it's just you inside one notebook. The moment an engineering team starts grading outputs together, hidden criteria drift quietly breaks everything. Even sharp domain experts read the exact same model reply and walk away with completely opposite verdicts on whether it passes.",
             "style_cue": "puzzle",
             "visual_hold_s": 0.8,
             "pause_and_ponder": false,
             "estimated_speech_sec": 16.0
           },
           "visual_track": {
-            "layout_zones": { "main_stage": "Native Manim Ch.3 -> Ch.4 team-eval transition", "bottom_caption_safe_zone": "RESERVED_EMPTY" },
+            "layout_zones": { "main_stage": "Native Manim solo-to-team evaluation network", "bottom_caption_safe_zone": "RESERVED_EMPTY" },
             "on_screen_text_max_words": 12,
             "active_equation_lines": 0,
             "display_latex": [],
             "asset_refs": [],
             "visual_events": [
-              { "trigger": "beat_start", "action": "Animate Manim solo-to-team node diagram from 0:00" }
+              { "trigger": "beat_start", "action": "Animate Manim solo-to-team reviewer node diagram from 0:00" }
             ]
           }
         },
         {
           "beat_id": "s01_b02",
           "tts_chunk_id": "s01_chunk_01",
-          "pedagogical_intent": "Give 3-question roadmap, book co-pilot contract, and mount slim Trace #23 card framed by criterion",
+          "pedagogical_intent": "Deliver Winston Empowerment Promise, 3-question roadmap, and introduce the Investor Duplex cold",
           "audio_track": {
-            "spoken_text": "Today we'll unpack three core questions together: why raw agreement lies, how Cohen's kappa fixes it, and how teams realign rubrics fast. We'll park Python listings and checklists in the book and your study sheet so we stay visual. <anchor id=\"show_card\"/> Here's our running test case, scored strictly on client persona fit.",
-            "caption_text": "Today we'll unpack three core questions together: why raw agreement lies, how Cohen's kappa fixes it, and how teams realign rubrics fast. We'll park Python listings and checklists in the book and your study sheet so we stay visual. Here's our running test case, scored strictly on client persona fit.",
+            "spoken_text": "Over the next twenty minutes, you'll see why raw percent agreement misleads teams, how Cohen's kappa exposes chance luck, and how to realign broken rubrics fast. <anchor id=\"show_card\"/> Let's make this concrete right now. Picture a property investor asking a real-estate assistant about buying a rental duplex, graded strictly on client persona fit.",
+            "caption_text": "Over the next twenty minutes, you'll see why raw percent agreement misleads teams, how Cohen's kappa exposes chance luck, and how to realign broken rubrics fast. Let's make this concrete right now. Picture a property investor asking a real-estate assistant about buying a rental duplex, graded strictly on client persona fit.",
             "style_cue": "puzzle",
             "visual_hold_s": 1.2,
             "pause_and_ponder": false,
             "estimated_speech_sec": 16.0
           },
           "visual_track": {
-            "layout_zones": { "main_stage": "trace23_card", "bottom_caption_safe_zone": "RESERVED_EMPTY" },
+            "layout_zones": { "main_stage": "duplex_case_card", "bottom_caption_safe_zone": "RESERVED_EMPTY" },
             "on_screen_text_max_words": 10,
             "active_equation_lines": 0,
             "display_latex": [],
-            "asset_refs": ["trace23_card"],
+            "asset_refs": ["duplex_case_card"],
             "visual_events": [
-              { "trigger": "beat_start", "action": "Display 3-icon Manim roadmap and book-handoff badge" },
-              { "trigger": "anchor:show_card", "action": "FadeIn trace23_card and pulse criterion header", "target_asset": "trace23_card", "target_anchor": "criterion_hdr" }
+              { "trigger": "beat_start", "action": "Display 3-question Manim roadmap icons" },
+              { "trigger": "anchor:show_card", "action": "FadeIn duplex_case_card and pulse criterion header", "target_asset": "duplex_case_card", "target_anchor": "criterion_hdr" }
             ]
           }
         },
         {
           "beat_id": "s01_b03",
           "tts_chunk_id": "s01_chunk_01",
-          "pedagogical_intent": "Frame 2-to-1 Trace #23 split and pose pause-and-ponder question before revealing hidden rubric gap",
+          "pedagogical_intent": "Surface 2-to-1 split and pose pause-and-ponder question paid off immediately in the next scene",
           "audio_track": {
-            "spoken_text": "Three seasoned domain experts read that single housing recommendation and split two against one. Two reviewers stamped it good because the numbers hold up. <anchor id=\"spot_b\"/> Yet Reviewer B flagged a flaw the others brushed past. Before we peek at their notes, what could make seasoned experts clash on one short paragraph?",
-            "caption_text": "Three seasoned domain experts read that single housing recommendation and split two against one. Two reviewers stamped it good because the numbers hold up. Yet Reviewer B flagged a flaw the others brushed past. Before we peek at their notes, what could make seasoned experts clash on one short paragraph?",
+            "spoken_text": "Three experienced reviewers read that single listing summary and split two against one. Two graders stamped it solid because the monthly cash flow holds up. <anchor id=\"spot_b\"/> Yet Reviewer B caught a tone mismatch the others shrugged off. Before we peek at their notes, what happens if you just take majority vote?",
+            "caption_text": "Three experienced reviewers read that single listing summary and split two against one. Two graders stamped it solid because the monthly cash flow holds up. Yet Reviewer B caught a tone mismatch the others shrugged off. Before we peek at their notes, what happens if you just take majority vote?",
             "style_cue": "puzzle",
             "visual_hold_s": 3.2,
             "pause_and_ponder": true,
             "estimated_speech_sec": 16.0
           },
           "visual_track": {
-            "layout_zones": { "main_stage": "trace23_card", "bottom_caption_safe_zone": "RESERVED_EMPTY" },
+            "layout_zones": { "main_stage": "duplex_case_card", "bottom_caption_safe_zone": "RESERVED_EMPTY" },
             "on_screen_text_max_words": 8,
             "active_equation_lines": 0,
             "display_latex": [],
-            "asset_refs": ["trace23_card"],
+            "asset_refs": ["duplex_case_card"],
             "visual_events": [
-              { "trigger": "anchor:spot_b", "action": "Spotlight Annotator B FAIL badge on trace23_card", "target_asset": "trace23_card", "target_anchor": "ann_b" }
+              { "trigger": "anchor:spot_b", "action": "Spotlight Reviewer B FAIL badge on duplex_case_card", "target_asset": "duplex_case_card", "target_anchor": "ann_b" }
             ]
           }
         }
@@ -334,52 +332,49 @@ Key strict invariants:
 Present this exact structure at **CP-1** before compiling `director_storyboard.json`. **Do NOT present a narrator voice choice menu at CP-1** — `Whiteboard Peer Educator` is auto-locked per book.
 
 ```markdown
-# Lecture Outline — <Book Title>, Chapter <N>: <Chapter Title>
-> **HITL Checkpoint CP-1:** Review runtime, ~70/30 `DEFER TO BOOK` split, prerequisites, running example, and scene roadmap below. Reply to approve or adjust before TTS & scene generation begin.
+# Lecture Outline — <Standalone Subject Title>
+> **HITL Checkpoint CP-1:** Review the Subject-First Title, Empowerment Promise, Essential Questions, runtime budget, Standalone Scope & Silent-Omission Triage, prerequisites, running example, and scene roadmap below. Reply to approve or adjust before TTS & scene generation begin.
 
-- **Source Pages:** pp. <start>–<end> (<page_count> pages)
+- **Grounding Source (Internal Provenance):** <Book Title>, pp. <start>–<end> (<page_count> pages)
+- **Empowerment Promise:** <1 sentence stating what a cold viewer will be able to diagnose or build after watching>
+- **Essential Questions (3–4):** Q1 ... | Q2 ... | Q3 ...
 - **Learner Profile:** <background_level> | <goal> (from `../book_memory.json`)
 - **Narrator:** `Whiteboard Peer Educator` (auto-locked per book via `<BOOK_DIR>/voice_config.json`)
-- **Adaptive Format & Runtime:** <Single Video (15–22 min, 6–9 scenes) | 2-Part Series> (<K> core pillars)
+- **Adaptive Format & Runtime:** <Single Video (18–26 min, 6–9 scenes) | 2-Part Series> (<K> core pillars)
 - **Pacing Budget:** ~<W> words | 165–185 overall WPM (175–205 planned speech WPM) | 8–14% silence | ~<C> multi-beat TTS chunks (<= 90 RPD)
-- **Persistent Running Example:** <Single concrete example threaded Act 0/1 -> Act 7>
-- **Visual Mix & Card Budget:** `manim_card <= 40%` runtime | `<= 2` consecutive card scenes | `<= 75w`/card | `redraw_first` policy
+- **Persistent Running Example:** <Single cold human scenario threaded Act 0/1 -> Act 7 (zero spoken internal IDs; optional muted corner `source_citation`)>
+- **Visual Mix & Card Budget:** `manim_card <= 40%` runtime | `<= 2` consecutive card scenes | `<= 75w`/card (`source_citation` excluded) | `redraw_first` policy
 
 ## 1. Prerequisite Audit (`[x]` = included)
-- [x] **<Prereq>** (`RECAP_INLINE`, ~35s) — *<Why needed; source chapter>*
+- [x] **<Prereq>** (`RECAP_INLINE`, ~35s) — *<Why needed; taught cold in context>*
 
-## 2. 70/30 Textbook Distillation Triage
-| Bucket | Share | Elements |
-| :--- | ---: | :--- |
-| **AMPLIFY** *(Video Spine)* | ~50% | ... |
-| **KEEP & VISUALIZE** *(Video Spine)* | ~20% | ... |
-| **DEFER TO BOOK** *(+ standard `companion_study_sheet.md`)* | ~25–35% | *See Section 2b below* |
-| **CUT FROM VIDEO** *(Boilerplate)* | ~0% | ... |
-
-## 2b. DEFER TO BOOK (~25–35%) Signpost Table
-| Deferred Topic | Source Blocks | Printed Pages | Reason | Spoken Signpost Scene | In Study Sheet? |
-| :--- | :--- | :--- | :--- | :--- | :---: |
+## 2. Standalone Coverage & Silent-Omission Triage (Closure Principle)
+| Concept / Topic | Concept Scope | Budget / Treatment | Source Blocks & Pages |
+| :--- | :--- | :--- | :--- |
+| <Load-bearing core pillar> | **Core** *(Tier 1 — 4-Beat Causal Link)* | 2.5–5.0 min | `blk_001` (pp. 60–62) |
+| <Neighbor tool / boundary> | **Fence Extension** *(Tier 2 — Complete Intuition)* | 45–90s solving 1 felt crack | `blk_008` (pp. 64–65) |
+| <Routine code / checklist / trivia> | **Omit Silently** *(Tier 3 -> `omitted_topics[]`)* | 0s (`0` mentions in video) | `blk_009` (pp. 63–64) |
 
 ## 3. Global Symbol & Color Lock (<= 4 Active Colors/Frame)
 | Symbol | Color | Hex | Spoken As |
 | :--- | :--- | :--- | :--- |
 
-## 4. Stage-Setting & Seven-Act Scene Roadmap (`act0_stage_setting` -> `act7_synthesis_callback`)
-| # | Scene ID | Act | Est. Min | Modality & Assets | Card Words | Visual Metaphor | Formalism? | Pages |
+## 4. Subject-First Stage-Setting & Seven-Act Scene Roadmap (`act0_stage_setting` -> `act7_synthesis_callback`)
+| # | Scene ID | Act | Est. Min | Modality & Assets | Card Words | Visual Metaphor & Causal Bridge | Formalism? | Pages |
 |---:|---|---|---:|---|---:|---|---|---|
 ```
 
 ---
 
-## 4. `lint_storyboard.py` Rules (`L01`–`L10`) & SHA-256 DAG Nodes
+## 4. `lint_storyboard.py` Rules (`L01`–`L11`) & SHA-256 DAG Nodes
 
 Run: `uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/lint_storyboard.py" --workspace "<CHAPTER_DIR>" [--strict] [--json]`
 - Exit codes: **`0`** pass (`0` errors, and `0` warnings under `--strict`), **`1`** lint failure, **`2`** file missing/unparseable.
 - Report written atomically to `02_pedagogy/storyboard_lint_report.json` (`{passed, error_count, warning_count, metrics, findings}`).
 
-| Rule | Enforced Invariant (V2) |
+| Rule | Enforced Invariant (V3) |
 |---|---|
-| `L01` | Valid `DirectorStoryboard` schema, contiguous `scene_index`, unique IDs, exact `audio_manifest_ref`, valid `source_grounding` & `deferred_to_book[]` block/page/scene refs against `chapter_knowledge.json` (`ERROR`); full lectures (`>= 8` blocks) warn if `deferred_to_book == []` or primary block coverage `> 90%` |
+| `L01` | Valid `DirectorStoryboard` schema (`extra="forbid"`), contiguous `scene_index`, unique IDs, exact `audio_manifest_ref`, valid `source_grounding` & silent internal `omitted_topics[]` block/page refs against `chapter_knowledge.json` (`ERROR`); logs `block_coverage_ratio` & `omitted_topic_count` as informational telemetry (zero forced deferral penalty) |
 | `L02` | Overall WPM `165–185` warn / `150–200` error (`150–180` / `135–200` dense math); planned speech WPM `175–205` warn / `160–225` error (`160–200` / `145–225` dense math); per-beat WPM `[130, 210]` warn / `[110, 240]` error (`>= 15w` beats); silence ratio `8–14%` (`8–16%` dense math) warn / `6–20%` error; `pause_and_ponder=true` requires `visual_hold_s >= 3.0` (`ERROR`); non-ponder `visual_hold_s > 2.0s` warn / `> 3.0s` error; full-lecture pause variety `>= 50%` beats `<= 1.2s` warn |
 | `L03` | Zero raw LaTeX, Unicode math, SSML, `<long pause>`, `[brackets]`, literal syntax prose in `spoken_text`; zero leaked `<tags>` in `caption_text` (`ERROR`); full lectures (`>= 1,000w`) warn if allowlisted vocal tags (`<short pause>`/`<breath>`/`<chuckle>`) `== 0` or `> 6.0/100w` |
 | `L04` | Zero condescending phrases (`obviously`, `clearly`, `trivially`, `simply memorize`, `as is easily seen`, etc. `ERROR`); full lectures (`>= 1,000w`) warn on contractions `< 0.5/100w` (possessives excluded), avg sentence `> 19.0w`, or direct `?` cadence `< 1.0` per 4 min |
@@ -387,7 +382,8 @@ Run: `uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/lint_storyboard.py" --wor
 | `L06` | Monotonic `ACT_ORDER` (`act0_stage_setting` optional through `act7_synthesis_callback`); zero formalism/equations in both `act0_stage_setting` and `act1_hook`; first `introduces_formalism` arrives `>= 30%` runtime (slice: `>= scene_index 2`); full lectures require at least one opening act (`act0|act1`) plus `act2`, `act3`, `act4`, `act7` |
 | `L07` | Goldilocks `tts_chunk_id` (`75–150` words warn / `[45, 175]` error, contiguous beats, uniform `style_cue`, `<= 65` warn / `<= 90` error total chunks, trailing `?` `< 1.5s` hold warn, and monolithic single-beat chunk `> 95w` warn to encourage 2–4 snappy beats/chunk) |
 | `L08` | Strict 1:1 parity between `<anchor id="..."/>` in `spoken_text` and `anchor:...` in `visual_events[]`; valid `asset_refs`, `target_asset`, and `target_anchor` |
-| `L09` | Canonical `_C` palette (`<= 4` `active_palette_keys` defined in `symbol_palette`), `bottom_caption_safe_zone == "RESERVED_EMPTY"`, `<= 25` non-card words, `<= 3` equation lines, `redraw_first`, HTML card rendered words `> 75w` warn / `> 100w` error, **two-tier speech-vs-card content overlap warn (`> 45%` dense cards `> 65w` / `> 65%` slim cards `<= 65w`, `>= 12` content tokens)**, `manim_card` runtime `> 40%` warn / `> 55%` error (full lecture `>= 3` scenes), and consecutive `manim_card` scenes `> 2` error |
+| `L09` | Canonical `_C` palette (`<= 4` `active_palette_keys` defined in `symbol_palette`), `bottom_caption_safe_zone == "RESERVED_EMPTY"`, `<= 25` non-card words, `<= 3` equation lines, `redraw_first`, HTML card rendered words `> 75w` warn / `> 100w` error (muted `spec.source_citation` excluded), **two-tier speech-vs-card content overlap warn (`> 45%` dense cards `> 65w` / `> 65%` slim cards `<= 65w`, `>= 12` content tokens; `source_citation` excluded)**, `manim_card` runtime `> 40%` warn / `> 55%` error (full lecture `>= 3` scenes), and consecutive `manim_card` scenes `> 2` error |
 | `L10` | Every `display_latex[].latex` dry-runs cleanly via `tex2typst` + `typst.compile()` (when `math_engine == "typst"`) |
+| `L11` | **Standalone YouTube Self-Containment Gate (`standalone_leak_count`):** `L11a` bans companion-handout / cheat-sheet mentions everywhere including `source_citation` & final beat (`ERROR`); `L11b` bans page-number homework everywhere except muted `spec.source_citation` (`ERROR`) and bans mid-lecture book/textbook punts outside one optional `<= 12s` closing credit in the final beat of the final scene (`ERROR`); `L11c` bans chapter-index framing across titles/headers/non-final beats and chapter homework even in final beat (`ERROR`); `L11d` bans book-internal figure/table/section/listing numbering outside `source_citation` (`ERROR`); `L11e` bans book-pointer/page/chapter visual banners/headers (`ERROR`); `L11f` warns on unexplained internal trace/exercise IDs outside `source_citation` (`WARNING`); `L11g` warns on unclosed sibling crowding when a scene introduces `>= 3` new technical terms with `< 100w/term` or `< 40s/term` (`WARNING`) |
 
 **SHA-256 DAG Nodes (`project.json`):** `N0 prep` -> `N1 ingestion` -> `N2 storyboard` -> `N3a tts_chunk_v1` (anchor-tag-invariant!) + `N3b audio_manifest` -> `N4 asset_spec` -> `N5 scene_render` -> `N6 assembly`. Editing one scene invalidates only that scene's downstream nodes.

@@ -1,13 +1,13 @@
-# 3Blue1Brown Pedagogical & Visual Style Specification (`style_spec_3b1b_v2`)
+# 3Blue1Brown Pedagogical & Visual Style Specification (`style_spec_3b1b_v3`)
 
-Load this reference during **Stage 2 (Pedagogical Direction & Storyboard)** and **Stage 5 (Scene Authoring)**. Every numeric threshold here is enforced deterministically by `scripts/lint_storyboard.py` (`L01`–`L10`), `scripts/tts_align.py` (Gate C), and `scripts/lecture_kit.py`.
+Load this reference during **Stage 2 (Pedagogical Direction & Storyboard)** and **Stage 5 (Scene Authoring)**. Every numeric threshold here is enforced deterministically by `scripts/lint_storyboard.py` (`L01`–`L11`), `scripts/tts_align.py` (Gate C), and `scripts/lecture_kit.py`.
 
 ---
 
 ## 1. Empirical Pacing, Silence & Cognitive Load Budget
 
 ```yaml
-style_spec_3b1b_v2:
+style_spec_3b1b_v3:
   narrator:
     default_voice: "Whiteboard Peer Educator (whiteboard-peer Voice Design preset; offline fallback: Sadaltager)"
     persona: "dyadic peer professor at a whiteboard ('you and I', viewer = smart collaborator; no synthetic co-host)"
@@ -35,8 +35,8 @@ style_spec_3b1b_v2:
     beats_per_chunk_target: [2, 4]      # 2-4 snappy beats (30-65w each) sharing one tts_chunk_id
     monolithic_single_beat_warn_words: 95
     max_display_words_per_frame: 25     # non-card Manim display text
-    max_html_card_words: 75             # warn > 75 rendered words; hard error > 100
-    max_card_speech_overlap:            # two-tier L09 content-token overlap (cards >= 12 content tokens)
+    max_html_card_words: 75             # warn > 75 rendered words; hard error > 100 (muted spec.source_citation excluded)
+    max_card_speech_overlap:            # two-tier L09 content-token overlap (cards >= 12 content tokens; source_citation excluded)
       dense_gt_65w: 0.45                # warn > 45% when card rendered words > 65
       slim_le_65w: 0.65                 # warn > 65% when card rendered words <= 65
     max_manim_card_runtime_share: 0.40  # warn > 40%; hard error > 55% (full lectures >= 3 scenes)
@@ -50,49 +50,60 @@ style_spec_3b1b_v2:
       min_direct_questions_per_4min: 1.0
 ```
 
-### Adaptive Runtime Formula & 70/30 Textbook Distillation Contract
+### Standalone YouTube Subject Contract, Runtime Calibration & The Closure Principle
 
 Compute core conceptual pillars (`is_core_pillar == true` in `chapter_knowledge.json` `concept_dag`):
-- **1–2 pillars:** `10–14 min` single video (`4–6` scenes)
-- **3–5 pillars:** **`15–22 min`** single video (**`6–9` focused scenes**, e.g. ~18 min / 7 scenes for a dense engineering chapter)
-- **6+ pillars:** propose a **multi-part series** at HITL CP-1
+- **1–2 pillars:** `12–16 min` single video (`4–6` scenes)
+- **3–5 pillars:** **`18–26 min`** single video (**`6–9` focused scenes**, e.g. `~22 min` / `8` scenes for a dense engineering chapter; `LearnerProfile.preferred_runtime_band_min` defaults to `(18, 26)`)
+- **6+ pillars:** propose a **multi-part standalone series** at HITL CP-1
 
-The lecture is a **~70/30 textbook co-pilot**, never a 100%-coverage slide recital. Allocate content via the **70/30 Distillation Triage**:
-1. **AMPLIFY (~50% — Video Spine):** Stage-setting motivation, single persistent running example, core visual mechanism/proof, and explicit misconception confrontation.
-2. **KEEP & VISUALIZE (~20% — Video Spine):** Core definitions *after* intuition lands, flagship formula/workflow, and decisive edge cases / late reality check.
-3. **DEFER TO BOOK (~25–35% -> `deferred_to_book[]` + standard `05_output/companion_study_sheet.md`):** Routine implementation listings, lookup tables, SOP checklists, secondary variants, and algebraic plumbing — never recited on video.
-4. **CUT FROM VIDEO (~0%):** Textbook boilerplate, repetitive plug-and-chug drills, and tangential footnotes.
+The lecture is a **100% standalone YouTube college lecture** grounded in the source chapter — never a chapter walkthrough dependent on an external book or companion handout. Govern every concept with four V3 laws:
 
-| Keep in Video (~70% Conceptual Spine) | Defer to Book + Study Sheet (~30% Reference Layer) |
-|---|---|
-| Motivating problem, stakes & why naive solutions fail | Routine code listings, boilerplate & syntax drills (`routine_code_or_drill`) |
-| Unifying causal lens, geometric/structural mechanism | Operational SOPs, step-by-step checklists & facilitation manuals (`sop_or_checklist`) |
-| Canonical symbols & flagship earned equation | Exhaustive sibling variant matrices & adjective lookup tables (`sibling_variant_or_table`) |
-| One deep worked intuition + "Build-Then-Break" reality check | Algebraic proof plumbing & secondary sidebar caveats (`algebraic_proof_plumbing`, `secondary_sidebar_or_caveat`, `offloaded_to_study_sheet`) |
+1. **The Closure Principle (*Explain Completely OR Omit Silently*) — 3-Tier Scope Triage:**
+   Every concept, sibling tool, or detail in the source chapter must be assigned to one of three tiers during Stage 2 planning:
 
-- **Spoken Book Signpost Pattern:** For each deferred cluster, give a crisp 1-sentence handoff (*name it -> state why it's parked -> give the exact printed page pointer & study-sheet reference*) and record it in `director_storyboard.json` `deferred_to_book[]`.
+   | Tier | Pedagogical Treatment in Video | Time Budget | External Pointers |
+   |---|---|---:|---:|
+   | **Tier 1 — Core Causal Link** *(Enduring Understanding)* | Full earned arc: concrete scenario, naive intuition/misconception, breaking point, visual/numerical mechanism, and transition wall | **`2.5–5.0 min`** each | **`0`** |
+   | **Tier 2 — Fence Extension / Structural Sibling** *(Winston's "Building a Fence")* | Complete standalone mini-arc solving **ONE felt crack** in a Tier 1 tool: name the exact broken assumption, teach the intuitive mechanism, and state the concrete "when to switch" rule (zero 3-second drive-by name-drops!) | **`45–90s`** each | **`0`** |
+   | **Tier 3 — Silent Omission** *(Internal `omitted_topics[]`)* | Routine code boilerplate (`routine_code_or_drill`), operational checklists (`sop_or_checklist`), algebraic proof plumbing (`algebraic_proof_plumbing`), secondary sidebar caveats (`secondary_sidebar_or_caveat`), redundant examples/tables (`redundant_example_or_table`), or tangents (`out_of_scope_tangent`). Recorded silently for internal provenance and **never mentioned, teased, or signposted** | **`0s`** (`0` mentions) | **`0`** |
+
+2. **The 4-Beat Causal Link Law & Refutation Discipline:**
+   Never teleport a formula, definition, or variant onto screen. Chain every major progression across four earned steps — including **at least one productive naive-fix failure** (showing a tempting fix break on screen before unveiling the real mechanism) and **Muller Refutation** (`d = 0.79`: explicitly voice & refute tempting misconceptions before resolving):
+   - **Link 1 — Feel Naive Failure (`>= 40s`):** Let the viewer inhabit the intuitive default until its failure is undeniable on a concrete example.
+   - **Link 2 — Derive Fix from Exact Crack (`>= 40s`):** Construct the new concept/formula directly as the minimal repair to Link 1's flaw.
+   - **Link 3 — Stress-Test to Breaking Point & Unpack Mechanism (`>= 45s`):** Push the fix into edge cases or scale until IT breaks, unpacking *why* geometrically/mechanistically before introducing the remedy.
+   - **Link 4 — Extend to Sibling Solving ONE Felt Crack (`>= 45s` each):** Every structural sibling earns its name by fixing ONE broken assumption from Link 3 and completes its intuition on screen before moving on.
+
+3. **Visual-Only Attribution (`spec.source_citation`) & Single Optional End-Only Credit (`L11`):**
+   - **Zero mid-lecture leaks:** Never speak or display `"Chapter N"`, `"Last chapter"`, `"next chapter"`, `"pages X–Y"`, `"Figure N-M"`, `"Table N-M"`, `"the textbook"`, companion handouts, or unexplained book-internal IDs (`"Trace 23"`). Introduce every concrete scenario cold as a living domain story.
+   - **Subtle Visual-Only Attribution (`spec.source_citation`):** Quietly credit adapted source cases in the muted bottom-right corner of HTML cards (e.g. `Shankar & Husain, Evals for AI Engineers, p. 67 · Trace #23`). Auto-excluded from `L09` word/overlap caps and `L11b`/`L11d`/`L11e`/`L11f` leak scans.
+   - **Optional Single End-Only Credit (`<= 12s`):** Strictly at most **ONE** warm, natural further-reading nod in the **final beat of the final scene** after full synthesis (still banning page-number homework, `"open Chapter N"`, and handouts).
+
+4. **Patrick Winston's Cold-Outsider Test:**
+   Before locking any storyboard, read the entire narration aloud assuming the viewer has never heard of the book, owns no PDF, and has zero prior chapter context. If any noun, scenario, threshold, or ID relies on unstated source context (*Expert Hallucination*), rewrite it so the lecture stands 100% on its own.
 
 ---
 
-## 2. Stage-Setting Opening, 5-Altitude Wave & 7-Act Textbook Inversion
+## 2. Subject-First Stage-Setting, 5-Altitude Wave & 7-Act Textbook Inversion
 
 Textbooks present `Definition -> Theorem -> Proof -> Example`. Lectures invert that order completely and must maintain **strictly monotonic act progression** (`ACT_ORDER` in `schemas.py`):
 
 | Order | `ActName` Enum | Typical Share | Pedagogical Job | Formalism Allowed? |
 |---:|---|---:|---|---|
-| 0 | `act0_stage_setting` *(optional)* | 8–12% (60–120s) | **4-Move Stage-Setting Protocol:** (1) stakes/wonder, (2) series & chapter map, (3) 3-question roadmap & textbook co-pilot contract, (4) concrete running example *after* the question is felt (`<= 2` plain framing terms in first 150w; may merge with `act1_hook`) | **Never** (`0` equations) |
+| 0 | `act0_stage_setting` *(optional)* | 8–12% (60–120s) | **Subject-First Stage-Setting Protocol:** (1) Winston **Empowerment Promise** & live subject stakes, (2) 3–4 Essential Questions roadmap (zero chapter/book framing), (3) cold human running example introduced naturally *after* the question is felt (`<= 2` plain framing terms in first 150w; may merge with `act1_hook`) | **Never** (`0` equations) |
 | 1 | `act1_hook` | 6–10% | Concrete puzzle, paradox, or broken real-world case (`<= 2` plain framing terms in first 150w); introduces the **single persistent running example** | **Never** (`0` equations) |
 | 2 | `act2_toy_sandbox` | 12–16% | Stripped-down concrete toy case where the viewer can compute/see the failure mode by hand | Optional informal numbers only |
 | 3 | `act3_visual_discovery` | 18–22% | Geometric/structural mechanism built visually (unit square, swimlane loop, transformation) before naming it | Visual geometry first |
 | 4 | `act4_formalism_reveal` | 16–20% | Formal equation/definition lands as an *inevitable compression* of what the viewer already saw (`>= 30%` runtime) | **Yes** (primary reveal) |
-| 5 | `act5_scale_nuance` | 14–18% | Stress-test on skew, edge cases, multi-rater extensions, or code-to-formula bridge | Yes |
+| 5 | `act5_scale_nuance` | 14–18% | Stress-test to breaking point on skew/edge cases + complete `45–90s` structural sibling fence extensions | Yes |
 | 6 | `act6_caveats_misconceptions` | 10–14% | Confront classic practitioner traps head-on (Grover rule: never regress to the misconception after refuting it) | Yes |
-| 7 | `act7_synthesis_callback` | 8–12% | Resolve the opening running example end-to-end; zoom out to the reusable mental model & textbook handoff | Summary only |
+| 7 | `act7_synthesis_callback` | 8–12% | Resolve the opening running example end-to-end; zoom out to the reusable mental model & durable takeaways (optional `<= 12s` closing source credit in the final beat only) | Summary only |
 
 **5-Altitude Progressive Deepening Wave** *(explicitly narrate each zoom transition)*:
-`30k ft (chapter stakes & book arc)` -> `10k ft (3-question aerial preview)` -> `3k ft (toy anchor & running example)` -> `500 ft (visual mechanics)` -> `0 ft (earned formula)` -> `Build-Then-Break reality check` -> `Zoom-out synthesis & book handoff`.
+`30k ft (Empowerment Promise & subject stakes)` -> `10k ft (3–4 essential questions)` -> `3k ft (cold human running example & toy anchor)` -> `500 ft (visual mechanics)` -> `0 ft (earned formula)` -> `Stress-Test Breaking Point & 45–90s Fence Extensions` -> `Full-circle zoom-out synthesis`.
 
-*(Full lectures [`is_vertical_slice: false`] must include at least one opening act [`act0_stage_setting` or `act1_hook`] plus `act2_toy_sandbox`, `act3_visual_discovery`, `act4_formalism_reveal`, and `act7_synthesis_callback` — `act6` may merge into `act7` on compact 7-scene blueprints. Vertical slices [`is_vertical_slice: true`] may sample a strictly monotonic subset of acts.)*
+*(Full lectures [`is_vertical_slice: false`] must include at least one opening act [`act0_stage_setting` or `act1_hook`] plus `act2_toy_sandbox`, `act3_visual_discovery`, `act4_formalism_reveal`, and `act7_synthesis_callback` — `act6` may merge into `act7` on compact blueprints. Vertical slices [`is_vertical_slice: true`] may sample a strictly monotonic subset of acts.)*
 
 ---
 
@@ -113,19 +124,19 @@ Map `ChapterKnowledge.domain` to primary visual metaphors and `VisualModality` (
 **Anti-Slide-Deck Rules (`L09`):**
 - Keep `manim_card` runtime `<= 40%` of the lecture (hard error `> 55%`) and **never** schedule `> 2` consecutive `manim_card` scenes (hard error `> 2`).
 - Open with native Manim motion from **`0:00`** (even in a `manim_card` opening scene, stage-set in Manim first before mounting the card).
-- Cap every `html_card` at **`<= 75` rendered words** (hard error `> 100w`; aim `<= 55–65w` of crisp visual shorthand while narration tells the conversational story).
-- Two-tier speech-vs-card content-token overlap cap (cards with `>= 12` content tokens): warn `> 45%` on dense cards (`> 65w`) and `> 65%` on slim cards (`<= 65w`).
+- Cap every `html_card` at **`<= 75` rendered words** (hard error `> 100w`; aim `<= 55–65w` of crisp visual shorthand while narration tells the conversational story; muted corner `spec.source_citation` is auto-excluded).
+- Two-tier speech-vs-card content-token overlap cap (cards with `>= 12` content tokens, excluding `spec.source_citation`): warn `> 45%` on dense cards (`> 65w`) and `> 65%` on slim cards (`<= 65w`).
 
 ---
 
-## 4. Spoken-Math, Positive Conversational Voice & V2 Style Maps
+## 4. Spoken-Math, Positive Conversational Voice & Voice Style Maps
 
 Every beat carries **triple-track text** (`spoken_text`, `caption_text`, `display_latex`):
 
 1. **Visual Deixis (`±0.25s` lock):** Pair deictic words (*"this numerator"*, *"that red loop"*) with explicit `<anchor id="..."/>` cues matched 1:1 to `visual_events[].trigger = "anchor:<id>"`.
 2. **Inside-Out / Meaning-First Narration:** Speak what symbols *mean* before or alongside reading structure (*"observed agreement minus chance agreement, divided by the remaining headroom above chance"* — never *"backslash frac open paren P underscore o..."*).
 3. **Phonetic Respellings & Glossary:** Write pure spoken English in `spoken_text` (e.g., `"P sub oh"`, `"kappa"`, `"ninety-five percent"`) and record domain acronyms/symbols in `pronunciation_glossary` and `custom_vocabulary` (for `gemini-transcribe-1`). Keep clean readable punctuation/symbols in `caption_text` (zero `<anchor/>` or vocal tags).
-4. **Strict Tag Hygiene (`L03` & `tts_align.py`) & V2 Style Maps:**
+4. **Strict Tag Hygiene (`L03` & `tts_align.py`) & Voice Style Maps:**
    - **Allowed vocal tags (only 3 by default):** `<short pause>`, `<breath>`, `<chuckle>`.
    - **Hard bans in `spoken_text`:** `<long pause>` (always use `visual_hold_s`), raw LaTeX (`\frac`, `$x$`, `P_o`, `{}`), Unicode math symbols (`κ`, `∑`, `≤`, `→`, etc.), SSML (`<break>`, `<prosody>`), `[stage directions]`, and literal syntax prose (`"backslash"`, `"open paren"`, `"subscript"`).
    - **Default `Whiteboard Peer Educator` / designed voices (`DESIGNED_STYLE_MAP` in `tts_align.py`):**

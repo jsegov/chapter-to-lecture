@@ -114,18 +114,20 @@ Always load compiled assets via `card = self.load_card(asset_id, zone=MAIN_STAGE
 Every `AssetSpec` declares `{asset_id, producer, template, spec, expected_anchors, expected_routes, width_px (default 1200), dpr (default 3)}`.
 
 ### Producer 1: `producer: "html_card"` (Playwright Chrome + Bundled `.ttf` Fonts)
+- **Shared Optional Corner Attribution (all 5 templates):** `source_citation?: str` renders a subtle, muted bottom-right `.card-citation` footer (`data-role="citation"`, `#6E7681`, `12.5px`) inside `#card-root` via `templates/_base_card.html` (with dedicated bottom padding in `templates/ui_mockup_card.html`). Omitting it leaves rendered pixels unchanged. It emits no `data-anchor`, stays strictly inside `SAFE_FRAME`, and is automatically excluded from `L09` rendered word-count/overlap caps and `L11b`/`L11d`/`L11e`/`L11f` leak scans (while `L11a` still bans companion-handout mentions everywhere).
+
 1. **`template: "trace_review_card"`**
-   - `spec`: `{title, subtitle?, badge?, context_meta?: dict|str, turns: [{role, label?, text, anchor_id?, highlight_spans?: [{substring, anchor_id?, tone?: "yellow"|"blue"|"green"|"red"}]}], annotators?: [{name, verdict: "PASS"|"FAIL"|..., rationale?, anchor_id?}]}`
+   - `spec`: `{title, subtitle?, badge?, context_meta?: dict|str, turns: [{role, label?, text, anchor_id?, highlight_spans?: [{substring, anchor_id?, tone?: "yellow"|"blue"|"green"|"red"}]}], annotators?: [{name, verdict: "PASS"|"FAIL"|..., rationale?, anchor_id?}], source_citation?}`
 2. **`template: "rubric_diff_card"`**
-   - `spec`: `{title, subtitle?, badge?, mode?: "side_by_side"|"unified", before_label?: "Before", after_label?: "After", hunks: [{section_title?, anchor_id?, before, after, auto_word_diff?: true, pills?: [{label, tone?}]}]}`
+   - `spec`: `{title, subtitle?, badge?, mode?: "side_by_side"|"unified", before_label?: "Before", after_label?: "After", hunks: [{section_title?, anchor_id?, before, after, auto_word_diff?: true, pills?: [{label, tone?}]}], source_citation?}`
 3. **`template: "code_card"`** (Pygments syntax highlighting, zero-ligature `JetBrains Mono NL`)
-   - `spec`: `{title, subtitle?, language?: "python", code, line_start?: 1, diff_lines?: {added?: [int], removed?: [int]}, groups?: [{start_line, end_line, anchor_id, label?}]}`
+   - `spec`: `{title, subtitle?, language?: "python", code, line_start?: 1, diff_lines?: {added?: [int], removed?: [int]}, groups?: [{start_line, end_line, anchor_id, label?}], source_citation?}`
    - Automatically emits `data-anchor="line-<N>"` (hyphenated, e.g. `line-1`, `line-4`) plus each group's `anchor_id`.
 4. **`template: "ui_mockup_card"`**
-   - `spec`: `{app_title, badge?, sidebar_items?: [{label, active?, status_dot?: "green"|"red"|"yellow"|"blue", anchor_id?}], main_pane: {header?, blocks: [{kind: "kv"|"table"|"code"|"badge_row"|"text", content, anchor_id?}]}, action_bar?: [{label, style?: "primary"|"danger"|"ghost", anchor_id?}]}`
+   - `spec`: `{app_title, badge?, sidebar_items?: [{label, active?, status_dot?: "green"|"red"|"yellow"|"blue", anchor_id?}], main_pane: {header?, blocks: [{kind: "kv"|"table"|"code"|"badge_row"|"text", content, anchor_id?}]}, action_bar?: [{label, style?: "primary"|"danger"|"ghost", anchor_id?}], source_citation?}`
 5. **`template: "comparison_card"`**
-   - Table mode: `{title, subtitle?, badge?, columns: [str], rows: [{anchor_id?, cells: [str | {text, mono?, tone?, anchor_id?}]}]}`
-   - Panel mode: `{title, subtitle?, badge?, panels: [{heading, tone?, anchor_id?, bullets: [str]}]}`
+   - Table mode: `{title, subtitle?, badge?, columns: [str], rows: [{anchor_id?, cells: [str | {text, mono?, tone?, anchor_id?}]}], source_citation?}`
+   - Panel mode: `{title, subtitle?, badge?, panels: [{heading, tone?, anchor_id?, bullets: [str]}], source_citation?}`
 
 ### Producer 2: `producer: "d2_diagram"` (`d2lang v0.12.1` TALA)
 - `spec`: `{d2_source, raw_d2?: false, layout?: "tala", theme?: 201, pad?: 40, anchor_aliases?: {d2_id: alias}, route_aliases?: {"src -> dst" | label | id: alias}}`

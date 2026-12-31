@@ -16,12 +16,13 @@ UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv"
 
 | Criterion | Pass Condition |
 |---|---|
-| Schema & provenance (`L01`) | `DirectorStoryboard` valid (`extra="forbid"`), 100% `source_grounding` & `deferred_to_book[]` block/page/scene IDs valid against `chapter_knowledge.json`; full lectures (`>= 8` blocks) populate `deferred_to_book[]` and keep primary block coverage `<= 90%` (`<= 85%` checklist smell if empty) |
+| Schema & provenance (`L01`) | `DirectorStoryboard` valid (`extra="forbid"`), 100% `source_grounding` & silent internal `omitted_topics[]` block/page IDs valid against `chapter_knowledge.json` (zero forced deferral penalty; `block_coverage_ratio` & `omitted_topic_count` logged as informational telemetry) |
 | Empirical pacing (`L02`) | Overall WPM `165–185` warn / `150–200` error (`150–180` / `135–200` dense math); planned speech-span active WPM `175–205` warn / `160–225` error (`160–200` / `145–225` dense math); per-beat `estimated_speech_sec` WPM `[130, 210]` warn / `[110, 240]` error (`>= 15w` beats); silence ratio `8–14%` (`8–16%` dense math) warn / `6–20%` error; `pause_and_ponder=true` requires `visual_hold_s >= 3.0` (`ERROR`); non-ponder `visual_hold_s <= 2.0s` warn / `> 3.0s` error; full-lecture pause-tier variety `>= 50%` beats `<= 1.2s` warn |
 | Spoken craft & hygiene (`L03`, `L04`) | `0` raw LaTeX/Unicode math/SSML/`<long pause>`/`[brackets]`/literal syntax prose in `spoken_text`; `0` leaked tags in `caption_text`; `0` condescending phrases (`ERROR`); full lectures (`>= 1,000w`): contractions `>= 0.5/100w` (possessives excluded), `>= 1` allowlisted vocal tag (`<short pause>`/`<breath>`/`<chuckle>`, warn `> 6.0/100w`), avg sentence `<= 19.0w`, direct `?` cadence `>= 1.0` per 4 min |
 | Cognitive load & acts (`L05`, `L06`) | `>= 150` spoken words/new term (`>= 130` error); opening acts (`act0_stage_setting`, `act1_hook`) allow `<= 2` plain-English framing terms in first `150w` (`> 2` error) and enforce `introduces_formalism=false` + `0` equations; formalism arrival `>= 30%` (slice: `>= scene_index 2`); monotonic `ACT_ORDER` (`act0_stage_setting` optional; full lecture requires `act0|act1` + `act2`, `act3`, `act4`, `act7`) |
 | Goldilocks chunks (`L07`) | Every `tts_chunk_id` contiguous, uniform `style_cue`, `75–150` words (`[45, 175]` error), warn on monolithic single-beat chunks `> 95w` (encourage 2–4 snappy beats/chunk), total chunks `<= 90` (`<= 65` warn), trailing `?` hold `>= 1.5s` warn |
-| Parity, anti-slide-deck & math (`L08`–`L10`) | 100% `<anchor/>` <-> `anchor:` parity, valid `asset_refs`/`target_anchor`, `<= 4` colors, `RESERVED_EMPTY` caption zone, `redraw_first`, HTML card rendered words `<= 75w` warn / `> 100w` error, **two-tier speech-vs-card content overlap warn (`<= 45%` dense `> 65w` / `<= 65%` slim `<= 65w`, `>= 12` content tokens)**, `manim_card` runtime share `<= 40%` warn / `> 55%` error, consecutive `manim_card` scenes `<= 2` error, 100% `tex2typst` + `typst.compile()` dry-run pass |
+| Parity, anti-slide-deck & math (`L08`–`L10`) | 100% `<anchor/>` <-> `anchor:` parity, valid `asset_refs`/`target_anchor`, `<= 4` colors, `RESERVED_EMPTY` caption zone, `redraw_first`, HTML card rendered words `<= 75w` warn / `> 100w` error (muted `spec.source_citation` excluded), **two-tier speech-vs-card content overlap warn (`<= 45%` dense `> 65w` / `<= 65%` slim `<= 65w`, `>= 12` content tokens; `source_citation` excluded)**, `manim_card` runtime share `<= 40%` warn / `> 55%` error, consecutive `manim_card` scenes `<= 2` error, 100% `tex2typst` + `typst.compile()` dry-run pass |
+| Standalone self-containment (`L11`) | `0` `L11a`–`L11e` errors: bans companion handouts/cheat-sheets everywhere (including `source_citation` & final beat), bans page-number homework outside muted `spec.source_citation`, bans mid-lecture book/textbook punts outside one optional `<= 12s` closing credit in the final beat of the final scene, bans chapter-index framing & book-internal figure/table/section numbering, and bans book-pointer/page/chapter visual banners; `0` `L11f` unexplained internal trace/exercise ID warnings outside `source_citation`; `0` `L11g` unclosed sibling crowding warnings (`>= 100w` & `>= 40s` per term when a scene introduces `>= 3` new technical terms) |
 
 ---
 
@@ -45,13 +46,14 @@ Inspect `04_scenes/<scene_id>/qa_contact_sheet.png` (plus `qa_contact_sheet_2.pn
 - A dashed cyan **`SAFE_FRAME`** box and a red hatched **`CAPTION SAFE`** bottom strip.
 - A top tile status bar: `[#k] <beat_id> | t=<sec> | GEO: OK` (or red error count).
 
-**Visual Pass Checklist (all 6 must pass per scene):**
-1. **Legibility & Hierarchy:** All prose, card text, axis ticks, and formula subscripts cleanly readable (`>= 26pt` equivalent at 1080p); `<= 25` display words outside HTML cards; HTML cards `<= 75` rendered words of scannable visual shorthand (never dense slide paragraphs).
+**Visual Pass Checklist (all 7 must pass per scene):**
+1. **Legibility & Hierarchy:** All prose, card text, axis ticks, and formula subscripts cleanly readable (`>= 26pt` equivalent at 1080p); `<= 25` display words outside HTML cards; HTML cards `<= 75` rendered words of scannable visual shorthand (never dense slide paragraphs; muted `source_citation` excluded).
 2. **Safe-Zone & Caption Hygiene:** Nothing clips cyan `SAFE_FRAME` or dips into the red `CAPTION SAFE` strip.
 3. **Zero Unintended Overlap:** Arrows, braces, labels, and formulas never collide with card text or each other.
 4. **Palette Discipline:** Pure `#000000` background, `<= 4` active semantic `_C` hues, consistent with `symbol_palette`, zero pure-black invisible text on dark cards or flipped white text on bright pills.
 5. **Anchor & Spotlight Precision:** Every `anchor_rect`, `spotlight`, `arrow_to`, and `route_mobject` aligns flush with its target box/path on the card or D2 diagram.
 6. **Pedagogical Clarity:** Each tile visually reinforces the beat's narration (no blank/stale frames lingering past their cue).
+7. **Standalone Visual Hygiene & Spoiler Check:** Zero `"Book Signpost"`, `"Chapter N"`, `"Figure N-M"`, companion-handout, or unexplained internal trace-ID banners/headers/badges; muted corner `source_citation` stays cleanly inside `SAFE_FRAME` above `BOTTOM_CAPTION_SAFE`; zero premature formula/symbol spoilers in early diagrams before formalism arrives.
 
 ### Repair Decision Tree (Max **3 Iterations** Per Scene)
 1. **Traceback (`AttributeError` / `TypeError` / `NameError`):** Read `docstring_hint` from `render_scene.py --json` + RITL-DOC recipes in `references/lecture_kit_api.md` -> patch `scene.py` -> re-render draft.
@@ -85,5 +87,5 @@ Audit every field of `05_output/assembly_report.json` after `assemble.py --works
 | Loudness (`loudness`) | Integrated `-14.0 ± 1.0 LUFS` (`±0.5` target), True Peak `<= -1.0 dBTP` (`<= -0.9` tolerance), two-pass linear `loudnorm` |
 | Audio format (`probe`) | `48 kHz` stereo AAC (`192k` final), sample-exact `adelay=<start_frame * 1600>S:all=1` |
 | A/V Sync & Overruns (`probe`, `overrun_audit`) | `|video_dur - audio_dur| <= 0.10 s`; zero severe unresolved overruns (`> 1.5s/beat` or `> 2.0s` total) |
-| Chapters, Captions & Study Sheet | `chapters_count == len(scenes)`, embedded `FFMETADATA1` chapters (`-map_chapters 2`), `-movflags +faststart`; `.srt` & `.vtt` clean (`<= 42` chars/line, `<= 2` lines, zero scene-cut straddling, zero raw tags); standard `05_output/companion_study_sheet.md` aligned 1:1 with `deferred_to_book[]` |
+| Chapters & Captions | `chapters_count == len(scenes)`, embedded `FFMETADATA1` chapters (`-map_chapters 2`), `-movflags +faststart`; `.srt` & `.vtt` clean (`<= 42` chars/line, `<= 2` lines, zero scene-cut straddling, zero raw tags) |
 | Cost & Repo Hygiene | Total API spend logged in `project.json` (`< $1.00` full chapter; `$0.00` music after first cached generation); `git status` clean with zero private scans or `lectures/` tracked |
