@@ -1,10 +1,14 @@
-"""Isolated ManimCE v0.22.1 scene renderer, color-grade encoder & 3x3 QA sheet builder (Stage 5).
+"""Isolated ManimCE v0.22.1 scene renderer, V4 post-prod encoder & 3x3 QA sheet builder (Stage 5).
 
 Key invariants:
   - Pre-flight stdlib AST gate (``lint_scene.lint_file``) before spawning Manim.
   - Strictly isolated ``04_scenes/<scene_id>/.manim_media/{draft_480p15,final_1080p30}/``.
   - Manim fast near-lossless intermediate (``crf=10, preset=ultrafast, --disable_caching``)
-    -> single-pass FFmpeg ``eq=saturation=1.30`` + canonical H.264 stream normalization.
+    -> single-pass Step 4 FFmpeg pipeline:
+       1. ``eq=saturation`` grade (Manim canvas)
+       2. Opt-in ``final``-only planar-RGB (``gbrp``) soft optical bloom
+       3. ``video_overlays.json`` compositing at untouched 1.00x saturation (``final``-only)
+       4. Obsidian ``#030509`` edge dip fades + canonical ``bt709`` H.264 normalization
   - Programmatic ``ffprobe`` stream verification -> ``render_meta.json`` (Pydantic ``RenderMeta``).
   - 3x3 Code2Video coordinate-grid ``qa_contact_sheet.png`` generation.
   - Parallel ``ProcessPoolExecutor`` batching with atomic parent-only ``project.json`` merge.
@@ -12,7 +16,10 @@ Key invariants:
 
 CLI usage:
     python render_scene.py --workspace <dir> --scenes all|<ids> --quality draft|final
-        [--workers 3] [--saturation 1.30] [--skip-qa-sheet] [--strict-timing] [--force] [--json]
+        [--workers 3] [--saturation 1.30] [--enable-bloom | --no-bloom]
+        [--ambient-canvas | --no-ambient-canvas] [--edge-dip-s 0.30]
+        [--edge-fade-in 0.30] [--edge-fade-out 0.30]
+        [--skip-qa-sheet] [--strict-timing] [--force] [--json]
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,9 +53,12 @@ import lint_scene
 from schemas import (
     RenderMeta,
     StreamSpec,
+    VideoOverlayManifest,
+    VideoOverlaySpec,
     compute_assets_bundle_hash,
     compute_render_input_hash,
     file_sha256,
+    file_sha256_or_none,
     load_project_manifest,
     save_json_atomic,
     save_project_manifest,
@@ -320,69 +331,429 @@ def probe_video_stream(mp4_path: Path) -> StreamSpec:
     )
 
 
+OBSIDIAN_EDGE_FADE_HEX = "0x030509"
+DEFAULT_EDGE_FADE_S = 0.30
+BLOOM_THRESHOLD = 185
+BLOOM_BLUR_SIGMA = 7.0
+BLOOM_BLUR_STEPS = 2
+BLOOM_OPACITY = 0.20
+
+
+def _ensure_rounded_rect_mask(
+    width: int,
+    height: int,
+    corner_radius_px: int,
+    cache_dir: Path,
+) -> Path:
+    """Create or reuse a cached 4x-supersampled 1-channel rounded-rectangle alpha mask PNG."""
+    w = max(2, int(width))
+    h = max(2, int(height))
+    rad = max(0, min(int(corner_radius_px), w // 2, h // 2))
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    mask_path = cache_dir / f"mask_{w}x{h}_r{rad}.png"
+    if mask_path.is_file():
+        try:
+            with Image.open(mask_path) as existing:
+                if existing.size == (w, h) and existing.mode == "L":
+                    return mask_path
+        except OSError:
+            pass
+
+    scale = 4
+    hi = Image.new("L", (w * scale, h * scale), 0)
+    draw = ImageDraw.Draw(hi)
+    if rad > 0:
+        draw.rounded_rectangle(
+            [(0, 0), (w * scale - 1, h * scale - 1)],
+            radius=rad * scale,
+            fill=255,
+        )
+    else:
+        draw.rectangle([(0, 0), (w * scale - 1, h * scale - 1)], fill=255)
+    # 4x4 box downsampling gives exact 16x MSAA with zero ringing overshoot in rounded corners.
+    mask = hi.resize((w, h), Image.Resampling.BOX)
+
+    tmp_png = mask_path.with_name(f"{mask_path.stem}.tmp.{os.getpid()}.png")
+    try:
+        mask.save(tmp_png, format="PNG")
+        os.replace(tmp_png, mask_path)
+    except BaseException:
+        tmp_png.unlink(missing_ok=True)
+        raise
+    return mask_path
+
+
+def _resolve_overlay_mp4_path(
+    raw_mp4_path: str,
+    *,
+    workspace: Path | None,
+    scene_dir: Path,
+) -> Path | None:
+    """Resolve a ``VideoOverlaySpec.mp4_path`` relative to workspace or scene directory."""
+    cand = Path(raw_mp4_path)
+    if cand.is_absolute():
+        return cand if cand.is_file() else None
+    search_order: list[Path] = []
+    if workspace is not None:
+        search_order.append(workspace / cand)
+    search_order.append(scene_dir / cand)
+    search_order.append(scene_dir / "assets" / cand.name)
+    for p in search_order:
+        if p.is_file():
+            return p
+    return None
+
+
+def build_step4_filtergraph(
+    *,
+    raw_spec: StreamSpec,
+    profile: dict[str, Any],
+    saturation: float,
+    enable_bloom: bool = False,
+    edge_fade_in_s: float = DEFAULT_EDGE_FADE_S,
+    edge_fade_out_s: float = DEFAULT_EDGE_FADE_S,
+    resolved_overlays: list[tuple[VideoOverlaySpec, Path, int, int, int, int, int, Path | None]]
+    | None = None,
+    overlay_fps: int = 30,
+) -> tuple[list[Path], str]:
+    """Build the single-pass Step 4 FFmpeg ``-filter_complex`` graph in strict V4 stage order.
+
+    Exact stage order (single H.264 encode — zero double-encoding):
+      1. ``eq=saturation`` on the Manim canvas (skipped when ``saturation == 1.0``).
+      2. Opt-in ``final``-only planar-RGB (``gbrp``) soft optical bloom (never YUV!).
+      3. ``video_overlays.json`` compositing at untouched ``1.00x`` saturation (``final``-only).
+      4. Obsidian ``#030509`` edge dip fades + canonical ``bt709`` ``yuv420p`` output.
+
+    Returns ``(extra_input_paths, filter_complex_str)`` where ``extra_input_paths`` are
+    passed via ``-i`` starting at input index ``1`` (index ``0`` is always ``raw_mp4``).
+    """
+    is_final = str(profile.get("tier_name", "")) == "final_1080p30"
+    fps = int(profile["fps"])
+    raw_w = max(2, int(raw_spec.width))
+    raw_h = max(2, int(raw_spec.height))
+    half_w = max(2, (raw_w // 2) & ~1)
+    half_h = max(2, (raw_h // 2) & ~1)
+
+    dur = (
+        float(raw_spec.duration_s)
+        if raw_spec.duration_s > 0.0
+        else (raw_spec.frame_count / max(float(raw_spec.fps), 1.0))
+    )
+    frame_dt = 1.0 / max(float(fps), 1.0)
+    fi = (
+        min(max(0.0, float(edge_fade_in_s)), dur * 0.25)
+        if (edge_fade_in_s > 0.0 and dur > 0.0)
+        else 0.0
+    )
+    fo = (
+        min(max(0.0, float(edge_fade_out_s)), dur * 0.25)
+        if (edge_fade_out_s > 0.0 and dur > 0.0)
+        else 0.0
+    )
+    if fo > 0.0:
+        est_frames = (
+            raw_spec.frame_count
+            if raw_spec.frame_count > 1 and abs(raw_spec.fps - fps) < 0.5
+            else max(1, round(dur * fps))
+        )
+        last_frame_t = max(0.0, (est_frames - 1) * frame_dt)
+        fo_st = max(0.0, dur - fo)
+        fo_d = max(frame_dt * 0.5, last_frame_t - fo_st)
+    else:
+        fo_st = 0.0
+        fo_d = 0.0
+
+    apply_sat = abs(float(saturation) - 1.0) > 1e-4
+    apply_bloom = bool(enable_bloom) and is_final
+    overlays = list(resolved_overlays or []) if is_final else []
+    has_overlays = bool(overlays)
+    extra_inputs: list[Path] = []
+
+    # Fast pure-YUV single-pass path when neither bloom nor video overlays are active.
+    if not apply_bloom and not has_overlays:
+        yuv_chain: list[str] = []
+        if apply_sat:
+            yuv_chain.append(f"eq=saturation={saturation:.2f}")
+        if fi > 0.0:
+            yuv_chain.append(f"fade=t=in:st=0:d={fi:.6f}:color={OBSIDIAN_EDGE_FADE_HEX}")
+        if fo > 0.0:
+            yuv_chain.append(
+                f"fade=t=out:st={fo_st:.6f}:d={fo_d:.6f}:color={OBSIDIAN_EDGE_FADE_HEX}"
+            )
+        yuv_chain.append("format=yuv420p")
+        return extra_inputs, f"[0:v]{','.join(yuv_chain)}[vout]"
+
+    parts: list[str] = []
+    # Stage 1: Manim saturation grade
+    if apply_sat:
+        parts.append(f"[0:v]eq=saturation={saturation:.2f}[manim_sat]")
+        cur = "manim_sat"
+    else:
+        cur = "0:v"
+
+    # Stage 2: Opt-in final-only planar-RGB soft optical bloom (ZERO YUV purple tint!)
+    if apply_bloom:
+        thr = BLOOM_THRESHOLD
+        parts.append(
+            f"[{cur}]scale=in_color_matrix=bt709:in_range=tv,format=gbrp,split[b_base][b_hi]"
+        )
+        parts.append(
+            f"[b_hi]lutrgb="
+            f"r='if(gt(val,{thr}),val-{thr},0)':"
+            f"g='if(gt(val,{thr}),val-{thr},0)':"
+            f"b='if(gt(val,{thr}),val-{thr},0)',"
+            f"scale={half_w}:{half_h}:flags=bilinear,"
+            f"gblur=sigma={BLOOM_BLUR_SIGMA:g}:steps={BLOOM_BLUR_STEPS},"
+            f"scale={raw_w}:{raw_h}:flags=bilinear[b_glow]"
+        )
+        parts.append(
+            f"[b_base][b_glow]blend=all_mode=screen:all_opacity={BLOOM_OPACITY:.2f}[manim_graded]"
+        )
+        cur = "manim_graded"
+
+    # Stage 3: Composite video_overlays.json clips AFTER saturation & bloom (untouched 1.00x!)
+    if has_overlays:
+        if apply_bloom:
+            parts.append(f"[{cur}]format=rgba[comp_0]")
+        else:
+            parts.append(f"[{cur}]scale=in_color_matrix=bt709:in_range=tv,format=rgba[comp_0]")
+
+        ov_fps_f = max(1.0, float(overlay_fps))
+        for idx, (entry, ov_mp4, rx, ry, rw, rh, _rad, mask_png) in enumerate(overlays):
+            v_idx = 1 + len(extra_inputs)
+            extra_inputs.append(ov_mp4)
+
+            start_s = entry.start_frame / ov_fps_f
+            end_s = entry.end_frame / ov_fps_f
+            clip_dur_s = max(0.0, end_s - start_s)
+            fade_in_s = min(entry.fade_in_frames / ov_fps_f, clip_dur_s * 0.5)
+            fade_out_s = min(entry.fade_out_frames / ov_fps_f, clip_dur_s * 0.5)
+            fade_out_st = max(start_s, end_s - fade_out_s)
+            end_excl_s = max(start_s, end_s - 0.5 * frame_dt)
+
+            ov_chain = [
+                f"scale={rw}:{rh}:force_original_aspect_ratio=increase:flags=bicubic",
+                f"crop={rw}:{rh}",
+                f"fps={fps}",
+            ]
+            if entry.apply_saturation_grade and apply_sat:
+                ov_chain.append(f"eq=saturation={saturation:.2f}")
+            ov_chain.append(f"setpts=PTS-STARTPTS+{start_s:.6f}/TB")
+            ov_chain.append("format=rgba")
+            parts.append(f"[{v_idx}:v]{','.join(ov_chain)}[ov_rgb_{idx}]")
+
+            alpha_fades: list[str] = []
+            if fade_in_s > 0.0:
+                alpha_fades.append(f"fade=t=in:st={start_s:.6f}:d={fade_in_s:.6f}:alpha=1")
+            if fade_out_s > 0.0:
+                alpha_fades.append(f"fade=t=out:st={fade_out_st:.6f}:d={fade_out_s:.6f}:alpha=1")
+
+            if mask_png is not None:
+                m_idx = 1 + len(extra_inputs)
+                extra_inputs.append(mask_png)
+                parts.append(f"[{m_idx}:v]format=gray[ov_mask_{idx}]")
+                fade_tail = ("," + ",".join(alpha_fades)) if alpha_fades else ""
+                parts.append(f"[ov_rgb_{idx}][ov_mask_{idx}]alphamerge{fade_tail}[ov_a_{idx}]")
+                ov_label = f"ov_a_{idx}"
+            elif alpha_fades:
+                parts.append(f"[ov_rgb_{idx}]{','.join(alpha_fades)}[ov_a_{idx}]")
+                ov_label = f"ov_a_{idx}"
+            else:
+                ov_label = f"ov_rgb_{idx}"
+
+            parts.append(
+                f"[comp_{idx}][{ov_label}]overlay={rx}:{ry}:format=rgb:eof_action=pass:"
+                f"enable='between(t,{start_s:.6f},{end_excl_s:.6f})'[comp_{idx + 1}]"
+            )
+        cur = f"comp_{len(overlays)}"
+
+    # Stage 4: Obsidian #030509 edge dip fades + bt709 yuv420p conversion
+    tail_filters: list[str] = []
+    if has_overlays:
+        tail_filters.append("format=rgb24")
+    if fi > 0.0:
+        tail_filters.append(f"fade=t=in:st=0:d={fi:.6f}:color={OBSIDIAN_EDGE_FADE_HEX}")
+    if fo > 0.0:
+        tail_filters.append(
+            f"fade=t=out:st={fo_st:.6f}:d={fo_d:.6f}:color={OBSIDIAN_EDGE_FADE_HEX}"
+        )
+    tail_filters.append("scale=out_color_matrix=bt709:out_range=tv")
+    tail_filters.append("format=yuv420p")
+    parts.append(f"[{cur}]{','.join(tail_filters)}[vout]")
+
+    return extra_inputs, ";".join(parts)
+
+
 def _normalize_video_with_ffmpeg(
     raw_mp4: Path,
     out_mp4: Path,
     *,
     profile: dict[str, Any],
     saturation: float,
+    enable_bloom: bool = False,
+    edge_fade_in_s: float = DEFAULT_EDGE_FADE_S,
+    edge_fade_out_s: float = DEFAULT_EDGE_FADE_S,
+    video_overlays: VideoOverlayManifest | None = None,
+    workspace: Path | None = None,
+    mask_cache_dir: Path | None = None,
 ) -> StreamSpec:
+    """Single-pass Step 4 FFmpeg color-grade, optional bloom, overlay composite & H.264 encode."""
     ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
-    tmp_mp4 = out_mp4.with_name(f"{out_mp4.stem}.tmp.{os.getpid()}.mp4")
-    cmd = [
-        ffmpeg_bin,
-        "-y",
-        "-i",
-        str(raw_mp4),
-        "-vf",
-        f"eq=saturation={saturation:.2f},format=yuv420p",
-        "-c:v",
-        "libx264",
-        "-profile:v",
-        "high",
-        "-level:v",
-        str(profile["level"]),
-        "-pix_fmt",
-        "yuv420p",
-        "-r",
-        str(profile["fps"]),
-        "-fps_mode",
-        "cfr",
-        "-crf",
-        str(profile["ffmpeg_crf"]),
-        "-preset",
-        str(profile["ffmpeg_preset"]),
-        "-g",
-        str(profile["gop"]),
-        "-keyint_min",
-        str(profile["gop"]),
-        "-sc_threshold",
-        "0",
-        "-colorspace",
-        "bt709",
-        "-color_primaries",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-color_range",
-        "tv",
-        "-video_track_timescale",
-        str(profile["timescale"]),
-        "-an",
-        "-movflags",
-        "+faststart",
-        str(tmp_mp4),
-    ]
+    raw_spec = probe_video_stream(raw_mp4)
+    is_final = str(profile.get("tier_name", "")) == "final_1080p30"
+
+    resolved_overlays: list[
+        tuple[VideoOverlaySpec, Path, int, int, int, int, int, Path | None]
+    ] = []
+    temp_mask_dir: tempfile.TemporaryDirectory[str] | None = None
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if res.returncode != 0:
-            raise RuntimeError(f"FFmpeg normalization failed (rc={res.returncode}):\n{res.stderr}")
-        os.replace(tmp_mp4, out_mp4)
-    except BaseException:
-        tmp_mp4.unlink(missing_ok=True)
-        raise
+        if is_final and video_overlays is not None and video_overlays.overlays:
+            active_mask_dir = mask_cache_dir
+            if active_mask_dir is None:
+                temp_mask_dir = tempfile.TemporaryDirectory(prefix="ctl_ov_masks_")
+                active_mask_dir = Path(temp_mask_dir.name)
+
+            raw_w = max(2, int(raw_spec.width))
+            raw_h = max(2, int(raw_spec.height))
+            man_w = max(1, int(video_overlays.resolution[0]))
+            man_h = max(1, int(video_overlays.resolution[1]))
+            sx = raw_w / man_w
+            sy = raw_h / man_h
+
+            for entry in video_overlays.overlays:
+                ov_mp4 = _resolve_overlay_mp4_path(
+                    entry.mp4_path,
+                    workspace=workspace,
+                    scene_dir=out_mp4.parent,
+                )
+                if ov_mp4 is None:
+                    continue
+                x, y, w, h = entry.rect_px
+                rx = max(0, min(raw_w - 2, round(x * sx)))
+                ry = max(0, min(raw_h - 2, round(y * sy)))
+                rw = max(2, min(raw_w - rx, round(w * sx)))
+                rh = max(2, min(raw_h - ry, round(h * sy)))
+                rad = max(
+                    0,
+                    min(round(entry.corner_radius_px * min(sx, sy)), rw // 2, rh // 2),
+                )
+                mask_png = (
+                    _ensure_rounded_rect_mask(rw, rh, rad, active_mask_dir) if rad > 0 else None
+                )
+                resolved_overlays.append((entry, ov_mp4, rx, ry, rw, rh, rad, mask_png))
+
+        extra_inputs, filter_complex = build_step4_filtergraph(
+            raw_spec=raw_spec,
+            profile=profile,
+            saturation=saturation,
+            enable_bloom=enable_bloom,
+            edge_fade_in_s=edge_fade_in_s,
+            edge_fade_out_s=edge_fade_out_s,
+            resolved_overlays=resolved_overlays,
+            overlay_fps=video_overlays.fps if video_overlays is not None else int(profile["fps"]),
+        )
+
+        tmp_mp4 = out_mp4.with_name(f"{out_mp4.stem}.tmp.{os.getpid()}.mp4")
+        cmd: list[str] = [ffmpeg_bin, "-y", "-i", str(raw_mp4)]
+        for extra_in in extra_inputs:
+            cmd.extend(["-i", str(extra_in)])
+        cmd.extend(
+            [
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "[vout]",
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "high",
+                "-level:v",
+                str(profile["level"]),
+                "-pix_fmt",
+                "yuv420p",
+                "-r",
+                str(profile["fps"]),
+                "-fps_mode",
+                "cfr",
+                "-crf",
+                str(profile["ffmpeg_crf"]),
+                "-preset",
+                str(profile["ffmpeg_preset"]),
+                "-g",
+                str(profile["gop"]),
+                "-keyint_min",
+                str(profile["gop"]),
+                "-sc_threshold",
+                "0",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "tv",
+                "-video_track_timescale",
+                str(profile["timescale"]),
+                "-an",
+                "-movflags",
+                "+faststart",
+                str(tmp_mp4),
+            ]
+        )
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"FFmpeg normalization failed (rc={res.returncode}):\n{res.stderr}"
+                )
+            os.replace(tmp_mp4, out_mp4)
+        except BaseException:
+            tmp_mp4.unlink(missing_ok=True)
+            raise
+    finally:
+        if temp_mask_dir is not None:
+            temp_mask_dir.cleanup()
 
     return probe_video_stream(out_mp4)
+
+
+def _call_normalize_video_with_ffmpeg(
+    raw_mp4: Path,
+    out_mp4: Path,
+    *,
+    profile: dict[str, Any],
+    saturation: float,
+    enable_bloom: bool,
+    edge_fade_in_s: float,
+    edge_fade_out_s: float,
+    video_overlays: VideoOverlayManifest | None,
+    workspace: Path,
+    mask_cache_dir: Path,
+) -> StreamSpec:
+    """Dispatch to ``_normalize_video_with_ffmpeg`` preserving legacy monkeypatch compatibility."""
+    fn = _normalize_video_with_ffmpeg
+    v4_kwargs: dict[str, Any] = {
+        "enable_bloom": enable_bloom,
+        "edge_fade_in_s": edge_fade_in_s,
+        "edge_fade_out_s": edge_fade_out_s,
+        "video_overlays": video_overlays,
+        "workspace": workspace,
+        "mask_cache_dir": mask_cache_dir,
+    }
+    try:
+        params = inspect.signature(fn).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        filtered = v4_kwargs if has_var_kw else {k: v for k, v in v4_kwargs.items() if k in params}
+    except (TypeError, ValueError):
+        filtered = v4_kwargs
+    return fn(
+        raw_mp4,
+        out_mp4,
+        profile=profile,
+        saturation=saturation,
+        **filtered,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -685,31 +1056,79 @@ def _scene_needs_asset_build(
     )
     for asset in assets:
         aid = str(asset["asset_id"])
-        if (
-            not (assets_dir / f"{aid}.png").is_file()
-            or not (assets_dir / f"{aid}.anchors.json").is_file()
-        ):
+        producer = str(asset["producer"])
+        anchors_file = assets_dir / f"{aid}.anchors.json"
+        if producer == "html_motion":
+            mp4_file = assets_dir / f"{aid}.mp4"
+            png_ok = (assets_dir / f"{aid}.png").is_file() or (
+                assets_dir / f"{aid}_keyframe.png"
+            ).is_file()
+            if (
+                not mp4_file.is_file()
+                or mp4_file.stat().st_size <= 0
+                or not png_ok
+                or not anchors_file.is_file()
+            ):
+                return True
+        elif not (assets_dir / f"{aid}.png").is_file() or not anchors_file.is_file():
             return True
         rec = indexed_assets.get(aid)
         if not isinstance(rec, dict):
             return True
-        expected_spec_hash = render_assets.compute_asset_spec_hash(
-            {
-                "producer": str(asset["producer"]),
-                "template": asset.get("template"),
-                "spec": dict(asset.get("spec") or {}),
-                "width_px": int(asset.get("width_px", 1200)),
-                "dpr": int(asset.get("dpr", 3)),
-            },
-            template_sha256=render_assets._template_file_hash(
-                str(asset["producer"]), asset.get("template"), t_dir
-            ),
+        expected_spec_hash = render_assets.expected_asset_spec_hash(
+            asset,
+            workspace=workspace,
             symbol_palette=symbol_palette,
-            fonts_sha256=f_hash,
+            templates_dir=t_dir,
+            fonts_hash=f_hash,
         )
         if rec.get("spec_hash") != expected_spec_hash:
             return True
     return False
+
+
+_scene_assets_need_rebuild = _scene_needs_asset_build
+
+
+def _resolve_project_render_defaults(workspace: Path) -> dict[str, Any]:
+    """Read render defaults from ``project.json`` with V4-compatible fallbacks."""
+    defaults: dict[str, Any] = {
+        "math_engine": os.environ.get("CTL_MATH_ENGINE", "typst"),
+        "saturation_boost": 1.30,
+        "enable_ambient_canvas": True,
+        "enable_bloom": False,
+        "scene_edge_fade_s": DEFAULT_EDGE_FADE_S,
+    }
+    project_json = workspace / "project.json"
+    if project_json.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            cfg = load_project_manifest(project_json).config
+            defaults["math_engine"] = str(cfg.math_engine)
+            defaults["saturation_boost"] = float(cfg.saturation_boost)
+            defaults["enable_ambient_canvas"] = bool(cfg.enable_ambient_canvas)
+            defaults["enable_bloom"] = bool(cfg.enable_bloom)
+            defaults["scene_edge_fade_s"] = float(cfg.scene_edge_fade_s)
+    return defaults
+
+
+def _resolve_scene_moods(workspace: Path) -> dict[str, str]:
+    """Map ``scene_id -> music_mood`` from ``director_storyboard.json`` if available."""
+    storyboard_path = workspace / "02_pedagogy" / "director_storyboard.json"
+    moods: dict[str, str] = {}
+    if not storyboard_path.is_file():
+        return moods
+    with contextlib.suppress(OSError, json.JSONDecodeError, ValueError, TypeError):
+        sb = json.loads(storyboard_path.read_text(encoding="utf-8"))
+        for sc in sb.get("scenes") or []:
+            if isinstance(sc, dict) and sc.get("scene_id"):
+                raw_mood = sc.get("music_mood")
+                if isinstance(raw_mood, str) and raw_mood.strip():
+                    moods[str(sc["scene_id"])] = raw_mood.strip()
+    return moods
+
+
+def _resolve_scene_mood(workspace: Path, scene_id: str) -> str:
+    return _resolve_scene_moods(workspace).get(scene_id, "curiosity")
 
 
 def _prebuild_missing_scene_assets(workspace: Path, scene_ids: list[str]) -> list[str]:
@@ -785,18 +1204,24 @@ def render_single_scene(
     scene_id: str,
     *,
     quality: str = "draft",
-    saturation: float = 1.30,
+    saturation: float | None = None,
     skip_qa_sheet: bool = False,
     strict_timing: bool = False,
     force: bool = False,
-    math_engine: str = "typst",
+    math_engine: str | None = None,
     ensure_assets: bool = True,
+    enable_ambient_canvas: bool | None = None,
+    enable_bloom: bool | None = None,
+    edge_fade_in_s: float | None = None,
+    edge_fade_out_s: float | None = None,
+    scene_mood: str | None = None,
 ) -> dict[str, Any]:
     """Render one scene inside its isolated ``.manim_media/<tier>/`` directory.
 
     Writes ONLY per-scene artifacts (MP4, ``render_meta_<tier>.json``, ``render_meta.json``,
-    ``qa_contact_sheet.png``, plus ``geometry_report.json`` and ``actual_beat_offsets.json``
-    via ``LectureScene``). Never mutates ``project.json``.
+    ``qa_contact_sheet.png``, plus ``geometry_report.json``, ``actual_beat_offsets.json``,
+    ``video_overlays.json``, and ``sfx_events.json`` via ``LectureScene``).
+    Never mutates ``project.json``.
     """
     t0 = time.monotonic()
     workspace = Path(workspace_str).resolve()
@@ -815,6 +1240,38 @@ def render_single_scene(
             "error": f"Missing audio manifest: {audio_manifest_path}",
         }
 
+    defaults = _resolve_project_render_defaults(workspace)
+    resolved_math_engine = math_engine if math_engine is not None else defaults["math_engine"]
+    resolved_sat = float(saturation) if saturation is not None else defaults["saturation_boost"]
+    resolved_ambient = (
+        bool(enable_ambient_canvas)
+        if enable_ambient_canvas is not None
+        else defaults["enable_ambient_canvas"]
+    )
+    resolved_bloom = bool(enable_bloom) if enable_bloom is not None else defaults["enable_bloom"]
+    effective_bloom = resolved_bloom and (quality == "final")
+    resolved_fade_in = (
+        float(edge_fade_in_s) if edge_fade_in_s is not None else defaults["scene_edge_fade_s"]
+    )
+    resolved_fade_out = (
+        float(edge_fade_out_s) if edge_fade_out_s is not None else defaults["scene_edge_fade_s"]
+    )
+    if resolved_fade_in < 0.0 or resolved_fade_out < 0.0:
+        return {
+            "ok": False,
+            "scene_id": scene_id,
+            "stage": "config",
+            "error": (
+                f"Edge fade durations must be >= 0.0; got fade_in={resolved_fade_in}, "
+                f"fade_out={resolved_fade_out}."
+            ),
+        }
+    resolved_mood = (
+        scene_mood.strip()
+        if (isinstance(scene_mood, str) and scene_mood.strip())
+        else _resolve_scene_mood(workspace, scene_id)
+    )
+
     # Step 0: Ensure storyboard assets exist if invoked standalone (never mutates project.json)
     if ensure_assets:
         _ensure_scene_assets(workspace, scene_id, update_project=False)
@@ -823,7 +1280,7 @@ def render_single_scene(
     lint_report = lint_scene.lint_file(
         scene_py,
         audio_manifest=audio_manifest_path,
-        math_engine=math_engine,
+        math_engine=resolved_math_engine,
     )
     if not lint_report.passed:
         return {
@@ -836,6 +1293,8 @@ def render_single_scene(
 
     # Step 2: Scene-level SHA-256 cache check (matching schemas.py Node N4 DAG hash)
     code_hash = file_sha256(scene_py)
+    lecture_kit_hash = file_sha256(SCRIPTS_DIR / "lecture_kit.py")
+    audio_manifest_hash = file_sha256(audio_manifest_path)
     asset_index_path = scene_dir / "assets" / "asset_index.json"
     assets_bundle_hash = compute_assets_bundle_hash({})
     if asset_index_path.is_file():
@@ -848,17 +1307,27 @@ def render_single_scene(
         except (OSError, json.JSONDecodeError):
             assets_bundle_hash = file_sha256(asset_index_path)
 
-    render_input_hash = compute_render_input_hash(
-        code_sha256=code_hash,
-        lecture_kit_sha256=file_sha256(SCRIPTS_DIR / "lecture_kit.py"),
-        audio_manifest_sha256=file_sha256(audio_manifest_path),
-        assets_bundle_sha256=assets_bundle_hash,
-        fps=int(profile["fps"]),
-        resolution=(int(profile["width"]), int(profile["height"])),
-        math_engine=math_engine,
-        saturation_boost=saturation,
-        quality=tier_name,  # type: ignore[arg-type]
-    )
+    overlays_path = scene_dir / "video_overlays.json"
+    pre_overlays_sha = file_sha256_or_none(overlays_path) if quality == "final" else None
+
+    def _compute_n4_hash(overlays_sha: str | None) -> str:
+        return compute_render_input_hash(
+            code_sha256=code_hash,
+            lecture_kit_sha256=lecture_kit_hash,
+            audio_manifest_sha256=audio_manifest_hash,
+            assets_bundle_sha256=assets_bundle_hash,
+            fps=int(profile["fps"]),
+            resolution=(int(profile["width"]), int(profile["height"])),
+            math_engine=resolved_math_engine,
+            saturation_boost=resolved_sat,
+            quality=tier_name,  # type: ignore[arg-type]
+            enable_ambient_canvas=resolved_ambient,
+            enable_bloom=effective_bloom,
+            scene_edge_fade_s=(resolved_fade_in, resolved_fade_out),
+            video_overlays_sha256=overlays_sha,
+        )
+
+    render_input_hash = _compute_n4_hash(pre_overlays_sha)
 
     out_mp4 = scene_dir / str(profile["mp4_name"])
     tier_meta_path = _tier_render_meta_path(scene_dir, quality)
@@ -905,7 +1374,10 @@ def render_single_scene(
     env["CTL_AUDIO_MANIFEST"] = str(audio_manifest_path)
     env["CTL_SCENE_DIR"] = str(scene_dir)
     env["CTL_PLUGIN_ROOT"] = str(resolve_plugin_root())
-    env["CTL_MATH_ENGINE"] = math_engine
+    env["CTL_MATH_ENGINE"] = resolved_math_engine
+    env["CTL_AMBIENT_CANVAS"] = "1" if resolved_ambient else "0"
+    env["CTL_SCENE_MOOD"] = resolved_mood
+    env["CTL_RENDER_QUALITY"] = quality
 
     manim_cmd = [
         sys.executable,
@@ -937,9 +1409,11 @@ def render_single_scene(
         scene_class,
     ]
     # Remove stale per-render sidecars immediately before Manim executes so prior-run
-    # geometry violations or cross-tier beat offsets can never leak into this render.
+    # geometry violations, beat offsets, video overlay slots, or SFX cues can never leak.
     (scene_dir / "geometry_report.json").unlink(missing_ok=True)
     (scene_dir / "actual_beat_offsets.json").unlink(missing_ok=True)
+    overlays_path.unlink(missing_ok=True)
+    (scene_dir / "sfx_events.json").unlink(missing_ok=True)
     try:
         proc = subprocess.run(
             manim_cmd,
@@ -973,14 +1447,28 @@ def render_single_scene(
             payload["docstring_hint"] = hint
         return payload
 
-    # Step 4: Single-pass FFmpeg color grade + canonical H.264 stream normalization
+    # Step 4: Single-pass FFmpeg color grade, optional bloom, overlays & canonical H.264 encode
     try:
+        video_overlays_manifest: VideoOverlayManifest | None = None
+        if quality == "final" and overlays_path.is_file():
+            parsed_overlays = VideoOverlayManifest.model_validate_json(
+                overlays_path.read_text(encoding="utf-8")
+            )
+            if parsed_overlays.overlays:
+                video_overlays_manifest = parsed_overlays
+
         raw_mp4 = _find_manim_intermediate_mp4(media_dir, scene_class)
-        stream_spec = _normalize_video_with_ffmpeg(
+        stream_spec = _call_normalize_video_with_ffmpeg(
             raw_mp4,
             out_mp4,
             profile=profile,
-            saturation=saturation,
+            saturation=resolved_sat,
+            enable_bloom=effective_bloom,
+            edge_fade_in_s=resolved_fade_in,
+            edge_fade_out_s=resolved_fade_out,
+            video_overlays=video_overlays_manifest,
+            workspace=workspace,
+            mask_cache_dir=media_dir / "_overlay_masks",
         )
         raw_mp4.unlink(missing_ok=True)
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
@@ -990,6 +1478,12 @@ def render_single_scene(
             "stage": "ffmpeg_normalize",
             "error": str(exc),
         }
+
+    # Re-sync render_input_hash with newly written video_overlays.json (if any) so the next
+    # identical run hits the scene-level cache cleanly.
+    post_overlays_sha = file_sha256_or_none(overlays_path) if quality == "final" else None
+    if post_overlays_sha != pre_overlays_sha:
+        render_input_hash = _compute_n4_hash(post_overlays_sha)
 
     # Step 5: Read geometry_report.json & actual_beat_offsets.json
     geo_path = scene_dir / "geometry_report.json"
@@ -1044,7 +1538,7 @@ def render_single_scene(
         render_input_hash=render_input_hash,
         mp4_sha256=file_sha256(out_mp4),
         color_graded=True,
-        saturation=round(float(saturation), 2),
+        saturation=round(float(resolved_sat), 2),
         stream_spec=stream_spec,
         geometry_passed=bool(geo_report.get("passed", True)),
         geometry_error_count=int(geo_report.get("error_count", 0)),
@@ -1134,10 +1628,14 @@ def render_scenes_batch(
     scenes_arg: str = "all",
     quality: str = "draft",
     workers: int | None = None,
-    saturation: float = 1.30,
+    saturation: float | None = None,
     skip_qa_sheet: bool = False,
     strict_timing: bool = False,
     force: bool = False,
+    enable_ambient_canvas: bool | None = None,
+    enable_bloom: bool | None = None,
+    edge_fade_in_s: float | None = None,
+    edge_fade_out_s: float | None = None,
 ) -> dict[str, Any]:
     """Render one or more scenes concurrently, atomically merging results into ``project.json``."""
     ws = workspace.resolve()
@@ -1148,14 +1646,27 @@ def render_scenes_batch(
     if not scene_ids:
         raise ValueError(f"No scenes resolved for --scenes {scenes_arg!r} in {ws}")
 
-    math_engine = os.environ.get("CTL_MATH_ENGINE", "typst")
-    project_json = ws / "project.json"
-    if project_json.is_file():
-        try:
-            proj = load_project_manifest(project_json)
-            math_engine = proj.config.math_engine
-        except (OSError, ValueError):
-            math_engine = os.environ.get("CTL_MATH_ENGINE", "typst")
+    defaults = _resolve_project_render_defaults(ws)
+    math_engine = defaults["math_engine"]
+    resolved_sat = float(saturation) if saturation is not None else defaults["saturation_boost"]
+    resolved_ambient = (
+        bool(enable_ambient_canvas)
+        if enable_ambient_canvas is not None
+        else defaults["enable_ambient_canvas"]
+    )
+    resolved_bloom = bool(enable_bloom) if enable_bloom is not None else defaults["enable_bloom"]
+    resolved_fade_in = (
+        float(edge_fade_in_s) if edge_fade_in_s is not None else defaults["scene_edge_fade_s"]
+    )
+    resolved_fade_out = (
+        float(edge_fade_out_s) if edge_fade_out_s is not None else defaults["scene_edge_fade_s"]
+    )
+    if resolved_fade_in < 0.0 or resolved_fade_out < 0.0:
+        raise ValueError(
+            f"Edge fade durations must be >= 0.0; got fade_in={resolved_fade_in}, "
+            f"fade_out={resolved_fade_out}."
+        )
+    scene_moods = _resolve_scene_moods(ws)
 
     # Pre-build missing/stale storyboard assets once in the parent process before spawning
     # workers (single browser launch, atomic parent-only project.json update).
@@ -1171,12 +1682,17 @@ def render_scenes_batch(
                 str(ws),
                 sid,
                 quality=quality,
-                saturation=saturation,
+                saturation=resolved_sat,
                 skip_qa_sheet=skip_qa_sheet,
                 strict_timing=strict_timing,
                 force=force,
                 math_engine=math_engine,
                 ensure_assets=False,
+                enable_ambient_canvas=resolved_ambient,
+                enable_bloom=resolved_bloom,
+                edge_fade_in_s=resolved_fade_in,
+                edge_fade_out_s=resolved_fade_out,
+                scene_mood=scene_moods.get(sid, "curiosity"),
             )
             results.append(res)
             _merge_render_meta_into_project(ws, [res])
@@ -1191,12 +1707,17 @@ def render_scenes_batch(
                     str(ws),
                     sid,
                     quality=quality,
-                    saturation=saturation,
+                    saturation=resolved_sat,
                     skip_qa_sheet=skip_qa_sheet,
                     strict_timing=strict_timing,
                     force=force,
                     math_engine=math_engine,
                     ensure_assets=False,
+                    enable_ambient_canvas=resolved_ambient,
+                    enable_bloom=resolved_bloom,
+                    edge_fade_in_s=resolved_fade_in,
+                    edge_fade_out_s=resolved_fade_out,
+                    scene_mood=scene_moods.get(sid, "curiosity"),
                 ): sid
                 for sid in scene_ids
             }
@@ -1229,7 +1750,10 @@ def render_scenes_batch(
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="render_scene.py",
-        description="Render ManimCE v0.22.1 lecture scenes with isolated caches, eq=saturation=1.30, and 3x3 QA sheets.",
+        description=(
+            "Render ManimCE v0.22.1 lecture scenes with isolated caches, single-pass "
+            "V4 Step 4 FFmpeg post-production, and 3x3 QA sheets."
+        ),
     )
     parser.add_argument(
         "--workspace", type=Path, required=True, help="Chapter workspace directory."
@@ -1254,8 +1778,62 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--saturation",
         type=float,
-        default=1.30,
-        help="FFmpeg eq=saturation multiplier (default: 1.30).",
+        default=None,
+        help="FFmpeg eq=saturation multiplier (default: project.config.saturation_boost / 1.30).",
+    )
+
+    bloom_grp = parser.add_mutually_exclusive_group()
+    bloom_grp.add_argument(
+        "--enable-bloom",
+        "--bloom",
+        action="store_true",
+        dest="enable_bloom",
+        default=None,
+        help="Enable opt-in final-only planar-RGB soft optical bloom.",
+    )
+    bloom_grp.add_argument(
+        "--no-bloom",
+        action="store_false",
+        dest="enable_bloom",
+        help="Disable planar-RGB optical bloom (overrides project.config.enable_bloom).",
+    )
+
+    ambient_grp = parser.add_mutually_exclusive_group()
+    ambient_grp.add_argument(
+        "--ambient-canvas",
+        "--enable-ambient-canvas",
+        action="store_true",
+        dest="enable_ambient_canvas",
+        default=None,
+        help="Enable obsidian ambient canvas backdrop (default: project.config.enable_ambient_canvas).",
+    )
+    ambient_grp.add_argument(
+        "--no-ambient-canvas",
+        action="store_false",
+        dest="enable_ambient_canvas",
+        help="Disable obsidian ambient canvas backdrop (fallback to #000000).",
+    )
+
+    parser.add_argument(
+        "--edge-dip-s",
+        type=float,
+        default=None,
+        help=(
+            "Symmetric #030509 edge dip fade-in/out duration in seconds "
+            "(default: project.config.scene_edge_fade_s / 0.30; 0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--edge-fade-in",
+        type=float,
+        default=None,
+        help="Override #030509 edge fade-in duration in seconds.",
+    )
+    parser.add_argument(
+        "--edge-fade-out",
+        type=float,
+        default=None,
+        help="Override #030509 edge fade-out duration in seconds.",
     )
     parser.add_argument(
         "--skip-qa-sheet",
@@ -1275,6 +1853,8 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    edge_fade_in = args.edge_fade_in if args.edge_fade_in is not None else args.edge_dip_s
+    edge_fade_out = args.edge_fade_out if args.edge_fade_out is not None else args.edge_dip_s
     try:
         summary = render_scenes_batch(
             args.workspace,
@@ -1285,6 +1865,10 @@ def main(argv: list[str] | None = None) -> int:
             skip_qa_sheet=args.skip_qa_sheet,
             strict_timing=args.strict_timing,
             force=args.force,
+            enable_ambient_canvas=args.enable_ambient_canvas,
+            enable_bloom=args.enable_bloom,
+            edge_fade_in_s=edge_fade_in,
+            edge_fade_out_s=edge_fade_out,
         )
     except (OSError, ValueError, RuntimeError) as exc:
         if args.as_json:
