@@ -19,12 +19,14 @@ import os
 import re
 import shutil
 import sys
+import tempfile
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -414,32 +416,41 @@ def analyze_page_quality(
     return round(blur_score, 3), round(glare_fraction, 5), warnings
 
 
-def _render_pdf_pages(pdf_path: Path, pdf_dpi: int) -> list[Image.Image]:
-    """Rasterize every page of a PDF to RGB PIL images via ``pypdfium2`` (<= 2400 px)."""
+def _render_pdf_pages(pdf_path: Path, pdf_dpi: int) -> Iterator[Image.Image]:
+    """Stream-rasterize every page of a PDF to RGB PIL images via ``pypdfium2`` (<= 2400 px)."""
     import pypdfium2 as pdfium
 
-    doc = pdfium.PdfDocument(str(pdf_path))
-    pages: list[Image.Image] = []
+    try:
+        doc = pdfium.PdfDocument(str(pdf_path))
+    except Exception as exc:
+        raise PrepInputError(f"Failed to open PDF {pdf_path.name}: {exc}") from exc
+
     try:
         for idx in range(len(doc)):
-            page = doc[idx]
             try:
-                page_w_pt, page_h_pt = page.get_size()
-                scale = pdf_dpi / 72.0
-                max_dim_pt = max(float(page_w_pt), float(page_h_pt), 1.0)
-                if max_dim_pt * scale > 2400.0:
-                    scale = 2400.0 / max_dim_pt
-                bitmap = page.render(scale=scale)
+                page = doc[idx]
                 try:
-                    img = bitmap.to_pil().convert("RGB")
+                    page_w_pt, page_h_pt = page.get_size()
+                    scale = pdf_dpi / 72.0
+                    max_dim_pt = max(float(page_w_pt), float(page_h_pt), 1.0)
+                    if max_dim_pt * scale > 2400.0:
+                        scale = 2400.0 / max_dim_pt
+                    bitmap = page.render(scale=scale)
+                    try:
+                        img = bitmap.to_pil().convert("RGB")
+                    finally:
+                        bitmap.close()
                 finally:
-                    bitmap.close()
-                pages.append(img)
-            finally:
-                page.close()
+                    page.close()
+            except PrepInputError:
+                raise
+            except Exception as exc:
+                raise PrepInputError(
+                    f"Failed to render page {idx + 1} of PDF {pdf_path.name}: {exc}"
+                ) from exc
+            yield img
     finally:
         doc.close()
-    return pages
 
 
 def _save_png_atomic(img: Image.Image, target: Path) -> None:
@@ -460,6 +471,7 @@ def _load_or_init_manifest(
     chapter_id: str | None,
     chapter_title: str | None,
 ) -> ProjectManifest:
+    workspace = workspace.resolve()
     project_path = workspace / "project.json"
     if project_path.is_file():
         return load_project_manifest(project_path)
@@ -499,6 +511,7 @@ def prep_photos(
     if no_split and force_split:
         raise PrepInputError("Cannot specify both --no-split and --force-split.")
 
+    workspace = workspace.resolve()
     source_files = discover_input_files(inputs)
     _ensure_heif_support(source_files)
 
@@ -542,76 +555,111 @@ def prep_photos(
         except (OSError, ValueError):
             pass
 
-    # Clean old normalized page PNGs before writing fresh outputs
-    for stale_png in norm_dir.glob("p*.png"):
-        stale_png.unlink(missing_ok=True)
-
     page_entries: list[PrepPageEntry] = []
     all_warnings: list[QualityWarning] = []
     spreads_split = 0
     src_seq = 0
     norm_page_index = 0
 
-    for raw_file in staged_files:
-        raw_rel = f"inputs/raw/{raw_file.name}"
-        is_pdf = raw_file.suffix.lower() in PDF_EXTENSIONS
+    # Non-destructive staging: decode & write all pages to a same-filesystem temp dir first;
+    # commit replacements and prune stale leftover p*.png ONLY after every input decodes cleanly.
+    with tempfile.TemporaryDirectory(prefix=".prep_stage_", dir=norm_dir) as stage_dir_str:
+        stage_dir = Path(stage_dir_str)
+        staged_outputs: list[tuple[Path, Path]] = []
 
-        if is_pdf:
-            images = _render_pdf_pages(raw_file, pdf_dpi=pdf_dpi)
-        else:
-            with Image.open(raw_file) as opened:
-                images = [ImageOps.exif_transpose(opened).convert("RGB")]
+        for raw_file in staged_files:
+            raw_rel = f"inputs/raw/{raw_file.name}"
+            is_pdf = raw_file.suffix.lower() in PDF_EXTENSIONS
 
-        for img in images:
-            src_seq += 1
-            width, height = img.size
-            orig_ar = round(width / max(1, height), 4)
-            should_split = (orig_ar >= spread_aspect and not is_pdf and not no_split) or force_split
-
-            crops: list[tuple[Literal["single", "left", "right"], Image.Image]]
-            if should_split and width >= 64:
-                rgb_full = np.asarray(img)
-                x_split = find_spine_gutter_x(rgb_full)
-                overlap_px = max(16, round(width * overlap_pct))
-                left_end = min(width, x_split + overlap_px)
-                right_start = max(0, x_split - overlap_px)
-                left_img = img.crop((0, 0, left_end, height))
-                right_img = img.crop((right_start, 0, width, height))
-                crops = [("left", left_img), ("right", right_img)]
-                spreads_split += 1
+            images: Iterator[Image.Image]
+            if is_pdf:
+                images = _render_pdf_pages(raw_file, pdf_dpi=pdf_dpi)
             else:
-                crops = [("single", img)]
+                try:
+                    with Image.open(raw_file) as opened:
+                        raster_img = ImageOps.exif_transpose(opened).convert("RGB")
+                except (
+                    UnidentifiedImageError,
+                    Image.DecompressionBombError,
+                    OSError,
+                    ValueError,
+                ) as exc:
+                    raise PrepInputError(f"Failed to decode image {raw_file.name}: {exc}") from exc
+                images = iter((raster_img,))
 
-            for side, crop_img in crops:
-                norm_page_index += 1
-                filename = f"p{src_seq:03d}_{side}.png"
-                rel_path = f"inputs/normalized/{filename}"
-                out_path = norm_dir / filename
-                _save_png_atomic(crop_img, out_path)
+            for img in images:
+                try:
+                    src_seq += 1
+                    width, height = img.size
+                    orig_ar = round(width / max(1, height), 4)
+                    should_split = (
+                        orig_ar >= spread_aspect and not is_pdf and not no_split
+                    ) or force_split
 
-                rgb_crop = np.asarray(crop_img)
-                blur_score, glare_fraction, page_warnings = analyze_page_quality(
-                    rgb_crop,
-                    page_rel_path=rel_path,
-                    spread_side=side,
-                )
-                all_warnings.extend(page_warnings)
+                    crops: list[tuple[Literal["single", "left", "right"], Image.Image]]
+                    if should_split and width >= 64:
+                        rgb_full = np.asarray(img)
+                        x_split = find_spine_gutter_x(rgb_full)
+                        overlap_px = max(16, round(width * overlap_pct))
+                        left_end = min(width, x_split + overlap_px)
+                        right_start = max(0, x_split - overlap_px)
+                        left_img = img.crop((0, 0, left_end, height))
+                        right_img = img.crop((right_start, 0, width, height))
+                        crops = [("left", left_img), ("right", right_img)]
+                        spreads_split += 1
+                    else:
+                        crops = [("single", img)]
 
-                crop_w, crop_h = crop_img.size
-                page_entries.append(
-                    PrepPageEntry(
-                        page_index=norm_page_index,
-                        normalized_path=rel_path,
-                        source_raw_file=raw_rel,
-                        spread_side=side,
-                        width_px=crop_w,
-                        height_px=crop_h,
-                        original_aspect_ratio=orig_ar,
-                        blur_score=blur_score,
-                        glare_fraction=glare_fraction,
-                        warnings=page_warnings,
-                    )
-                )
+                    for side, crop_img in crops:
+                        try:
+                            norm_page_index += 1
+                            filename = f"p{src_seq:03d}_{side}.png"
+                            rel_path = f"inputs/normalized/{filename}"
+                            staged_path = stage_dir / filename
+                            out_path = norm_dir / filename
+                            crop_img.save(staged_path, format="PNG", compress_level=6)
+                            staged_outputs.append((staged_path, out_path))
+
+                            rgb_crop = np.asarray(crop_img)
+                            blur_score, glare_fraction, page_warnings = analyze_page_quality(
+                                rgb_crop,
+                                page_rel_path=rel_path,
+                                spread_side=side,
+                            )
+                            all_warnings.extend(page_warnings)
+
+                            crop_w, crop_h = crop_img.size
+                            page_entries.append(
+                                PrepPageEntry(
+                                    page_index=norm_page_index,
+                                    normalized_path=rel_path,
+                                    source_raw_file=raw_rel,
+                                    spread_side=side,
+                                    width_px=crop_w,
+                                    height_px=crop_h,
+                                    original_aspect_ratio=orig_ar,
+                                    blur_score=blur_score,
+                                    glare_fraction=glare_fraction,
+                                    warnings=page_warnings,
+                                )
+                            )
+                        finally:
+                            if crop_img is not img:
+                                crop_img.close()
+                finally:
+                    img.close()
+
+        if not page_entries:
+            raise PrepInputError("No pages could be decoded from --inputs.")
+
+        written_names: set[str] = set()
+        for staged_path, out_path in staged_outputs:
+            os.replace(staged_path, out_path)
+            written_names.add(out_path.name)
+
+        for stale_png in norm_dir.glob("p*.png"):
+            if stale_png.name not in written_names:
+                stale_png.unlink(missing_ok=True)
 
     has_critical = any(w.severity == "critical" for w in all_warnings)
     report = PrepReport(

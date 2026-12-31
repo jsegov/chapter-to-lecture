@@ -25,6 +25,7 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -54,6 +55,7 @@ FPS = 30
 MUSIC_SAMPLE_RATE = 48_000
 MUSIC_CHANNELS = 2
 SAMPLES_PER_FRAME = MUSIC_SAMPLE_RATE // FPS  # 1600 exact
+MAX_CROSSFADE_LOOP_COPIES = 16
 LYRIA_MODEL = "lyria-4"
 LYRIA_TIMEOUT_MS = 300_000
 LYRIA_COST_PER_TRACK_USD = 0.10
@@ -218,7 +220,8 @@ def _is_valid_cached_stem(path: Path) -> bool:
     if not path.is_file() or path.stat().st_size < 44:
         return False
     try:
-        header = path.read_bytes()[:12]
+        with path.open("rb") as fh:
+            header = fh.read(12)
         if header[:4] != b"RIFF" or header[8:12] != b"WAVE":
             return False
         sr, ch, dur = _probe_wav_info(path)
@@ -372,14 +375,17 @@ def _write_music_manifest(cache_dir: Path, stem_paths: dict[str, Path]) -> Path:
     for mood in MOOD_STEMS:
         p = stem_paths[mood]
         if p.is_file():
-            sr, ch, dur = _probe_wav_info(p)
-            stems_meta[mood] = {
-                "file": p.name,
-                "sha256": schemas.file_sha256(p),
-                "duration_s": round(dur, 6),
-                "sample_rate": sr,
-                "channels": ch,
-            }
+            try:
+                sr, ch, dur = _probe_wav_info(p)
+                stems_meta[mood] = {
+                    "file": p.name,
+                    "sha256": schemas.file_sha256(p),
+                    "duration_s": round(dur, 6),
+                    "sample_rate": sr,
+                    "channels": ch,
+                }
+            except (OSError, wave.Error, EOFError, ValueError) as exc:
+                logger.warning("Skipping corrupt/unreadable cached stem %s: %s", p, exc)
     manifest = {
         "schema_version": "1.0",
         "model": LYRIA_MODEL,
@@ -435,10 +441,17 @@ def resolve_scene_frames_and_moods(
         if frames is None:
             manifest_path = workspace / "03_audio" / f"{sid}_audio_manifest.json"
             if manifest_path.is_file():
-                manifest = schemas.SceneAudioManifest.model_validate_json(
-                    manifest_path.read_text(encoding="utf-8")
-                )
-                frames = manifest.total_frames
+                try:
+                    manifest = schemas.SceneAudioManifest.model_validate_json(
+                        manifest_path.read_text(encoding="utf-8")
+                    )
+                    frames = manifest.total_frames
+                except (OSError, ValueError, ValidationError) as exc:
+                    logger.warning(
+                        "Ignoring unreadable %s_audio_manifest.json: %s",
+                        sid,
+                        exc,
+                    )
 
         # Priority 4: storyboard estimated_duration_sec
         if frames is None:
@@ -500,14 +513,50 @@ def _render_looped_stem_segment(
         subprocess.run(cmd, check=True, capture_output=True)
         return
 
+    if stem_dur <= 0.0:
+        raise ValueError(f"Music stem has non-positive duration ({stem_dur}s): {stem_path}")
+
     # Loop stem onto itself via equal-power qsin acrossfade (4.0s default, clamped for short stems)
-    loop_fade = 4.0 if stem_dur >= 8.5 else max(0.2, min(4.0, stem_dur * 0.25))
-    effective_step = max(0.2, stem_dur - loop_fade)
+    loop_fade = 4.0 if stem_dur >= 8.5 else min(4.0, stem_dur * 0.25)
+    effective_step = max(0.05, stem_dur - loop_fade)
     copies = 1
     covered = stem_dur
     while covered < target_duration_s + 0.5:
         copies += 1
         covered += effective_step
+        if copies > MAX_CROSSFADE_LOOP_COPIES:
+            break
+
+    # Prevent EMFILE (FD exhaustion) when looping a short stem across a long span:
+    # use a single FFmpeg input with -stream_loop instead of opening hundreds of -i FDs.
+    if copies > MAX_CROSSFADE_LOOP_COPIES or loop_fade < 0.01:
+        extra_loops = max(1, math.ceil((target_duration_s + 0.5) / stem_dur))
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-stream_loop",
+            str(extra_loops),
+            "-i",
+            str(stem_path),
+            "-af",
+            (
+                f"aresample={MUSIC_SAMPLE_RATE},"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"apad,atrim=end_sample={target_samples}"
+            ),
+            "-c:a",
+            "pcm_s24le",
+            "-ar",
+            str(MUSIC_SAMPLE_RATE),
+            "-ac",
+            str(MUSIC_CHANNELS),
+            str(out_path),
+        ]
+        subprocess.run(cmd, check=True, capture_output=True)
+        return
 
     inputs: list[str] = []
     for _ in range(copies):
@@ -594,7 +643,7 @@ def build_music_bed_filter_and_stitch(
     total_duration_s = total_samples / float(MUSIC_SAMPLE_RATE)
 
     # Determine pairwise crossfade durations: 5.0s between music moods (2.0s into/out of "none"),
-    # clamped gracefully only when an adjacent span is very short.
+    # clamped gracefully for short spans (falling back to concat when d < 0.01s).
     crossfades: list[float] = []
     for i in range(len(spans) - 1):
         left = spans[i]
@@ -604,7 +653,8 @@ def build_music_bed_filter_and_stitch(
         if min_span >= base_d + 0.2:
             d = base_d
         else:
-            d = round(max(0.1, min(base_d, min_span * 0.45)), 4)
+            raw_d = round(min(base_d, min_span * 0.40), 4)
+            d = 0.0 if raw_d < 0.01 else raw_d
         crossfades.append(d)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -638,9 +688,12 @@ def build_music_bed_filter_and_stitch(
         for idx in range(1, len(seg_paths)):
             d = crossfades[idx - 1]
             nxt_label = f"xf{idx}"
-            filter_parts.append(
-                f"[{prev_label}][p{idx}]acrossfade=d={d:.4f}:c1=qsin:c2=qsin[{nxt_label}]"
-            )
+            if d < 0.01:
+                filter_parts.append(f"[{prev_label}][p{idx}]concat=n=2:v=0:a=1[{nxt_label}]")
+            else:
+                filter_parts.append(
+                    f"[{prev_label}][p{idx}]acrossfade=d={d:.4f}:c1=qsin:c2=qsin[{nxt_label}]"
+                )
             prev_label = nxt_label
 
         fade_in_d = min(1.5, total_duration_s * 0.2)

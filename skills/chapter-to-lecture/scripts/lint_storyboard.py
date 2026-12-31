@@ -53,7 +53,7 @@ _ANY_ANGLE_TAG_RE = re.compile(r"<[^<>]+>")
 _CAPTION_LEAK_TAG_RE = re.compile(r"</?[a-zA-Z][^<>]*>")
 _LATEX_CMD_RE = re.compile(r"\\[A-Za-z]+")
 _RAW_MATH_SYNTAX_RE = re.compile(r"[\$\{\}\^]|_[A-Za-z0-9]")
-_UNICODE_MATH_RE = re.compile(r"[∫∑∏√∇∂∀∃∈≤≥≠≈∞±×÷→←↔κλσθαβγμπαΩℝℕℤℚℂ]")
+_UNICODE_MATH_RE = re.compile(r"[∫∑∏√∇∂∀∃∈≤≥≠≈∞±×÷→←↔ℝℕℤℚℂ\u0370-\u03ff\u1f00-\u1fff]")
 _LITERAL_SYNTAX_PROSE_RE = re.compile(
     r"\b(backslash|open paren|close paren|superscript|subscript)\b", re.IGNORECASE
 )
@@ -1732,38 +1732,7 @@ def _check_l11_standalone_self_containment(
             asset_surface = f"asset[{asset.asset_id!r}].spec"
             if asset.producer == "html_card":
                 _scan_title_or_card_body(body_text, surface=asset_surface, scene_id=scene.scene_id)
-            elif asset.producer == "d2_diagram":
-                _scan_l11_pattern(
-                    findings,
-                    _L11_HANDOUT_SHEET_RE,
-                    body_text,
-                    sub_rule="L11a",
-                    severity="ERROR",
-                    surface=asset_surface,
-                    detail="Banned handout/sheet mention",
-                    scene_id=scene.scene_id,
-                )
-                _scan_l11_pattern(
-                    findings,
-                    _L11_FIG_TABLE_RE,
-                    body_text,
-                    sub_rule="L11d",
-                    severity="ERROR",
-                    surface=asset_surface,
-                    detail="Book-internal figure/table/section numbering leak",
-                    scene_id=scene.scene_id,
-                )
-                _scan_l11_pattern(
-                    findings,
-                    _L11_VISUAL_BANNER_RE,
-                    body_text,
-                    sub_rule="L11e",
-                    severity="ERROR",
-                    surface=asset_surface,
-                    detail="Visual banner/header/badge leak",
-                    scene_id=scene.scene_id,
-                )
-            elif asset.producer == "mpl_chart":
+            elif asset.producer in ("d2_diagram", "mpl_chart"):
                 _scan_l11_pattern(
                     findings,
                     _L11_HANDOUT_SHEET_RE,
@@ -2053,7 +2022,7 @@ def lint_workspace(
 
     try:
         raw_data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return 2, None, f"Failed to read/parse storyboard JSON: {exc}"
 
     report = lint_storyboard_data(raw_data, workspace=workspace, strict=strict)

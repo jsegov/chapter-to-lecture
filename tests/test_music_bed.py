@@ -376,3 +376,150 @@ def test_act0_stage_setting_mood_and_interactions_error_exit(
     assert rc == music_bed.EXIT_RUNTIME_ERROR
     captured = capsys.readouterr()
     assert "GEMINI API ERROR" in captured.err
+
+
+def test_is_valid_cached_stem_reads_only_header_without_read_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stem_path = tmp_path / "curiosity.wav"
+    stem_path.write_bytes(make_48k_stereo_wav_bytes(1.0, freq_hz=220.0))
+
+    bad_path = tmp_path / "bad.wav"
+    bad_path.write_bytes(b"NOT_A_RIFF_HEADER" + b"\x00" * 64)
+
+    def _forbid_read_bytes(self: Path) -> bytes:
+        raise AssertionError(f"read_bytes() must not be called on {self}")
+
+    monkeypatch.setattr(Path, "read_bytes", _forbid_read_bytes)
+
+    assert music_bed._is_valid_cached_stem(stem_path) is True
+    assert music_bed._is_valid_cached_stem(bad_path) is False
+
+
+def test_ultra_short_spans_acrossfade_and_concat_fallback_real_ffmpeg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stem_a = tmp_path / "curiosity.wav"
+    stem_b = tmp_path / "build.wav"
+    stem_a.write_bytes(make_48k_stereo_wav_bytes(2.0, freq_hz=220.0))
+    stem_b.write_bytes(make_48k_stereo_wav_bytes(2.0, freq_hz=293.66))
+
+    # 1. Ultra-short span < 0.1s (1 frame = 0.0333s) must NOT enforce 0.1s acrossfade floor
+    out_short = tmp_path / "bed_short.wav"
+    spans_short = [
+        music_bed.MoodSpan(mood="curiosity", frames=1),  # 0.0333s
+        music_bed.MoodSpan(mood="build", frames=2),  # 0.0667s
+    ]
+    total_samples, crossfades = music_bed.build_music_bed_filter_and_stitch(
+        spans_short,
+        {"curiosity": stem_a, "build": stem_b},
+        out_short,
+    )
+    assert total_samples == 3 * 1600
+    assert len(crossfades) == 1
+    assert 0.01 <= crossfades[0] < 0.02  # min_span * 0.40 = 0.0133s
+    probe = json.loads(
+        subprocess.check_output(
+            ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(out_short)],
+            text=True,
+        )
+    )
+    assert int(probe["streams"][0]["duration_ts"]) == 3 * 1600
+
+    # 2. Sub-10ms crossfade (min_span * 0.40 < 0.01) falls back cleanly to concat=n=2:v=0:a=1
+    observed_cmds: list[list[str]] = []
+    real_run = music_bed.subprocess.run
+
+    def _spy_run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        observed_cmds.append(list(cmd))
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(music_bed.subprocess, "run", _spy_run)
+    monkeypatch.setattr(music_bed, "FPS", 100)
+    monkeypatch.setattr(music_bed, "SAMPLES_PER_FRAME", music_bed.MUSIC_SAMPLE_RATE // 100)
+
+    out_concat = tmp_path / "bed_concat.wav"
+    spans_tiny = [
+        music_bed.MoodSpan(mood="curiosity", frames=1),  # 0.01s -> 0.01 * 0.40 = 0.004 < 0.01
+        music_bed.MoodSpan(mood="build", frames=50),  # 0.50s
+    ]
+    total_tiny, xf_tiny = music_bed.build_music_bed_filter_and_stitch(
+        spans_tiny,
+        {"curiosity": stem_a, "build": stem_b},
+        out_concat,
+    )
+    assert xf_tiny == [0.0]
+    assert total_tiny == 51 * (music_bed.MUSIC_SAMPLE_RATE // 100)
+    stitch_cmd = observed_cmds[-1]
+    fc_idx = stitch_cmd.index("-filter_complex")
+    assert "concat=n=2:v=0:a=1" in stitch_cmd[fc_idx + 1]
+    assert "acrossfade" not in stitch_cmd[fc_idx + 1]
+    probe_concat = json.loads(
+        subprocess.check_output(
+            ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(out_concat)],
+            text=True,
+        )
+    )
+    assert int(probe_concat["streams"][0]["duration_ts"]) == total_tiny
+
+
+def test_short_stem_long_span_uses_stream_loop_single_fd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 0.6s stem stretched over 15.0s would open ~35 -i FDs without the -stream_loop guard
+    stem_path = tmp_path / "short_stem.wav"
+    stem_path.write_bytes(make_48k_stereo_wav_bytes(0.6, freq_hz=220.0))
+    out_seg = tmp_path / "looped.wav"
+
+    captured_cmds: list[list[str]] = []
+    real_run = music_bed.subprocess.run
+
+    def _spy_run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        captured_cmds.append(list(cmd))
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(music_bed.subprocess, "run", _spy_run)
+
+    music_bed._render_looped_stem_segment(stem_path, 15.0, out_seg)
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert "-stream_loop" in cmd
+    assert cmd.count("-i") == 1  # single FD, zero EMFILE risk
+
+    probe = json.loads(
+        subprocess.check_output(
+            ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(out_seg)],
+            text=True,
+        )
+    )
+    assert int(probe["streams"][0]["duration_ts"]) == 15 * 48_000
+
+
+def test_corrupt_unused_stem_manifest_and_corrupt_priority3_audio_manifest(
+    tmp_path: Path,
+) -> None:
+    # 1. Corrupt unused stem in cache_dir must NOT crash _write_music_manifest
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    good_stem = cache_dir / "curiosity.wav"
+    good_stem.write_bytes(make_48k_stereo_wav_bytes(1.0, freq_hz=220.0))
+    corrupt_stem = cache_dir / "resolution.wav"
+    corrupt_stem.write_bytes(b"RIFF\x00\x00\x00\x00WAVEcorrupt_junk")
+
+    stem_paths = {mood: cache_dir / f"{mood}.wav" for mood in music_bed.MOOD_STEMS}
+    manifest_path = music_bed._write_music_manifest(cache_dir, stem_paths)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert "curiosity" in manifest["stems"]
+    assert "resolution" not in manifest["stems"]
+
+    # 2. Corrupt Priority 3 <scene_id>_audio_manifest.json falls back gracefully to Priority 4
+    ws = make_two_act_workspace(tmp_path)
+    sb = schemas.DirectorStoryboard.model_validate_json(
+        (ws / "02_pedagogy" / "director_storyboard.json").read_text(encoding="utf-8")
+    )
+    bad_audio_manifest = ws / "03_audio" / "scene_01_hook_audio_manifest.json"
+    bad_audio_manifest.parent.mkdir(parents=True, exist_ok=True)
+    bad_audio_manifest.write_text("{corrupt json", encoding="utf-8")
+
+    rows = music_bed.resolve_scene_frames_and_moods(ws, sb)
+    assert rows[0] == ("scene_01_hook", 180, "curiosity")  # 6.0s * 30fps fallback

@@ -114,12 +114,16 @@ def _run_cmd(
 
 
 def _is_path_writable(target: Path) -> bool:
+    if target.exists() and not target.is_dir():
+        return False
     probe = target
     while not probe.exists():
         parent = probe.parent
         if parent == probe:
             return False
         probe = parent
+    if not probe.is_dir():
+        return False
     return os.access(probe, os.W_OK)
 
 
@@ -340,6 +344,27 @@ def check_native_cairo_pango(*, system: str) -> CheckResult:
     )
 
 
+def _is_snap_browser_wrapper(path_str: str) -> bool:
+    """Return True if path_str points to a Snap binary or Ubuntu Snap shell wrapper."""
+    if "/snap/" in path_str:
+        return True
+    try:
+        path = Path(path_str)
+        real = str(path.resolve())
+        if "/snap/" in real:
+            return True
+        if path.stat().st_size <= 8192:
+            with path.open("rb") as fh:
+                head = fh.read(8192)
+            if head.startswith(b"#!"):
+                text = head.decode("utf-8", errors="ignore").lower()
+                if "/snap/" in text or re.search(r"\bsnap\b", text):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 def _probe_system_browsers(system: str) -> tuple[str | None, bool]:
     """Return (browser_path, is_snap) for local Chrome/Edge/Chromium."""
     candidates: list[str] = []
@@ -384,8 +409,7 @@ def _probe_system_browsers(system: str) -> tuple[str | None, bool]:
         found = shutil.which(name)
         if not found:
             continue
-        real = str(Path(found).resolve())
-        if "/snap/" in found or "/snap/" in real:
+        if _is_snap_browser_wrapper(found):
             snap_fallback = found
             continue
         return found, False
@@ -495,12 +519,12 @@ def check_browser_playwright(
             remediation=f'UV_PROJECT_ENVIRONMENT="{venv_path}" uv sync --project "{plugin_root}"',
         )
 
-    chrome_err: str | None = None
-    fallback_err: str | None = None
+    errors: dict[str, str] = {}
     try:
         with sync_playwright() as p:
             for label, kwargs in (
                 ("chrome", {"channel": "chrome", "headless": True}),
+                ("msedge", {"channel": "msedge", "headless": True}),
                 ("chromium-headless-shell", {"headless": True}),
             ):
                 try:
@@ -529,32 +553,45 @@ def check_browser_playwright(
                             detail='Playwright launched local Chrome (channel="chrome", 0 MB download) and verified getBoundingClientRect()',
                             remediation=None,
                         )
+                    if label == "msedge":
+                        return CheckResult(
+                            id="browser_playwright",
+                            status="pass",
+                            detail='Playwright launched local Edge (channel="msedge", 0 MB download) and verified getBoundingClientRect()',
+                            remediation=None,
+                        )
+                    prior_errs = "; ".join(f"{k}: {v}" for k, v in errors.items())
                     return CheckResult(
                         id="browser_playwright",
                         status="warn",
                         detail=(
-                            f"Local Chrome unavailable ({chrome_err}); Playwright fell back to "
+                            f"Local Chrome/Edge unavailable ({prior_errs}); Playwright fell back to "
                             "chromium-headless-shell and verified getBoundingClientRect()"
                         ),
                         remediation=None,
                     )
                 except Exception as exc:  # noqa: BLE001
-                    if label == "chrome":
-                        chrome_err = str(exc).splitlines()[0]
-                    else:
-                        fallback_err = str(exc).splitlines()[0]
+                    msg = str(exc)
+                    errors[label] = msg.splitlines()[0] if msg else type(exc).__name__
     except Exception as exc:  # noqa: BLE001
-        fallback_err = str(exc).splitlines()[0]
+        msg = str(exc)
+        errors["playwright"] = msg.splitlines()[0] if msg else type(exc).__name__
 
+    err_summary = "; ".join(f"{k}: {v}" for k, v in errors.items())
     return CheckResult(
         id="browser_playwright",
         status="fail",
-        detail=f"Playwright browser launch failed (chrome: {chrome_err}; fallback: {fallback_err})",
+        detail=f"Playwright browser launch failed ({err_summary})",
         remediation=remediation,
     )
 
 
-def check_gemini_api_key(*, system: str, mode: Literal["preflight", "full"]) -> CheckResult:
+def check_gemini_api_key(
+    *,
+    system: str,
+    mode: Literal["preflight", "full"],
+    allow_missing_api_key: bool = False,
+) -> CheckResult:
     raw_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if raw_key:
         # Never expose raw key characters; report length only.
@@ -570,7 +607,7 @@ def check_gemini_api_key(*, system: str, mode: Literal["preflight", "full"]) -> 
         if system == "Windows"
         else 'export GEMINI_API_KEY="<your-paid-tier-key>"'
     )
-    status: CheckStatus = "warn" if mode == "preflight" else "fail"
+    status: CheckStatus = "warn" if (mode == "preflight" or allow_missing_api_key) else "fail"
     return CheckResult(
         id="gemini_api_key",
         status=status,
@@ -776,6 +813,7 @@ def run_doctor(
     system: str | None = None,
     arch: str | None = None,
     python_version_info: tuple[int, int, int] | None = None,
+    allow_missing_api_key: bool = False,
 ) -> dict[str, object]:
     resolved_root = plugin_root or resolve_plugin_root()
     sys_name = system or platform.system()
@@ -805,7 +843,13 @@ def run_doctor(
             venv_path=venv_path,
         )
     )
-    checks.append(check_gemini_api_key(system=sys_name, mode=mode))
+    checks.append(
+        check_gemini_api_key(
+            system=sys_name,
+            mode=mode,
+            allow_missing_api_key=allow_missing_api_key,
+        )
+    )
     checks.append(check_bundled_fonts(plugin_root=resolved_root))
     checks.append(check_tex_free_info())
 
@@ -876,6 +920,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override <PLUGIN_ROOT> directory (defaults to repo/plugin root).",
     )
+    parser.add_argument(
+        "--allow-missing-api-key",
+        action="store_true",
+        help=(
+            "In --full mode, downgrade missing GEMINI_API_KEY from fail to warn while still "
+            "strictly enforcing all local runtime, Playwright, Typst, and D2 checks."
+        ),
+    )
     return parser
 
 
@@ -883,7 +935,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     mode: Literal["preflight", "full"] = "full" if args.full else "preflight"
     root = resolve_plugin_root(args.plugin_root)
-    report = run_doctor(mode=mode, plugin_root=root)
+    report = run_doctor(
+        mode=mode,
+        plugin_root=root,
+        allow_missing_api_key=args.allow_missing_api_key,
+    )
     if args.as_json:
         print(json.dumps(report, indent=2))
     else:

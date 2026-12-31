@@ -313,3 +313,126 @@ def test_real_chapter4_ten_photos_produce_19_clean_pages(tmp_path: Path) -> None
         (ws / "inputs" / "normalized" / "prep_report.json").read_text(encoding="utf-8")
     )
     assert reloaded_report.normalized_page_count == 19
+
+
+def test_relative_workspace_dot_resolves_real_book_and_chapter_slugs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "stat_thinking" / "ch05_sampling"
+    ws.mkdir(parents=True)
+    src = tmp_path / "photo-1.png"
+    _draw_crisp_text_page(600, 800).save(src)
+
+    monkeypatch.chdir(ws)
+    report, cached = prep_photos.prep_photos(workspace=Path("."), inputs=[src])
+    assert cached is False
+    assert report.normalized_page_count == 1
+
+    manifest = schemas.load_project_manifest(ws / "project.json")
+    assert manifest.book_id == "stat_thinking"
+    assert manifest.chapter_id == "ch05_sampling"
+
+
+def test_corrupt_image_and_pdf_preserve_prior_normalized_outputs_and_prune_stale(
+    tmp_path: Path,
+) -> None:
+    p1 = tmp_path / "photo-1.png"
+    p2 = tmp_path / "photo-2.png"
+    _draw_crisp_text_page(600, 800).save(p1)
+    _draw_crisp_text_page(620, 820).save(p2)
+
+    ws = tmp_path / "lectures" / "open_stats" / "ch02_nondestructive"
+    report_ok, _ = prep_photos.prep_photos(workspace=ws, inputs=[p1, p2])
+    assert report_ok.normalized_page_count == 2
+
+    norm_dir = ws / "inputs" / "normalized"
+    orig_p1_bytes = (norm_dir / "p001_single.png").read_bytes()
+    orig_p2_bytes = (norm_dir / "p002_single.png").read_bytes()
+    orig_report_text = (norm_dir / "prep_report.json").read_text(encoding="utf-8")
+
+    # 1. Corrupt image after a valid image must raise PrepInputError and preserve ALL prior outputs
+    corrupt_img = tmp_path / "photo-99-corrupt.jpg"
+    corrupt_img.write_bytes(b"not a valid jpeg payload")
+    with pytest.raises(prep_photos.PrepInputError, match="Failed to decode image"):
+        prep_photos.prep_photos(workspace=ws, inputs=[p1, corrupt_img], force=True)
+
+    assert (norm_dir / "p001_single.png").read_bytes() == orig_p1_bytes
+    assert (norm_dir / "p002_single.png").read_bytes() == orig_p2_bytes
+    assert (norm_dir / "prep_report.json").read_text(encoding="utf-8") == orig_report_text
+    assert not list(norm_dir.glob(".prep_stage_*"))
+
+    # CLI exits cleanly with code 2 (no raw traceback)
+    proc_img = subprocess.run(
+        [
+            sys.executable,
+            str(PREP_PY),
+            "--workspace",
+            str(ws),
+            "--inputs",
+            str(corrupt_img),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_img.returncode == 2
+    assert json.loads(proc_img.stdout)["status"] == "error"
+
+    # 2. Corrupt PDF must raise PrepInputError (CLI exit 2) and preserve ALL prior outputs
+    corrupt_pdf = tmp_path / "broken.pdf"
+    corrupt_pdf.write_bytes(b"%PDF-1.4\ncorrupt-payload")
+    with pytest.raises(prep_photos.PrepInputError, match="Failed to open PDF"):
+        prep_photos.prep_photos(workspace=ws, inputs=[corrupt_pdf], force=True)
+
+    assert (norm_dir / "p001_single.png").read_bytes() == orig_p1_bytes
+    assert (norm_dir / "p002_single.png").read_bytes() == orig_p2_bytes
+    assert (norm_dir / "prep_report.json").read_text(encoding="utf-8") == orig_report_text
+
+    proc_pdf = subprocess.run(
+        [
+            sys.executable,
+            str(PREP_PY),
+            "--workspace",
+            str(ws),
+            "--inputs",
+            str(corrupt_pdf),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_pdf.returncode == 2
+    assert json.loads(proc_pdf.stdout)["status"] == "error"
+
+    # 3. Clean re-run with fewer inputs (1 page instead of 2) prunes stale p002_single.png
+    report_shrink, _ = prep_photos.prep_photos(workspace=ws, inputs=[p1], force=True)
+    assert report_shrink.normalized_page_count == 1
+    assert (norm_dir / "p001_single.png").is_file()
+    assert not (norm_dir / "p002_single.png").exists()
+
+
+def test_render_pdf_pages_streams_lazily_as_generator(tmp_path: Path) -> None:
+    import inspect
+    from collections.abc import Iterator
+
+    pdf_path = tmp_path / "stream_sample.pdf"
+    _write_minimal_two_page_pdf(pdf_path)
+
+    gen = prep_photos._render_pdf_pages(pdf_path, pdf_dpi=150)
+    assert inspect.isgenerator(gen)
+    assert isinstance(gen, Iterator)
+
+    page1 = next(gen)
+    assert isinstance(page1, Image.Image)
+    assert page1.mode == "RGB"
+    page1.close()
+
+    page2 = next(gen)
+    assert isinstance(page2, Image.Image)
+    assert page2.mode == "RGB"
+    page2.close()
+
+    with pytest.raises(StopIteration):
+        next(gen)

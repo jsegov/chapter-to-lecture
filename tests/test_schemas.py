@@ -1407,3 +1407,31 @@ def test_pacing_and_learner_profile_v3_defaults() -> None:
 
     learner = schemas.LearnerProfile()
     assert learner.preferred_runtime_band_min == (18, 26)
+
+
+def test_validate_artifact_and_cli_binary_invalid_utf8_exit_2_cleanly(tmp_path: Path) -> None:
+    binary_file = tmp_path / "corrupt_binary.json"
+    binary_file.write_bytes(b"\xff\xfe\x00\x80invalid-utf8")
+
+    rc, report = schemas.validate_artifact("project", binary_file)
+    assert rc == 2
+    assert report["valid"] is False
+    assert any("Failed to read/parse JSON" in err for err in report["errors"])
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCHEMAS_PY),
+            "validate",
+            "project",
+            str(binary_file),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    cli_report = json.loads(proc.stdout)
+    assert cli_report["valid"] is False
+    assert any("Failed to read/parse JSON" in err for err in cli_report["errors"])

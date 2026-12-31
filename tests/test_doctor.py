@@ -358,3 +358,208 @@ def test_python_runtime_smoke_verifies_genai_v3_voices_surface(
     miss_res = doctor.check_python_runtime_smoke(plugin_root=REPO_ROOT, venv_path=tmp_path / "venv")
     assert miss_res.status == "fail"
     assert "google.genai._interactions_errors" in miss_res.detail
+
+
+def test_allow_missing_api_key_in_full_mode_unit_and_cli(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    strict_res = doctor.check_gemini_api_key(system="Linux", mode="full")
+    assert strict_res.status == "fail"
+
+    relaxed_res = doctor.check_gemini_api_key(
+        system="Linux",
+        mode="full",
+        allow_missing_api_key=True,
+    )
+    assert relaxed_res.status == "warn"
+    assert "Stages 0-2" in relaxed_res.detail
+
+    # Even with --allow-missing-api-key, failing any other check (e.g., missing fonts) still fails overall
+    report_missing_fonts = doctor.run_doctor(
+        mode="full",
+        plugin_root=tmp_path,
+        allow_missing_api_key=True,
+    )
+    assert report_missing_fonts["status"] == "fail"
+    checks_map = {c["id"]: c for c in report_missing_fonts["checks"]}  # type: ignore[index]
+    assert checks_map["gemini_api_key"]["status"] == "warn"
+    assert checks_map["bundled_fonts"]["status"] == "fail"
+
+    # Live CLI check: unset GEMINI_API_KEY fails without flag, passes with --allow-missing-api-key
+    env_no_key = {k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"}
+    env_no_key["PATH"] = _path_without_latex()
+
+    proc_fail = subprocess.run(
+        [sys.executable, str(DOCTOR_PATH), "--full", "--json"],
+        cwd=REPO_ROOT,
+        env=env_no_key,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_fail.returncode == 1
+    payload_fail = json.loads(proc_fail.stdout)
+    assert payload_fail["status"] == "fail"
+    assert {c["id"]: c["status"] for c in payload_fail["checks"]}["gemini_api_key"] == "fail"
+
+    proc_ok = subprocess.run(
+        [sys.executable, str(DOCTOR_PATH), "--full", "--allow-missing-api-key", "--json"],
+        cwd=REPO_ROOT,
+        env=env_no_key,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ok.returncode == 0, f"stderr={proc_ok.stderr}\nstdout={proc_ok.stdout}"
+    payload_ok = json.loads(proc_ok.stdout)
+    assert payload_ok["status"] == "ok"
+    checks_ok = {c["id"]: c for c in payload_ok["checks"]}
+    assert checks_ok["gemini_api_key"]["status"] == "warn"
+    assert checks_ok["python_runtime_smoke"]["status"] == "pass"
+    assert checks_ok["browser_playwright"]["status"] in ("pass", "warn")
+
+
+def test_full_mode_playwright_probes_msedge_between_chrome_and_headless_shell(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import types
+
+    def _install_fake_playwright(succeed_channel: str | None) -> list[str]:
+        launched: list[str] = []
+
+        class FakePage:
+            def set_content(self, _html: str) -> None:
+                pass
+
+            def eval_on_selector(self, _sel: str, _expr: str) -> dict[str, int]:
+                return {"width": 120, "height": 40}
+
+        class FakeBrowser:
+            def new_page(self) -> FakePage:
+                return FakePage()
+
+            def close(self) -> None:
+                pass
+
+        class FakeChromium:
+            def launch(self, **kwargs: object) -> FakeBrowser:
+                channel = str(kwargs.get("channel") or "chromium-headless-shell")
+                launched.append(channel)
+                if channel == succeed_channel:
+                    return FakeBrowser()
+                raise RuntimeError(f"{channel} unavailable")
+
+        class FakeContext:
+            def __enter__(self) -> object:
+                return types.SimpleNamespace(chromium=FakeChromium())
+
+            def __exit__(self, *_args: object) -> None:
+                pass
+
+        fake_pw = types.ModuleType("playwright")
+        fake_sync_api = types.ModuleType("playwright.sync_api")
+        fake_sync_api.sync_playwright = lambda: FakeContext()  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "playwright", fake_pw)
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+        return launched
+
+    # 1. Chrome missing, Edge succeeds -> PASS with exact probe order [chrome, msedge]
+    launched_edge = _install_fake_playwright("msedge")
+    edge_res = doctor.check_browser_playwright(
+        system="Windows",
+        mode="full",
+        plugin_root=tmp_path,
+        venv_path=tmp_path / "venv",
+    )
+    assert launched_edge == ["chrome", "msedge"]
+    assert edge_res.status == "pass"
+    assert 'channel="msedge"' in edge_res.detail
+
+    # 2. Chrome & Edge missing, chromium-headless-shell succeeds -> WARN after trying all 3
+    launched_hs = _install_fake_playwright("chromium-headless-shell")
+    hs_res = doctor.check_browser_playwright(
+        system="Windows",
+        mode="full",
+        plugin_root=tmp_path,
+        venv_path=tmp_path / "venv",
+    )
+    assert launched_hs == ["chrome", "msedge", "chromium-headless-shell"]
+    assert hs_res.status == "warn"
+    assert "chromium-headless-shell" in hs_res.detail
+
+    # 3. All three fail -> FAIL listing chrome, msedge, and chromium-headless-shell
+    launched_none = _install_fake_playwright(None)
+    fail_res = doctor.check_browser_playwright(
+        system="Windows",
+        mode="full",
+        plugin_root=tmp_path,
+        venv_path=tmp_path / "venv",
+    )
+    assert launched_none == ["chrome", "msedge", "chromium-headless-shell"]
+    assert fail_res.status == "fail"
+    assert "msedge" in fail_res.detail
+
+
+def test_preflight_detects_ubuntu_snap_chromium_shell_wrapper(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    snap_path_wrapper = tmp_path / "chromium-browser-path"
+    snap_path_wrapper.write_text('#!/bin/sh\nexec /snap/bin/chromium "$@"\n', encoding="utf-8")
+
+    snap_run_wrapper = tmp_path / "chromium-browser-run"
+    snap_run_wrapper.write_text('#!/bin/bash\nexec snap run chromium "$@"\n', encoding="utf-8")
+
+    non_snap_wrapper = tmp_path / "google-chrome"
+    non_snap_wrapper.write_text(
+        '#!/bin/sh\nexec /opt/google/chrome/chrome "$@"\n', encoding="utf-8"
+    )
+
+    assert doctor._is_snap_browser_wrapper(str(snap_path_wrapper)) is True
+    assert doctor._is_snap_browser_wrapper(str(snap_run_wrapper)) is True
+    assert doctor._is_snap_browser_wrapper(str(non_snap_wrapper)) is False
+
+    monkeypatch.setattr(doctor, "_probe_playwright_headless_shell", lambda _sys: None)
+    monkeypatch.setattr(
+        doctor.shutil,
+        "which",
+        lambda name: str(snap_path_wrapper) if name == "chromium-browser" else None,
+    )
+    browser_path, is_snap = doctor._probe_system_browsers("Linux")
+    assert browser_path == str(snap_path_wrapper)
+    assert is_snap is True
+
+    res = doctor.check_browser_playwright(
+        system="Linux",
+        mode="preflight",
+        plugin_root=tmp_path,
+        venv_path=tmp_path / "venv",
+    )
+    assert res.status == "warn"
+    assert "Snap Chromium" in res.detail
+
+
+def test_is_path_writable_rejects_existing_file_and_file_ancestor(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    existing_file = tmp_path / "not_a_dir"
+    existing_file.write_text("blocking file", encoding="utf-8")
+
+    assert doctor._is_path_writable(existing_file) is False
+    assert doctor._is_path_writable(existing_file / "nested" / "venv") is False
+    assert doctor._is_path_writable(tmp_path / "valid_new_venv") is True
+
+    monkeypatch.setattr(doctor, "_detect_uv_version", lambda: ("/usr/bin/uv", "0.7.0"))
+    res, _uv = doctor.check_platform_python_uv(
+        system="Linux",
+        arch="x86_64",
+        python_version_info=(3, 12, 0),
+        venv_path=existing_file,
+    )
+    assert res.status == "fail"
+    assert "not writable" in res.detail

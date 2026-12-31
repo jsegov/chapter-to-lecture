@@ -2247,3 +2247,347 @@ def test_build_scene_audio_manifest_logs_hot_split_warning_when_no_silence(
             sb.scenes[0], chunks, {ch.tts_chunk_id: (hot_wav, stats, asr, qa, 1, False)}, {}
         )
     assert any("Hot multi-beat split" in rec.message for rec in caplog.records)
+
+
+def test_batch_and_files_api_calls_use_transport_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Transient503Error(RuntimeError):
+        status_code = 503
+
+    wav_bytes = make_synth_wav_bytes(2.0)
+    sb = make_minimal_storyboard(
+        spoken_b1="Testing transient retries across batch and files endpoints.",
+        caption_b1="Testing transient retries across batch and files endpoints.",
+    )
+    vc = tts_align.VoiceConfig()
+    chunks = tts_align.prepare_scene_chunks(sb.scenes[0], vc)
+    ch = chunks[0]
+
+    result_jsonl = json.dumps(
+        {
+            "key": ch.short_hash,
+            "response": {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "data": base64.b64encode(wav_bytes).decode("ascii"),
+                                        "mimeType": "audio/wav",
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        }
+    ).encode("utf-8")
+
+    counts: dict[str, int] = {
+        "upload": 0,
+        "create": 0,
+        "get": 0,
+        "download": 0,
+        "transcribe_upload": 0,
+        "transcribe_create": 0,
+    }
+    sleeps: list[float] = []
+
+    class FlakyFiles:
+        def upload(self, *, file: str, config: dict[str, Any]) -> SimpleNamespace:
+            if config.get("mime_type") == "audio/wav":
+                counts["transcribe_upload"] += 1
+                if counts["transcribe_upload"] == 1:
+                    raise Transient503Error("upload wav 503")
+                return SimpleNamespace(name="files/audio_1", uri="https://files/audio_1")
+            counts["upload"] += 1
+            if counts["upload"] == 1:
+                raise Transient503Error("upload jsonl 503")
+            return SimpleNamespace(name="files/batch_in_1")
+
+        def download(self, *, file: str) -> bytes:
+            counts["download"] += 1
+            if counts["download"] == 1:
+                raise Transient503Error("download 503")
+            return result_jsonl
+
+        def delete(self, *, name: str) -> None:
+            pass
+
+    class FlakyBatches:
+        def create(self, **_kwargs: Any) -> SimpleNamespace:
+            counts["create"] += 1
+            if counts["create"] == 1:
+                raise Transient503Error("batches.create 503")
+            return SimpleNamespace(name="batches/job_1", state="JOB_STATE_RUNNING")
+
+        def get(self, *, name: str) -> SimpleNamespace:
+            counts["get"] += 1
+            if counts["get"] == 1:
+                raise Transient503Error("batches.get poll 503")
+            return SimpleNamespace(
+                name=name,
+                state="JOB_STATE_SUCCEEDED",
+                dest=SimpleNamespace(file_name="files/batch_out_1", inlined_responses=None),
+            )
+
+    class FlakyInteractions:
+        def create(self, **_kwargs: Any) -> SimpleNamespace:
+            counts["transcribe_create"] += 1
+            return make_mock_transcribe_resp(make_asr_words_for_text(ch.clean_words, 2.0))
+
+    fake_client = SimpleNamespace(
+        files=FlakyFiles(),
+        batches=FlakyBatches(),
+        interactions=FlakyInteractions(),
+    )
+
+    # 1. Fresh submit -> upload, batches.create, poll batches.get, files.download all retry on 503
+    ws = tmp_path / "ws_batch_retry"
+    ws.mkdir()
+    res = tts_align.run_batch_synthesis(
+        fake_client,
+        ws,
+        chunks,
+        vc,
+        poll_interval_s=0.0,
+        sleep_fn=sleeps.append,
+    )
+    assert ch.short_hash in res
+    assert counts["upload"] == 2
+    assert counts["create"] == 2
+    assert counts["get"] == 2
+    assert counts["download"] == 2
+
+    # 2. Resume path (batches.get before poll loop) also retries on 503
+    resume_get_calls = 0
+
+    def _flaky_resume_get(*, name: str) -> SimpleNamespace:
+        nonlocal resume_get_calls
+        resume_get_calls += 1
+        if resume_get_calls == 1:
+            raise Transient503Error("resume batches.get 503")
+        return SimpleNamespace(
+            name=name,
+            state="JOB_STATE_SUCCEEDED",
+            dest=SimpleNamespace(file_name="files/batch_out_1", inlined_responses=None),
+        )
+
+    fake_client.batches.get = _flaky_resume_get
+    res_resume = tts_align.run_batch_synthesis(
+        fake_client,
+        ws,
+        chunks,
+        vc,
+        poll_interval_s=0.0,
+        sleep_fn=sleeps.append,
+    )
+    assert ch.short_hash in res_resume
+    assert resume_get_calls == 2
+
+    # 3. transcribe_with_gemini files.upload (for large WAV > INLINE_AUDIO_MAX_BYTES) retries on 503
+    monkeypatch.setattr(tts_align, "INLINE_AUDIO_MAX_BYTES", 10)
+    words = tts_align.transcribe_with_gemini(
+        fake_client,
+        wav_bytes,
+        language="en-US",
+        custom_vocabulary=[],
+        sleep_fn=sleeps.append,
+    )
+    assert counts["transcribe_upload"] == 2
+    assert len(words) == len(ch.clean_words)
+    assert len(sleeps) >= 5
+
+
+def test_rpd_usage_flushed_on_qa_exhausted_and_failed_waves(tmp_path: Path) -> None:
+    import asyncio
+
+    # 1. QA-exhausted chunk attaches tts_calls_sent and flushes RPD ledger before raising
+    ws_qa = tmp_path / "ws_rpd_qa"
+    ws_qa.mkdir()
+    spoken = " ".join(["word"] * 20) + "."
+    sb_one = make_minimal_storyboard(spoken_b1=spoken, caption_b1=spoken)
+    vc = tts_align.VoiceConfig()
+
+    silent_wav = make_synth_wav_bytes(2.0, amplitude=0.0)
+
+    class AlwaysSilentInteractions:
+        def create(self, **kwargs: Any) -> SimpleNamespace:
+            if kwargs.get("model") == "gemini-transcribe-1":
+                return make_mock_transcribe_resp(make_asr_words_for_text(["word"] * 20, 2.0))
+            return make_mock_tts_resp(silent_wav)
+
+    with pytest.raises(tts_align.AudioQaExhaustedError) as exc_qa:
+        asyncio.run(
+            tts_align.run_tts_pipeline(
+                ws_qa,
+                sb_one,
+                list(sb_one.scenes),
+                vc,
+                mode="standard",
+                max_qa_retries=2,
+                client=SimpleNamespace(interactions=AlwaysSilentInteractions()),
+                sleep_fn=lambda _s: None,
+            )
+        )
+    assert exc_qa.value.tts_calls_sent == 2
+    assert tts_align.load_rpd_usage(ws_qa)[1] == 2
+
+    # 2. Failed wave (chunk 1 succeeds + chunk 2 sends 1 call then crashes) flushes ALL calls!
+    ws_err = tmp_path / "ws_rpd_err"
+    ws_err.mkdir()
+    good_text = " ".join(f"alpha{i}" for i in range(30)) + "."
+    bad_text = " ".join(f"beta{i}" for i in range(30)) + "."
+    sb_two = make_minimal_storyboard(
+        spoken_b1=good_text,
+        caption_b1=good_text,
+        spoken_b2=bad_text,
+        caption_b2=bad_text,
+        same_chunk=False,
+    )
+    good_wav = make_synth_wav_bytes(9.5, amplitude=0.25)
+    bad_attempts = 0
+
+    class MixedWaveInteractions:
+        def create(self, **kwargs: Any) -> SimpleNamespace:
+            nonlocal bad_attempts
+            if kwargs.get("model") == "gemini-transcribe-1":
+                # First chunk passes alignment; second chunk triggers QA fail on attempt 1
+                if bad_attempts > 0:
+                    return make_mock_transcribe_resp(make_asr_words_for_text(["wrong"] * 30, 9.5))
+                return make_mock_transcribe_resp(
+                    make_asr_words_for_text([f"alpha{i}" for i in range(30)], 9.5)
+                )
+            inp = kwargs["input"][0]["content"][0]["text"]
+            if "beta0" in inp:
+                bad_attempts += 1
+                if bad_attempts == 1:
+                    return make_mock_tts_resp(silent_wav)
+                raise RuntimeError("unrecoverable downstream boom")
+            return make_mock_tts_resp(good_wav)
+
+    with pytest.raises(RuntimeError, match="unrecoverable downstream boom"):
+        asyncio.run(
+            tts_align.run_tts_pipeline(
+                ws_err,
+                sb_two,
+                list(sb_two.scenes),
+                vc,
+                mode="standard",
+                concurrency=1,
+                max_qa_retries=2,
+                client=SimpleNamespace(interactions=MixedWaveInteractions()),
+                sleep_fn=lambda _s: None,
+            )
+        )
+    # Chunk 1 sent 1 call + Chunk 2 sent 2 calls (1 silent + 1 boom) = 3 total flushed!
+    assert tts_align.load_rpd_usage(ws_err)[1] == 3
+
+
+def test_voice_config_normalizes_naive_timestamps_to_utc() -> None:
+    vc_from_json = tts_align.VoiceConfig.model_validate_json(
+        json.dumps(
+            {
+                "mode": "designed",
+                "voice_id": "voice_abc123",
+                "created_at": "2026-01-01T12:00:00",
+                "last_used_at": "2026-01-02T12:00:00",
+                "expire_time": "2027-01-01T12:00:00",
+            }
+        )
+    )
+    assert vc_from_json.created_at.tzinfo == UTC
+    assert vc_from_json.last_used_at.tzinfo == UTC
+    assert vc_from_json.expire_time is not None and vc_from_json.expire_time.tzinfo == UTC
+
+    now = datetime.now(UTC)
+    assert isinstance(vc_from_json.expire_time - now, timedelta)
+    assert isinstance(now - vc_from_json.last_used_at, timedelta)
+
+    # Direct naive datetime construction & assignment also normalize to UTC
+    vc_direct = tts_align.VoiceConfig(
+        created_at=datetime(2026, 2, 1, 8, 30, 0),
+        last_used_at=datetime(2026, 2, 2, 8, 30, 0),
+        expire_time=datetime(2027, 2, 1, 8, 30, 0),
+    )
+    assert vc_direct.created_at.tzinfo == UTC
+    assert vc_direct.last_used_at.tzinfo == UTC
+    assert vc_direct.expire_time is not None and vc_direct.expire_time.tzinfo == UTC
+
+
+def test_select_scenes_deduplicates_preserving_order() -> None:
+    base_sb = make_minimal_storyboard(
+        spoken_b1="Scene narration one.",
+        caption_b1="Scene narration one.",
+    ).model_dump(mode="json")
+    s1 = base_sb["scenes"][0]
+    s2 = {
+        **s1,
+        "scene_id": "scene_02_second",
+        "scene_index": 2,
+        "audio_manifest_ref": "03_audio/scene_02_second_audio_manifest.json",
+    }
+    s3 = {
+        **s1,
+        "scene_id": "scene_03_third",
+        "scene_index": 3,
+        "audio_manifest_ref": "03_audio/scene_03_third_audio_manifest.json",
+    }
+    base_sb["scenes"] = [s1, s2, s3]
+    sb = schemas.DirectorStoryboard.model_validate(base_sb)
+
+    selected = tts_align._select_scenes(
+        sb,
+        "scene_03_third, scene_01_skewed_trap, scene_03_third, scene_02_second, scene_01_skewed_trap",
+    )
+    assert [s.scene_id for s in selected] == [
+        "scene_03_third",
+        "scene_01_skewed_trap",
+        "scene_02_second",
+    ]
+
+
+def test_audition_text_dry_run_without_storyboard_makes_zero_api_calls(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ws = tmp_path / "ws_dry_audition"
+    ws.mkdir()
+
+    class NoCallInteractions:
+        def create(self, **_kwargs: Any) -> Any:
+            raise AssertionError("Live TTS API must NOT be called during --dry-run")
+
+    strict_client = SimpleNamespace(interactions=NoCallInteractions())
+    rc = tts_align.main(
+        [
+            "--workspace",
+            str(ws),
+            "--audition-text",
+            "Quick dry-run audition check.",
+            "--dry-run",
+        ],
+        client=strict_client,
+    )
+    assert rc == tts_align.EXIT_OK
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "ok"
+    assert out["dry_run"] is True
+    assert "audition" not in out
+    assert not (ws / "03_audio" / "voice_audition.wav").exists()
+
+
+def test_pt_timezone_fallback_when_zoneinfo_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import timezone
+    from zoneinfo import ZoneInfoNotFoundError
+
+    def _missing_zone(_key: str) -> Any:
+        raise ZoneInfoNotFoundError("America/Los_Angeles")
+
+    monkeypatch.setattr(tts_align, "ZoneInfo", _missing_zone)
+    tz = tts_align._resolve_pt_timezone()
+    assert tz == timezone(timedelta(hours=-8))

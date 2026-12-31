@@ -46,12 +46,12 @@ import time
 import wave
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -73,7 +73,16 @@ EXIT_QA_FAILED = 3
 FPS = 30
 TARGET_SAMPLE_RATE = 24_000
 INLINE_AUDIO_MAX_BYTES = 10 * 1024 * 1024  # 10 MB inline threshold for transcribe-1
-PT_TIMEZONE = ZoneInfo("America/Los_Angeles")
+
+
+def _resolve_pt_timezone() -> ZoneInfo | timezone:
+    try:
+        return ZoneInfo("America/Los_Angeles")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=-8))
+
+
+PT_TIMEZONE: ZoneInfo | timezone = _resolve_pt_timezone()
 TIER1_RPD_WARNING_THRESHOLD = 90
 VOICE_PREFLIGHT_CHECK_DAYS = 30
 VOICE_STALE_DAYS = VOICE_PREFLIGHT_CHECK_DAYS  # backwards-compatible alias
@@ -370,9 +379,16 @@ class ContentFilterError(RuntimeError):
 class AudioQaExhaustedError(RuntimeError):
     """Raised when one or more chunks fail the 5-point Audio QA gate after retries."""
 
-    def __init__(self, message: str, failures: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        message: str,
+        failures: list[dict[str, Any]],
+        *,
+        tts_calls_sent: int = 0,
+    ) -> None:
         super().__init__(message)
         self.failures = failures
+        self.tts_calls_sent = tts_calls_sent
 
 
 class VoiceConfig(schemas.StrictModel):
@@ -412,6 +428,20 @@ class VoiceConfig(schemas.StrictModel):
             norm_base = data["base_voice"].strip().removeprefix("voices/")
             data["base_voice"] = norm_base or None
 
+        # Normalize naive ISO timestamps/datetimes to UTC so hand-edited JSON never hits TypeError
+        for ts_key in ("expire_time", "created_at", "last_used_at"):
+            val = data.get(ts_key)
+            if isinstance(val, datetime):
+                data[ts_key] = (
+                    val.replace(tzinfo=UTC) if val.tzinfo is None else val.astimezone(UTC)
+                )
+            elif isinstance(val, str):
+                s = val.strip()
+                if s:
+                    parsed = _parse_optional_datetime(s)
+                    if parsed is not None:
+                        data[ts_key] = parsed.astimezone(UTC)
+
         # Mode-aware default style_map when omitted
         if "style_map" not in data and mode == "designed":
             data["style_map"] = dict(DESIGNED_STYLE_MAP)
@@ -446,6 +476,15 @@ class VoiceConfig(schemas.StrictModel):
             data["schema_version"] = "2.0"
 
         return data
+
+    @field_validator("expire_time", "created_at", "last_used_at", mode="after")
+    @classmethod
+    def _ensure_utc_datetime(cls, val: datetime | None) -> datetime | None:
+        if val is None:
+            return None
+        if val.tzinfo is None:
+            return val.replace(tzinfo=UTC)
+        return val.astimezone(UTC)
 
     def resolve_style(self, style_cue: str) -> str:
         default_map = DESIGNED_STYLE_MAP if self.mode == "designed" else PREBUILT_STYLE_MAP
@@ -3300,8 +3339,11 @@ def transcribe_with_gemini(
             os.close(fd)
             tmp_upload_path = Path(tmp_name)
             tmp_upload_path.write_bytes(wav_bytes)
-            uploaded = client.files.upload(
-                file=str(tmp_upload_path), config={"mime_type": "audio/wav"}
+            uploaded = _call_with_transport_retry(
+                lambda: client.files.upload(
+                    file=str(tmp_upload_path), config={"mime_type": "audio/wav"}
+                ),
+                sleep_fn=sleep_fn,
             )
             uploaded_name = _extract_attr_or_key(uploaded, "name")
             uri = _extract_attr_or_key(uploaded, "uri") or uploaded_name
@@ -3606,14 +3648,20 @@ def run_batch_synthesis(
         ]
         _save_bytes_atomic(jsonl_path, ("\n".join(lines) + "\n").encode("utf-8"))
 
-        uploaded = client.files.upload(
-            file=str(jsonl_path), config={"mime_type": "application/jsonl"}
+        uploaded = _call_with_transport_retry(
+            lambda: client.files.upload(
+                file=str(jsonl_path), config={"mime_type": "application/jsonl"}
+            ),
+            sleep_fn=sleep_fn,
         )
         src_name = _extract_attr_or_key(uploaded, "name") or str(jsonl_path)
-        job = client.batches.create(
-            model=voice_cfg.model,
-            src=src_name,
-            config={"display_name": f"ctl_tts_{fingerprint[:12]}"},
+        job = _call_with_transport_retry(
+            lambda: client.batches.create(
+                model=voice_cfg.model,
+                src=src_name,
+                config={"display_name": f"ctl_tts_{fingerprint[:12]}"},
+            ),
+            sleep_fn=sleep_fn,
         )
         job_name = str(_extract_attr_or_key(job, "name"))
         job_state = str(_extract_attr_or_key(job, "state") or "JOB_STATE_PENDING")
@@ -3627,7 +3675,10 @@ def run_batch_synthesis(
         }
         schemas.save_json_atomic(state_path, state)
     else:
-        job = client.batches.get(name=job_name)
+        job = _call_with_transport_retry(
+            lambda: client.batches.get(name=job_name),
+            sleep_fn=sleep_fn,
+        )
 
     # Poll until terminal state
     terminal_states = {
@@ -3652,7 +3703,10 @@ def run_batch_synthesis(
         if polls >= max_polls:
             raise TimeoutError(f"Batch job {job_name} did not finish after {max_polls} polls.")
         sleep_fn(poll_interval_s)
-        job = client.batches.get(name=job_name)
+        job = _call_with_transport_retry(
+            lambda: client.batches.get(name=job_name),
+            sleep_fn=sleep_fn,
+        )
 
     if cur_state != "JOB_STATE_SUCCEEDED":
         err = _extract_attr_or_key(job, "error")
@@ -3664,7 +3718,10 @@ def run_batch_synthesis(
     inlined = _extract_attr_or_key(dest, "inlined_responses")
 
     if result_file:
-        raw_jsonl = client.files.download(file=result_file)
+        raw_jsonl = _call_with_transport_retry(
+            lambda: client.files.download(file=result_file),
+            sleep_fn=sleep_fn,
+        )
         text = (
             raw_jsonl.decode("utf-8")
             if isinstance(raw_jsonl, (bytes, bytearray))
@@ -3878,218 +3935,231 @@ def process_chunk_with_qa(
             elif is_too_fast or "wpm_anomaly" in qa_rep.failure_reasons:
                 current_style = ""
 
-    for attempt in range(1, max(1, max_qa_retries) + 1):
-        try:
-            if attempt == 1 and pre_synthesized is not None:
-                wav_bytes, stats = pre_synthesized
-            elif split_midpoint:
-                sub_texts = _split_sentences_balanced(current_text, target_max_words=95)
-                sub_wavs: list[bytes] = []
-                sub_asr_lists: list[list[AsrWord]] = []
-                for sub_txt in sub_texts:
+    try:
+        for attempt in range(1, max(1, max_qa_retries) + 1):
+            try:
+                if attempt == 1 and pre_synthesized is not None:
+                    wav_bytes, stats = pre_synthesized
+                elif split_midpoint:
+                    sub_texts = _split_sentences_balanced(current_text, target_max_words=95)
+                    sub_wavs: list[bytes] = []
+                    sub_asr_lists: list[list[AsrWord]] = []
+                    for sub_txt in sub_texts:
+                        tts_calls_sent += 1
+                        sw, _ = synthesize_tts_unary(
+                            client,
+                            voice_cfg=voice_cfg,
+                            tts_text_clean=sub_txt,
+                            resolved_style=current_style,
+                            mode=synth_mode,
+                            flex_fallback_standard=flex_fallback_standard,
+                            sleep_fn=sleep_fn,
+                        )
+                        sub_wavs.append(sw)
+                        sub_asr_lists.append(
+                            align_audio_chunk(
+                                sw,
+                                tokenize_spoken_words(sub_txt),
+                                aligner=aligner,
+                                language=voice_cfg.language,
+                                custom_vocabulary=custom_vocabulary,
+                                client=client,
+                                sleep_fn=sleep_fn,
+                            )
+                        )
+                    wav_bytes, part_offsets = concat_pcm_wavs(sub_wavs)
+                    stats = inspect_wav_acoustics(wav_bytes)
+                    asr_words = [
+                        AsrWord(
+                            text=w.text,
+                            start_s=round(w.start_s + offset, 6),
+                            end_s=round(w.end_s + offset, 6),
+                        )
+                        for part_words, offset in zip(sub_asr_lists, part_offsets, strict=True)
+                        for w in part_words
+                    ]
+                    report = evaluate_audio_qa(
+                        stats,
+                        chunk.clean_words,
+                        current_inline_tags,
+                        asr_words,
+                        pronunciation_glossary,
+                        dense_math_mode=dense_math_mode,
+                    )
+                    last_report = report
+                    last_asr_words = asr_words
+                    if report.passed:
+                        _save_chunk_cache(
+                            workspace,
+                            chunk,
+                            wav_bytes,
+                            report,
+                            asr_words,
+                            attempts=attempt,
+                            aligner=aligner,
+                        )
+                        return wav_bytes, stats, asr_words, report, attempt, False, tts_calls_sent
+                    _quarantine_rejected_wav(
+                        workspace, chunk.scene_id, chunk.short_hash, attempt, wav_bytes
+                    )
+                    _escalate_after_failure(attempt, report)
+                    continue
+                else:
+                    # Single-beat >165w oversize guard: split at sentence boundaries proactively
+                    if len(chunk.clean_words) > 165 and attempt == 1:
+                        sub_texts = _split_sentences_balanced(current_text, target_max_words=135)
+                        if len(sub_texts) > 1:
+                            sub_wavs = []
+                            sub_asr_lists = []
+                            for sub_txt in sub_texts:
+                                tts_calls_sent += 1
+                                sw, _ = synthesize_tts_unary(
+                                    client,
+                                    voice_cfg=voice_cfg,
+                                    tts_text_clean=sub_txt,
+                                    resolved_style=current_style,
+                                    mode=synth_mode,
+                                    flex_fallback_standard=flex_fallback_standard,
+                                    sleep_fn=sleep_fn,
+                                )
+                                sub_wavs.append(sw)
+                                sub_asr_lists.append(
+                                    align_audio_chunk(
+                                        sw,
+                                        tokenize_spoken_words(sub_txt),
+                                        aligner=aligner,
+                                        language=voice_cfg.language,
+                                        custom_vocabulary=custom_vocabulary,
+                                        client=client,
+                                        sleep_fn=sleep_fn,
+                                    )
+                                )
+                            wav_bytes, part_offsets = concat_pcm_wavs(sub_wavs)
+                            stats = inspect_wav_acoustics(wav_bytes)
+                            asr_words = [
+                                AsrWord(
+                                    text=w.text,
+                                    start_s=round(w.start_s + offset, 6),
+                                    end_s=round(w.end_s + offset, 6),
+                                )
+                                for part_words, offset in zip(
+                                    sub_asr_lists, part_offsets, strict=True
+                                )
+                                for w in part_words
+                            ]
+                            report = evaluate_audio_qa(
+                                stats,
+                                chunk.clean_words,
+                                current_inline_tags,
+                                asr_words,
+                                pronunciation_glossary,
+                                dense_math_mode=dense_math_mode,
+                            )
+                            last_report = report
+                            last_asr_words = asr_words
+                            if report.passed:
+                                _save_chunk_cache(
+                                    workspace,
+                                    chunk,
+                                    wav_bytes,
+                                    report,
+                                    asr_words,
+                                    attempts=attempt,
+                                    aligner=aligner,
+                                )
+                                return (
+                                    wav_bytes,
+                                    stats,
+                                    asr_words,
+                                    report,
+                                    attempt,
+                                    False,
+                                    tts_calls_sent,
+                                )
+                            _quarantine_rejected_wav(
+                                workspace, chunk.scene_id, chunk.short_hash, attempt, wav_bytes
+                            )
+                            _escalate_after_failure(attempt, report)
+                            continue
+
                     tts_calls_sent += 1
-                    sw, _ = synthesize_tts_unary(
+                    wav_bytes, stats = synthesize_tts_unary(
                         client,
                         voice_cfg=voice_cfg,
-                        tts_text_clean=sub_txt,
+                        tts_text_clean=current_text,
                         resolved_style=current_style,
                         mode=synth_mode,
                         flex_fallback_standard=flex_fallback_standard,
                         sleep_fn=sleep_fn,
                     )
-                    sub_wavs.append(sw)
-                    sub_asr_lists.append(
-                        align_audio_chunk(
-                            sw,
-                            tokenize_spoken_words(sub_txt),
-                            aligner=aligner,
-                            language=voice_cfg.language,
-                            custom_vocabulary=custom_vocabulary,
-                            client=client,
-                            sleep_fn=sleep_fn,
-                        )
-                    )
-                wav_bytes, part_offsets = concat_pcm_wavs(sub_wavs)
-                stats = inspect_wav_acoustics(wav_bytes)
-                asr_words = [
-                    AsrWord(
-                        text=w.text,
-                        start_s=round(w.start_s + offset, 6),
-                        end_s=round(w.end_s + offset, 6),
-                    )
-                    for part_words, offset in zip(sub_asr_lists, part_offsets, strict=True)
-                    for w in part_words
-                ]
-                report = evaluate_audio_qa(
-                    stats,
-                    chunk.clean_words,
-                    current_inline_tags,
-                    asr_words,
-                    pronunciation_glossary,
-                    dense_math_mode=dense_math_mode,
-                )
-                last_report = report
-                last_asr_words = asr_words
-                if report.passed:
-                    _save_chunk_cache(
-                        workspace,
-                        chunk,
-                        wav_bytes,
-                        report,
-                        asr_words,
-                        attempts=attempt,
-                        aligner=aligner,
-                    )
-                    return wav_bytes, stats, asr_words, report, attempt, False, tts_calls_sent
-                _quarantine_rejected_wav(
-                    workspace, chunk.scene_id, chunk.short_hash, attempt, wav_bytes
-                )
-                _escalate_after_failure(attempt, report)
-                continue
-            else:
-                # Single-beat >165w oversize guard: split at sentence boundaries proactively
-                if len(chunk.clean_words) > 165 and attempt == 1:
-                    sub_texts = _split_sentences_balanced(current_text, target_max_words=135)
-                    if len(sub_texts) > 1:
-                        sub_wavs = []
-                        sub_asr_lists = []
-                        for sub_txt in sub_texts:
-                            tts_calls_sent += 1
-                            sw, _ = synthesize_tts_unary(
-                                client,
-                                voice_cfg=voice_cfg,
-                                tts_text_clean=sub_txt,
-                                resolved_style=current_style,
-                                mode=synth_mode,
-                                flex_fallback_standard=flex_fallback_standard,
-                                sleep_fn=sleep_fn,
-                            )
-                            sub_wavs.append(sw)
-                            sub_asr_lists.append(
-                                align_audio_chunk(
-                                    sw,
-                                    tokenize_spoken_words(sub_txt),
-                                    aligner=aligner,
-                                    language=voice_cfg.language,
-                                    custom_vocabulary=custom_vocabulary,
-                                    client=client,
-                                    sleep_fn=sleep_fn,
-                                )
-                            )
-                        wav_bytes, part_offsets = concat_pcm_wavs(sub_wavs)
-                        stats = inspect_wav_acoustics(wav_bytes)
-                        asr_words = [
-                            AsrWord(
-                                text=w.text,
-                                start_s=round(w.start_s + offset, 6),
-                                end_s=round(w.end_s + offset, 6),
-                            )
-                            for part_words, offset in zip(sub_asr_lists, part_offsets, strict=True)
-                            for w in part_words
-                        ]
-                        report = evaluate_audio_qa(
-                            stats,
-                            chunk.clean_words,
-                            current_inline_tags,
-                            asr_words,
-                            pronunciation_glossary,
-                            dense_math_mode=dense_math_mode,
-                        )
-                        last_report = report
-                        last_asr_words = asr_words
-                        if report.passed:
-                            _save_chunk_cache(
-                                workspace,
-                                chunk,
-                                wav_bytes,
-                                report,
-                                asr_words,
-                                attempts=attempt,
-                                aligner=aligner,
-                            )
-                            return (
-                                wav_bytes,
-                                stats,
-                                asr_words,
-                                report,
-                                attempt,
-                                False,
-                                tts_calls_sent,
-                            )
-                        _quarantine_rejected_wav(
-                            workspace, chunk.scene_id, chunk.short_hash, attempt, wav_bytes
-                        )
-                        _escalate_after_failure(attempt, report)
-                        continue
+            except ContentFilterError as exc:
+                failure = {
+                    "scene_id": chunk.scene_id,
+                    "tts_chunk_id": chunk.tts_chunk_id,
+                    "beat_ids": [pb.beat.beat_id for pb in chunk.beats],
+                    "attempts": attempt,
+                    "failure_reasons": ["content_filter"],
+                    "details": [str(exc)],
+                    "expected_text": chunk.tts_text_clean,
+                    "asr_text": "",
+                }
+                raise AudioQaExhaustedError(
+                    f"Content filter rejected chunk {chunk.tts_chunk_id} in {chunk.scene_id}",
+                    failures=[failure],
+                    tts_calls_sent=tts_calls_sent,
+                ) from exc
 
-                tts_calls_sent += 1
-                wav_bytes, stats = synthesize_tts_unary(
-                    client,
-                    voice_cfg=voice_cfg,
-                    tts_text_clean=current_text,
-                    resolved_style=current_style,
-                    mode=synth_mode,
-                    flex_fallback_standard=flex_fallback_standard,
-                    sleep_fn=sleep_fn,
-                )
-        except ContentFilterError as exc:
-            failure = {
-                "scene_id": chunk.scene_id,
-                "tts_chunk_id": chunk.tts_chunk_id,
-                "beat_ids": [pb.beat.beat_id for pb in chunk.beats],
-                "attempts": attempt,
-                "failure_reasons": ["content_filter"],
-                "details": [str(exc)],
-                "expected_text": chunk.tts_text_clean,
-                "asr_text": "",
-            }
-            raise AudioQaExhaustedError(
-                f"Content filter rejected chunk {chunk.tts_chunk_id} in {chunk.scene_id}",
-                failures=[failure],
-            ) from exc
-
-        asr_words = align_audio_chunk(
-            wav_bytes,
-            chunk.clean_words,
-            aligner=aligner,
-            language=voice_cfg.language,
-            custom_vocabulary=custom_vocabulary,
-            client=client,
-            sleep_fn=sleep_fn,
-        )
-        report = evaluate_audio_qa(
-            stats,
-            chunk.clean_words,
-            current_inline_tags,
-            asr_words,
-            pronunciation_glossary,
-            dense_math_mode=dense_math_mode,
-        )
-        last_report = report
-        last_asr_words = asr_words
-
-        if report.passed:
-            _save_chunk_cache(
-                workspace,
-                chunk,
+            asr_words = align_audio_chunk(
                 wav_bytes,
-                report,
-                asr_words,
-                attempts=attempt,
+                chunk.clean_words,
                 aligner=aligner,
+                language=voice_cfg.language,
+                custom_vocabulary=custom_vocabulary,
+                client=client,
+                sleep_fn=sleep_fn,
             )
-            return wav_bytes, stats, asr_words, report, attempt, False, tts_calls_sent
+            report = evaluate_audio_qa(
+                stats,
+                chunk.clean_words,
+                current_inline_tags,
+                asr_words,
+                pronunciation_glossary,
+                dense_math_mode=dense_math_mode,
+            )
+            last_report = report
+            last_asr_words = asr_words
 
-        _quarantine_rejected_wav(workspace, chunk.scene_id, chunk.short_hash, attempt, wav_bytes)
-        logger.warning(
-            "Audio QA failed for %s/%s (attempt %d/%d): %s",
-            chunk.scene_id,
-            chunk.tts_chunk_id,
-            attempt,
-            max_qa_retries,
-            ", ".join(report.failure_reasons),
-        )
-        _escalate_after_failure(attempt, report)
+            if report.passed:
+                _save_chunk_cache(
+                    workspace,
+                    chunk,
+                    wav_bytes,
+                    report,
+                    asr_words,
+                    attempts=attempt,
+                    aligner=aligner,
+                )
+                return wav_bytes, stats, asr_words, report, attempt, False, tts_calls_sent
+
+            _quarantine_rejected_wav(
+                workspace, chunk.scene_id, chunk.short_hash, attempt, wav_bytes
+            )
+            logger.warning(
+                "Audio QA failed for %s/%s (attempt %d/%d): %s",
+                chunk.scene_id,
+                chunk.tts_chunk_id,
+                attempt,
+                max_qa_retries,
+                ", ".join(report.failure_reasons),
+            )
+            _escalate_after_failure(attempt, report)
+    except Exception as exc:
+        if not isinstance(exc, AudioQaExhaustedError) and tts_calls_sent > 0:
+            try:
+                exc._ctl_tts_calls_sent = tts_calls_sent  # type: ignore[attr-defined]
+            except (AttributeError, TypeError):
+                pass
+        raise
 
     assert last_report is not None
     failure_record = {
@@ -4106,6 +4176,7 @@ def process_chunk_with_qa(
     raise AudioQaExhaustedError(
         f"Audio QA failed for {chunk.scene_id}/{chunk.tts_chunk_id} after {max_qa_retries} attempts.",
         failures=[failure_record],
+        tts_calls_sent=tts_calls_sent,
     )
 
 
@@ -4605,6 +4676,20 @@ async def run_tts_pipeline(
     custom_vocab = build_custom_vocabulary(storyboard, workspace)
     clamped_conc = max(1, min(8, concurrency))
 
+    def _wave_standard_flex_calls(outcomes: Sequence[Any]) -> int:
+        if mode not in {"standard", "flex"}:
+            return 0
+        total = 0
+        for item in outcomes:
+            if isinstance(item, AudioQaExhaustedError):
+                total += item.tts_calls_sent
+            elif isinstance(item, BaseException):
+                total += int(getattr(item, "_ctl_tts_calls_sent", 0))
+            else:
+                _sid, _cid, payload = item
+                total += int(payload[6])
+        return total
+
     # Step 3: Synthesis + QA wave with centralized, concurrency-safe at-most-once 404 recovery
     while True:
         batch_audio_map: dict[str, tuple[bytes, WavAcousticStats]] = {}
@@ -4666,6 +4751,9 @@ async def run_tts_pipeline(
             and api_client is not None
             and hasattr(api_client, "voices")
         ):
+            wave_calls = _wave_standard_flex_calls(raw_outcomes)
+            if wave_calls > 0:
+                increment_rpd_usage(workspace, wave_calls)
             voice_cfg = _recover_missing_designed_voice(
                 workspace,
                 voice_cfg,
@@ -4679,6 +4767,7 @@ async def run_tts_pipeline(
         break
 
     qa_failures: list[dict[str, Any]] = []
+    qa_failed_tts_calls = 0
     per_scene_results: dict[
         str, dict[str, tuple[bytes, WavAcousticStats, list[AsrWord], QaReport, int, bool]]
     ] = {s.scene_id: {} for s in target_scenes}
@@ -4688,13 +4777,24 @@ async def run_tts_pipeline(
 
     total_standard_flex_calls = 0
     any_uncached_ran = False
+    first_unexpected_exc: BaseException | None = None
 
     for outcome in raw_outcomes:
         if isinstance(outcome, AudioQaExhaustedError):
             qa_failures.extend(outcome.failures)
+            qa_failed_tts_calls += outcome.tts_calls_sent
+            if mode in {"standard", "flex"}:
+                total_standard_flex_calls += outcome.tts_calls_sent
+            if outcome.tts_calls_sent > 0:
+                any_uncached_ran = True
             continue
         if isinstance(outcome, BaseException):
-            raise outcome
+            exc_calls = int(getattr(outcome, "_ctl_tts_calls_sent", 0))
+            if mode in {"standard", "flex"}:
+                total_standard_flex_calls += exc_calls
+            if first_unexpected_exc is None:
+                first_unexpected_exc = outcome
+            continue
         scene_id, chunk_id, (wb, stats, asr_w, report, attempts, cache_hit, calls_sent) = outcome
         per_scene_results[scene_id][chunk_id] = (wb, stats, asr_w, report, attempts, cache_hit)
         per_scene_tts_calls[scene_id] += calls_sent
@@ -4708,6 +4808,9 @@ async def run_tts_pipeline(
 
     if total_standard_flex_calls > 0:
         increment_rpd_usage(workspace, total_standard_flex_calls)
+
+    if first_unexpected_exc is not None:
+        raise first_unexpected_exc
 
     # Step 4: Post-synthesis last_used_at (& rolling expire_time slide) update
     if any_uncached_ran:
@@ -4732,6 +4835,7 @@ async def run_tts_pipeline(
         raise AudioQaExhaustedError(
             f"{len(qa_failures)} chunk(s) failed Audio QA. See {failures_path}.",
             failures=qa_failures,
+            tts_calls_sent=qa_failed_tts_calls,
         )
 
     manifests: dict[str, schemas.SceneAudioManifest] = {}
@@ -4900,7 +5004,7 @@ def _select_scenes(
 ) -> list[schemas.StoryboardScene]:
     if scenes_arg.strip().lower() == "all":
         return list(storyboard.scenes)
-    requested = [s.strip() for s in scenes_arg.split(",") if s.strip()]
+    requested = list(dict.fromkeys(s.strip() for s in scenes_arg.split(",") if s.strip()))
     by_id = {s.scene_id: s for s in storyboard.scenes}
     missing = [sid for sid in requested if sid not in by_id]
     if missing:
@@ -4991,20 +5095,18 @@ def main(argv: list[str] | None = None, *, client: Any | None = None) -> int:
                 )
             audition_result = (
                 audition_voice(workspace, cfg, args.audition_text, client=client)
-                if args.audition_text
+                if args.audition_text and not args.dry_run
                 else None
             )
-            print(
-                json.dumps(
-                    _format_voice_bootstrap_output(
-                        workspace,
-                        cfg,
-                        adopted=bool(args.adopt_voice_id),
-                        audition_result=audition_result,
-                    ),
-                    indent=2,
-                )
+            out_boot = _format_voice_bootstrap_output(
+                workspace,
+                cfg,
+                adopted=bool(args.adopt_voice_id),
+                audition_result=audition_result,
             )
+            if args.dry_run:
+                out_boot["dry_run"] = True
+            print(json.dumps(out_boot, indent=2))
             return EXIT_OK
 
         voice_cfg: VoiceConfig | None = None
@@ -5039,20 +5141,20 @@ def main(argv: list[str] | None = None, *, client: Any | None = None) -> int:
                     force=args.force,
                     client=client,
                 )
-            audition_result = audition_voice(
-                workspace, voice_cfg, args.audition_text, client=client
+            audition_result = (
+                None
+                if args.dry_run
+                else audition_voice(workspace, voice_cfg, args.audition_text, client=client)
             )
-            print(
-                json.dumps(
-                    _format_voice_bootstrap_output(
-                        workspace,
-                        voice_cfg,
-                        adopted=bool(args.adopt_voice_id),
-                        audition_result=audition_result,
-                    ),
-                    indent=2,
-                )
+            out_aud = _format_voice_bootstrap_output(
+                workspace,
+                voice_cfg,
+                adopted=bool(args.adopt_voice_id),
+                audition_result=audition_result,
             )
+            if args.dry_run:
+                out_aud["dry_run"] = True
+            print(json.dumps(out_aud, indent=2))
             return EXIT_OK
 
         if not sb_path.is_file():

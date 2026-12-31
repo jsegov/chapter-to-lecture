@@ -1856,7 +1856,7 @@ def validate_artifact(
     try:
         raw_text = target.read_text(encoding="utf-8")
         data = json.loads(raw_text)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return 2, {
             "valid": False,
             "kind": kind,

@@ -1646,3 +1646,68 @@ def test_l11_v3_standalone_self_containment_gate(tmp_path: Path) -> None:
         f"Unexpected L11 false positives: {r_fp.findings}"
     )
     assert not any(f.rule_id == "L11" for f in r_fp.findings)
+
+
+def test_l03_unicode_math_covers_full_greek_alphabet(tmp_path: Path) -> None:
+    # Previously missed common Greek letters + polytonic Greek are all matched
+    for glyph in "δεηνξρτφψωΔΣΠΦΨΛΘαβγκλσθμπΩἀ":
+        assert lint_storyboard._UNICODE_MATH_RE.search(glyph) is not None, f"Missed glyph {glyph!r}"
+    # Standard English prose & typographic punctuation stay unaffected
+    assert lint_storyboard._UNICODE_MATH_RE.search("Cohen's kappa — score 0.48!") is None
+
+    sb = _make_clean_storyboard()
+    sb["scenes"][1]["beats"][0]["audio_track"]["spoken_text"] = (
+        _prose_with_words(35, anchor_id="coin_flip") + " Notice how Δ and δ change here."
+    )
+    ws = _setup_workspace(tmp_path / "greek_l03", sb)
+    report = lint_storyboard.lint_storyboard_data(sb, workspace=ws)
+    assert any(
+        f.rule_id == "L03" and f.severity == "ERROR" and "Unicode math" in f.message
+        for f in report.findings
+    )
+
+
+def test_l11_d2_diagram_catches_l11b_page_ref_and_l11c_chapter_framing(tmp_path: Path) -> None:
+    sb = _make_clean_storyboard()
+    sb["scenes"][2]["assets"] = [
+        {
+            "asset_id": "leaky_d2",
+            "producer": "d2_diagram",
+            "spec": {
+                "d2_source": (
+                    'step_a: "See page 67 for details"\nstep_b: "Chapter 4 Pipeline Overview"\n'
+                )
+            },
+        }
+    ]
+    ws = _setup_workspace(tmp_path / "d2_l11bc", sb)
+    report = lint_storyboard.lint_storyboard_data(sb, workspace=ws)
+    assert any(
+        f.rule_id == "L11"
+        and f.severity == "ERROR"
+        and "[L11b]" in f.message
+        and "asset['leaky_d2']" in f.message
+        for f in report.findings
+    )
+    assert any(
+        f.rule_id == "L11"
+        and f.severity == "ERROR"
+        and "[L11c]" in f.message
+        and "asset['leaky_d2']" in f.message
+        for f in report.findings
+    )
+
+
+def test_lint_workspace_binary_invalid_utf8_exits_2_cleanly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ws = tmp_path / "binary_sb_ws"
+    sb_path = ws / "02_pedagogy" / "director_storyboard.json"
+    sb_path.parent.mkdir(parents=True, exist_ok=True)
+    sb_path.write_bytes(b"\xff\xfe\x00\x80not-utf8")
+
+    rc = lint_storyboard.main(["--workspace", str(ws), "--json"])
+    assert rc == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["passed"] is False
+    assert "Failed to read/parse storyboard JSON" in payload["error"]
