@@ -12,6 +12,12 @@ project.json
 voice_config.json
 qa_contact_sheet.png
 *.anchors.json
+visual_bible.json
+visual_bible/
+visual_bible_refs/
+video_overlays.json
+sfx_events.json
+*.qa.json
 
 # Raw book photos, PDFs, audio, video & subtitle outputs
 *.heic
@@ -28,6 +34,7 @@ qa_contact_sheet.png
 *.mkv
 *.mov
 *.wav
+!assets/sfx/*.wav
 *.mp3
 *.flac
 *.m4a

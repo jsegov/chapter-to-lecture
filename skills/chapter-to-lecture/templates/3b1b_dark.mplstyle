@@ -6,8 +6,8 @@
 figure.facecolor: none
 figure.edgecolor: none
 axes.facecolor: 0B0E14
-axes.edgecolor: 555D66
-axes.linewidth: 1.1
+axes.edgecolor: 30363D
+axes.linewidth: 1.0
 axes.grid: True
 axes.axisbelow: True
 axes.spines.top: False
@@ -21,19 +21,23 @@ axes.labelcolor: E6EDF3
 axes.titlecolor: FFFFFF
 axes.titlesize: 14
 axes.titleweight: bold
+axes.titlepad: 12
 axes.labelsize: 12
+axes.labelpad: 8
 xtick.color: BBBBBB
 ytick.color: BBBBBB
 xtick.labelsize: 10.5
 ytick.labelsize: 10.5
+xtick.major.pad: 6
+ytick.major.pad: 6
 
-grid.color: 2A2F37
-grid.linewidth: 0.8
-grid.alpha: 0.75
+grid.color: 232A35
+grid.linewidth: 0.75
+grid.alpha: 0.55
 
-legend.facecolor: 161B22
+legend.facecolor: 0D1117
 legend.edgecolor: 30363D
-legend.framealpha: 0.92
+legend.framealpha: 0.94
 legend.fontsize: 10
 
 font.family: sans-serif

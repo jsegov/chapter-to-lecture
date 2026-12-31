@@ -86,8 +86,12 @@
   :root {
     --bg-canvas: #000000;
     --bg-card: #0D1117;
+    --bg-card-top: #131924;
+    --bg-card-bottom: #0B0F17;
     --bg-elevated: #161B22;
     --border: #30363D;
+    --specular-rim: rgba(255, 255, 255, 0.10);
+    --card-accent: {{ spec.accent_color | default('#58C4DD') }};
     --text: #F0F6FC;
     --muted: #9BA3B0;
     --dark-ink: #010101;
@@ -123,11 +127,28 @@
 
   #card-root {
     width: {{ width_px }}px;
-    background: var(--bg-card);
+    background: linear-gradient(180deg, var(--bg-card-top) 0%, var(--bg-card-bottom) 100%);
     border: 1.5px solid var(--border);
     border-radius: 14px;
     padding: 24px 28px;
     position: relative;
+    /* Strictly INSET shadows on #card-root so outer (0, 0) corner stays alpha == 0 */
+    box-shadow:
+      inset 0 1px 0 var(--specular-rim),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+  }
+
+  .elevated-panel {
+    box-shadow:
+      0 8px 24px rgba(0, 0, 0, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  .ctl-icon {
+    display: inline-block;
+    vertical-align: -0.15em;
+    flex-shrink: 0;
   }
 
   .card-header {
@@ -210,6 +231,11 @@
 </style>
 </head>
 <body>
+  {% macro render_icon(name, color='currentColor', size=18, stroke_width=2.0) -%}
+    {%- if icon is defined and icon is callable -%}
+      {{ icon(name, color=color, size=size, stroke_width=stroke_width) }}
+    {%- endif -%}
+  {%- endmacro %}
   <div id="card-root">
     {% block content %}{% endblock %}
     {% if spec.source_citation %}

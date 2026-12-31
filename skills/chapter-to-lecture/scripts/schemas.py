@@ -11,6 +11,9 @@ Single source of truth for all JSON boundaries across Stages 0-6 of the
   - ``<asset_id>.anchors.json`` (``AssetAnchorsManifest``)
   - ``actual_beat_offsets.json`` (``ActualBeatOffsets``)
   - ``render_meta.json`` (``RenderMeta``)
+  - ``visual_bible.json`` (``BookVisualBible``)
+  - ``video_overlays.json`` (``VideoOverlayManifest``)
+  - ``sfx_events.json`` (``SfxEventManifest``)
 
 CLI usage:
     python schemas.py validate <kind> <path> [--json]
@@ -72,6 +75,19 @@ CANONICAL_3B1B_PALETTE: dict[str, str] = {
     "GREY_D": "#444444",
 }
 
+OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE: dict[str, str] = {
+    "void": "#06090F",
+    "surface": "#0D1117",
+    "elevated": "#161B22",
+    "border": "#30363D",
+    "cyan": "#58C4DD",
+    "emerald": "#83C167",
+    "amber": "#FFFF00",
+    "coral": "#FC6255",
+    "teal": "#5CD0B3",
+    "purple": "#9A72AC",
+}
+
 PaletteColorName = Literal[
     "BLUE",
     "YELLOW",
@@ -99,12 +115,18 @@ STYLE_CUE_TO_GEMINI_STYLE: dict[str, str] = {
     "recap": "crisp, energetic, confident synthesis with warm forward momentum",
 }
 
+VisualTier = Literal["deterministic_pro", "editorial_standard"]
+
+AestheticPreset = Literal["obsidian_isometric_minimal"]
+
 VisualModality = Literal[
     "manim",
     "manim_card",
     "manim_diagram",
     "manim_chart",
     "manim_figure_overlay",
+    "manim_editorial",
+    "manim_motion",
 ]
 
 ActName = Literal[
@@ -141,7 +163,37 @@ HtmlCardTemplate = Literal[
     "comparison_card",
 ]
 
-AssetProducer = Literal["html_card", "d2_diagram", "mpl_chart"]
+HtmlMotionTemplate = Literal[
+    "act_stinger",
+    "animated_code_diff",
+]
+
+AssetProducer = Literal[
+    "html_card",
+    "d2_diagram",
+    "mpl_chart",
+    "editorial_plate",
+    "icon_emblem",
+    "html_motion",
+]
+
+SfxCueName = Literal[
+    "whoosh_in",
+    "whoosh_out",
+    "tick_soft",
+    "pop_reveal",
+    "bloom_formula",
+    "chime_ponder",
+    "thud_alert",
+    "lock_click",
+]
+
+VisualBiblePlateId = Literal[
+    "ref_world_isometric",
+    "ref_metaphor_object",
+    "ref_human_silhouette",
+    "ref_backdrop_texture",
+]
 
 
 # ---------------------------------------------------------------------------
@@ -171,6 +223,12 @@ class ProjectConfig(StrictModel):
     saturation_boost: float = Field(1.30, ge=1.0, le=1.5)
     target_lufs: float = Field(-14.0, ge=-24.0, le=-10.0)
     music_enabled: bool = True
+    # --- V4 additions (all defaulted for 100% v1.0 compatibility) ---
+    visual_tier: VisualTier = "editorial_standard"
+    enable_ambient_canvas: bool = True
+    enable_bloom: bool = False
+    enable_sfx: bool = True
+    scene_edge_fade_s: float = Field(0.30, ge=0.0, le=1.0)
 
 
 class CheckpointState(StrictModel):
@@ -219,6 +277,14 @@ class AssetCacheRecord(StrictModel):
     png_sha256: Sha256Str | None = None
     anchors_sha256: Sha256Str | None = None
     status: Literal["pending", "stale", "done", "failed"] = "pending"
+    # --- V4 optional fields (all defaulted for 100% v1.0 compatibility) ---
+    visual_bible_sha256: Sha256Str | None = None
+    mp4_path: str | None = None
+    mp4_sha256: Sha256Str | None = None
+    layers: dict[str, str] = Field(default_factory=dict)
+    layer_paths: list[str] = Field(default_factory=list)
+    qa_json_path: str | None = None
+    fallback_used: bool = False
 
 
 class SceneManifestEntry(StrictModel):
@@ -260,6 +326,10 @@ class TelemetrySummary(StrictModel):
     tts_audio_seconds_billed: float = 0.0
     transcribe_audio_seconds_billed: float = 0.0
     music_tracks_generated: int = 0
+    genmedia_images_generated: int = 0
+    genmedia_layers_billed: int = 0
+    genmedia_vlm_qa_calls: int = 0
+    genmedia_estimated_usd: float = 0.0
     estimated_api_cost_usd: float = 0.0
 
 
@@ -656,6 +726,7 @@ class BookMemory(StrictModel):
     book_title: str
     authors: list[str] = Field(default_factory=list)
     voice_config_ref: str | None = None
+    visual_bible_ref: str | None = None
     learner_profile: LearnerProfile = Field(default_factory=LearnerProfile)
     global_symbol_color_ledger: dict[str, SymbolLedgerEntry] = Field(default_factory=dict)
     notation_collisions: list[NotationCollision] = Field(default_factory=list)
@@ -687,7 +758,7 @@ class SymbolPaletteEntry(StrictModel):
 class AssetSpec(StrictModel):
     asset_id: str = Field(..., pattern=r"^[a-z0-9][a-z0-9_-]{1,48}$")
     producer: AssetProducer
-    template: HtmlCardTemplate | str | None = None
+    template: HtmlCardTemplate | HtmlMotionTemplate | str | None = None
     spec: dict[str, Any]
     expected_anchors: list[str] = Field(default_factory=list)
     expected_routes: list[str] = Field(default_factory=list)
@@ -911,6 +982,14 @@ class AssetAnchorsManifest(StrictModel):
     anchors: dict[str, NormalizedBox] = Field(default_factory=dict)
     routes: dict[str, list[tuple[float, float]]] = Field(default_factory=dict)
     qa_checks: AssetQaChecks = Field(default_factory=AssetQaChecks)
+    # --- V4 optional fields (all defaulted for 100% v1.0 compatibility) ---
+    layers: dict[str, str] = Field(default_factory=dict)
+    mp4_path: str | None = None
+    duration_s: float | None = Field(default=None, ge=0.0)
+    frame_count: int | None = Field(default=None, ge=0)
+    fallback_used: bool = False
+    cohesion_score: float | None = Field(default=None, ge=0.0, le=5.0)
+    gate_b5_metrics: dict[str, Any] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -977,6 +1056,138 @@ class RenderMeta(StrictModel):
     max_overrun_s: float
     contact_sheet_paths: list[str] = Field(default_factory=list)
     render_wall_s: float
+
+
+# ---------------------------------------------------------------------------
+# 10. Book Visual Bible Schema (`../visual_bible.json`)
+# ---------------------------------------------------------------------------
+
+
+class ReferencePlateRecord(StrictModel):
+    plate_id: VisualBiblePlateId
+    path: str  # Relative to book_dir, e.g. "visual_bible/ref_world_isometric.png"
+    sha256: Sha256Str
+    role: str
+    transparent_rgba: bool = False
+    width_px: int = Field(..., ge=64)
+    height_px: int = Field(..., ge=64)
+
+
+ReferencePlateEntry = ReferencePlateRecord
+
+
+class VisualBibleStyleLock(StrictModel):
+    immutable_prefix: str = (
+        "Sleek dark-obsidian isometric and minimalist editorial technical illustration "
+        "matching the exact lighting, matte dark-slate obsidian geometry (#06090F to #161B22), "
+        "crisp hairline rim highlights, and restrained glowing accents strictly limited to "
+        "cyan (#58C4DD), emerald (#83C167), amber (#FFFF00), coral (#FC6255), teal (#5CD0B3), "
+        "and purple (#9A72AC) from the attached Master Style Reference plates."
+    )
+    negative_constraints: list[str] = Field(
+        default_factory=lambda: [
+            "ABSOLUTELY ZERO text, letters, numbers, labels, captions, logos, UI words, or watermarks",
+            "NO photorealistic human faces, skin texture, or stock photography",
+            "NO bright white, cream, or light-grey backgrounds",
+            "NO cluttered cyberpunk neon glare, lens flares, or muddy rainbow gradients",
+            "NO glossy 3D plastic toys or cartoon outlines",
+        ]
+    )
+    human_rule: str = (
+        "Represent humans strictly as sleek geometric dark-slate silhouettes with subtle "
+        "cyan/emerald/coral rim-lit shoulder profiles and minimal faceted head geometry."
+    )
+
+
+class BookVisualBible(StrictModel):
+    schema_version: Literal["1.0"] = "1.0"
+    book_id: SlugStr
+    aesthetic_preset: AestheticPreset = "obsidian_isometric_minimal"
+    palette_hex: dict[str, HexColorStr] = Field(
+        default_factory=lambda: dict(OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE)
+    )
+    style_lock: VisualBibleStyleLock = Field(default_factory=VisualBibleStyleLock)
+    reference_plates: dict[VisualBiblePlateId, ReferencePlateRecord]
+    style_contact_sheet_path: str = "visual_bible/style_contact_sheet.png"
+    approved: bool = False
+    model_id: str = "gemini-nano-banana-3"
+    created_at: datetime
+    updated_at: datetime | None = None
+    visual_bible_sha256: Sha256Str
+
+    @model_validator(mode="after")
+    def _validate_four_canonical_plates(self) -> BookVisualBible:
+        required = {
+            "ref_world_isometric",
+            "ref_metaphor_object",
+            "ref_human_silhouette",
+            "ref_backdrop_texture",
+        }
+        missing = sorted(required - set(self.reference_plates.keys()))
+        if missing:
+            raise ValueError(f"BookVisualBible missing required reference plates: {missing}")
+        for key, entry in self.reference_plates.items():
+            if entry.plate_id != key:
+                raise ValueError(
+                    f"reference_plates[{key!r}].plate_id mismatch: got {entry.plate_id!r}"
+                )
+        return self
+
+
+# ---------------------------------------------------------------------------
+# 11. Video Overlay Sidecar (`04_scenes/<scene_id>/video_overlays.json`)
+# ---------------------------------------------------------------------------
+
+
+class VideoOverlaySpec(StrictModel):
+    asset_id: str = Field(..., pattern=r"^[a-z0-9][a-z0-9_-]{1,48}$")
+    mp4_path: str
+    start_frame: int = Field(..., ge=0)
+    end_frame: int = Field(..., gt=0)
+    rect_px: tuple[int, int, int, int]
+    corner_radius_px: int = Field(18, ge=0, le=200)
+    fade_in_frames: int = Field(8, ge=0, le=90)
+    fade_out_frames: int = Field(8, ge=0, le=90)
+    apply_saturation_grade: bool = False
+    strip_audio: bool = True
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> VideoOverlaySpec:
+        if self.end_frame <= self.start_frame:
+            raise ValueError(
+                f"end_frame ({self.end_frame}) must be > start_frame ({self.start_frame})"
+            )
+        x, y, w, h = self.rect_px
+        if x < 0 or y < 0 or w <= 0 or h <= 0:
+            raise ValueError(f"rect_px (x, y, w, h) must have x,y>=0 and w,h>0; got {self.rect_px}")
+        return self
+
+
+class VideoOverlayManifest(StrictModel):
+    schema_version: Literal["1.0"] = "1.0"
+    scene_id: SceneIdStr
+    fps: int = Field(30, ge=1, le=120)
+    resolution: tuple[int, int] = (1920, 1080)
+    overlays: list[VideoOverlaySpec] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# 12. SFX Event Sidecar (`04_scenes/<scene_id>/sfx_events.json`)
+# ---------------------------------------------------------------------------
+
+
+class SfxEvent(StrictModel):
+    frame: int = Field(..., ge=0)
+    cue_name: SfxCueName
+    volume_db: float = Field(0.0, ge=-24.0, le=6.0)
+    beat_id: str | None = None
+
+
+class SfxEventManifest(StrictModel):
+    schema_version: Literal["1.0"] = "1.0"
+    scene_id: SceneIdStr
+    fps: int = Field(30, ge=1, le=120)
+    events: list[SfxEvent] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -1122,6 +1333,50 @@ def save_book_memory(memory: BookMemory, path: str | Path) -> Path:
     return save_json_atomic(target, validated)
 
 
+def compute_visual_bible_sha256(
+    *,
+    aesthetic_preset: str,
+    palette_hex: Mapping[str, str],
+    style_lock: VisualBibleStyleLock | Mapping[str, Any],
+    reference_plates: Mapping[str, ReferencePlateRecord | Mapping[str, Any]],
+    model_id: str = "gemini-nano-banana-3",
+) -> str:
+    """Canonical content hash of ``BookVisualBible`` (excludes timestamps & ``approved``)."""
+    plate_digests = {
+        pid: (entry.sha256 if isinstance(entry, ReferencePlateRecord) else str(entry["sha256"]))
+        for pid, entry in sorted(reference_plates.items())
+    }
+    return canonical_sha256(
+        {
+            "schema": "visual_bible_v1",
+            "aesthetic_preset": aesthetic_preset,
+            "model_id": model_id,
+            "palette_hex": {k: palette_hex[k] for k in sorted(palette_hex)},
+            "style_lock": (
+                style_lock.model_dump(mode="json")
+                if isinstance(style_lock, BaseModel)
+                else dict(style_lock)
+            ),
+            "plate_sha256s": plate_digests,
+        }
+    )
+
+
+def load_visual_bible(path: str | Path) -> BookVisualBible:
+    """Load and strictly validate ``visual_bible.json`` from a file or book directory."""
+    target = _resolve_manifest_path(path, "visual_bible.json")
+    return BookVisualBible.model_validate_json(target.read_text(encoding="utf-8"))
+
+
+def save_visual_bible(bible: BookVisualBible, path: str | Path) -> Path:
+    """Atomically persist a validated ``BookVisualBible`` to ``visual_bible.json``."""
+    validated = (
+        bible if isinstance(bible, BookVisualBible) else BookVisualBible.model_validate(bible)
+    )
+    target = _resolve_manifest_path(path, "visual_bible.json")
+    return save_json_atomic(target, validated)
+
+
 # ---------------------------------------------------------------------------
 # Content-Addressed SHA-256 DAG & Surgical Invalidation Helpers (Nodes N0-N5)
 # ---------------------------------------------------------------------------
@@ -1263,6 +1518,8 @@ def compute_asset_spec_hash(
     template_sha256: str | None = None,
     symbol_palette: Mapping[str, Any] | None = None,
     fonts_sha256: str | None = None,
+    visual_bible_sha256: str = "",
+    saturation_boost: float | None = None,
 ) -> str:
     """Node N3c (`asset(s, a)`): canonical hash over asset spec, template, palette & fonts."""
     data = asset.model_dump(mode="json") if isinstance(asset, BaseModel) else dict(asset)
@@ -1274,18 +1531,21 @@ def compute_asset_spec_hash(
         if symbol_palette
         else {}
     )
-    return canonical_sha256(
-        {
-            "producer": data["producer"],
-            "template": data.get("template"),
-            "template_sha": template_sha256,
-            "spec": data["spec"],
-            "palette": palette_payload,
-            "width_px": data.get("width_px", 1200),
-            "dpr": data.get("dpr", 3),
-            "fonts_sha": fonts_sha256,
-        }
-    )
+    payload: dict[str, Any] = {
+        "producer": data["producer"],
+        "template": data.get("template"),
+        "template_sha": template_sha256,
+        "spec": data["spec"],
+        "palette": palette_payload,
+        "width_px": data.get("width_px", 1200),
+        "dpr": data.get("dpr", 3),
+        "fonts_sha": fonts_sha256,
+    }
+    if visual_bible_sha256:
+        payload["visual_bible_sha256"] = visual_bible_sha256
+    if saturation_boost is not None:
+        payload["saturation_boost"] = round(float(saturation_boost), 4)
+    return canonical_sha256(payload)
 
 
 def compute_assets_bundle_hash(asset_spec_hashes: Mapping[str, str]) -> str:
@@ -1309,23 +1569,49 @@ def compute_render_input_hash(
     math_engine: str = "typst",
     saturation_boost: float = 1.30,
     quality: Literal["draft_480p15", "final_1080p30"] = "final_1080p30",
+    enable_ambient_canvas: bool | None = None,
+    enable_bloom: bool | None = None,
+    scene_edge_fade_s: float | tuple[float, float] | None = None,
+    video_overlays_sha256: str | None = None,
 ) -> str:
     """Node N4 (`render(s)`): canonical hash over code, audio manifest, assets & render config."""
-    return canonical_sha256(
-        {
-            "code": code_sha256,
-            "kit": lecture_kit_sha256,
-            "audio_manifest": audio_manifest_sha256,
-            "assets_bundle": assets_bundle_sha256,
-            "render_cfg": {
-                "fps": int(fps),
-                "resolution": [int(resolution[0]), int(resolution[1])],
-                "math_engine": math_engine,
-                "saturation_boost": round(float(saturation_boost), 4),
-                "quality": quality,
-            },
-        }
-    )
+    render_cfg: dict[str, Any] = {
+        "fps": int(fps),
+        "resolution": [int(resolution[0]), int(resolution[1])],
+        "math_engine": math_engine,
+        "saturation_boost": round(float(saturation_boost), 4),
+        "quality": quality,
+    }
+    if enable_ambient_canvas is not None:
+        render_cfg["enable_ambient_canvas"] = bool(enable_ambient_canvas)
+    if enable_bloom is not None:
+        render_cfg["enable_bloom"] = bool(enable_bloom)
+    if scene_edge_fade_s is not None:
+        if isinstance(scene_edge_fade_s, Sequence) and not isinstance(
+            scene_edge_fade_s, (str, bytes)
+        ):
+            if len(scene_edge_fade_s) != 2:
+                raise ValueError(
+                    f"scene_edge_fade_s sequence must have length 2, got {scene_edge_fade_s!r}"
+                )
+            fade_in_r = round(float(scene_edge_fade_s[0]), 4)
+            fade_out_r = round(float(scene_edge_fade_s[1]), 4)
+            render_cfg["scene_edge_fade_s"] = (
+                [fade_in_r, fade_out_r] if fade_in_r != fade_out_r else fade_in_r
+            )
+        else:
+            render_cfg["scene_edge_fade_s"] = round(float(scene_edge_fade_s), 4)
+
+    payload: dict[str, Any] = {
+        "code": code_sha256,
+        "kit": lecture_kit_sha256,
+        "audio_manifest": audio_manifest_sha256,
+        "assets_bundle": assets_bundle_sha256,
+        "render_cfg": render_cfg,
+    }
+    if video_overlays_sha256 is not None:
+        payload["video_overlays"] = video_overlays_sha256
+    return canonical_sha256(payload)
 
 
 def compute_assembly_input_hash(
@@ -1336,18 +1622,23 @@ def compute_assembly_input_hash(
     music_cfg_hash: str,
     target_lufs: float = -14.0,
     quality: Literal["draft", "final"] = "final",
+    sfx_events_hashes: Sequence[tuple[str, str | None]] | None = None,
+    enable_sfx: bool | None = None,
 ) -> str:
     """Node N5 (`assemble_final`/`assemble_draft`): canonical hash over scene MP4s, audio & music."""
-    return canonical_sha256(
-        {
-            "scene_mp4s": [[sid, h] for sid, h in scene_mp4_hashes],
-            "manifests": [[sid, h] for sid, h in audio_manifest_hashes],
-            "offsets": [[sid, h] for sid, h in beat_offset_hashes],
-            "music": music_cfg_hash,
-            "target_lufs": round(float(target_lufs), 3),
-            "quality": quality,
-        }
-    )
+    payload: dict[str, Any] = {
+        "scene_mp4s": [[sid, h] for sid, h in scene_mp4_hashes],
+        "manifests": [[sid, h] for sid, h in audio_manifest_hashes],
+        "offsets": [[sid, h] for sid, h in beat_offset_hashes],
+        "music": music_cfg_hash,
+        "target_lufs": round(float(target_lufs), 3),
+        "quality": quality,
+    }
+    if sfx_events_hashes is not None:
+        payload["sfx_events"] = [[sid, h] for sid, h in sfx_events_hashes]
+    if enable_sfx is not None:
+        payload["enable_sfx"] = bool(enable_sfx)
+    return canonical_sha256(payload)
 
 
 class SceneDagSnapshot(StrictModel):
@@ -1737,6 +2028,9 @@ SCHEMA_REGISTRY: dict[str, type[StrictModel]] = {
     "render_meta": RenderMeta,
     "actual_beat_offsets": ActualBeatOffsets,
     "prep_report": PrepReport,
+    "visual_bible": BookVisualBible,
+    "video_overlays": VideoOverlayManifest,
+    "sfx_events": SfxEventManifest,
 }
 
 

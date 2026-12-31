@@ -90,7 +90,12 @@ MATH_STRING_FUNCS = frozenset(
     {"Formula", "MathTypst", "MathTex", "Tex", "SingleStringMathTex", "SingleStringTex"}
 )
 TYPST_INK_FUNCS = frozenset({"Typst", "SafeTypstProse", "Formula", "MathTypst"})
-IMAGE_CONSTRUCTORS = frozenset({"ImageMobject", "AnchorOverlayCard", "ImageMobjectFromCamera"})
+IMAGE_CONSTRUCTORS = frozenset(
+    {"ImageMobject", "AnchorOverlayCard", "ImageMobjectFromCamera", "EditorialFrame"}
+)
+IMAGE_LOADER_METHODS = frozenset(
+    {"load_card", "load_editorial_frame", "mount_video_slot", "overlay_layer"}
+)
 
 BANNED_UNSAFE_IMPORTS = frozenset(
     {
@@ -186,6 +191,15 @@ FILLED_RECT_CLASSES = frozenset(
     }
 )
 
+FILLED_CONTAINER_CLASSES = frozenset(
+    {
+        "GlassCard",
+        "MetricStatCard",
+        "CalloutBanner",
+        "EditorialFrame",
+    }
+)
+
 TRANSFORM_CHAIN_METHODS = frozenset(
     {
         "move_to",
@@ -209,8 +223,27 @@ TRANSFORM_CHAIN_METHODS = frozenset(
     }
 )
 
-CMU_DEFAULT_TEXT_FUNCS = frozenset({"SafeTitle", "ProseText", "SafeBullets", "_CMUText"})
-CMU_EXPLICIT_TEXT_FUNCS = frozenset({"Text", "SafeTypstProse"})
+CMU_DEFAULT_TEXT_FUNCS = frozenset(
+    {
+        "SafeTitle",
+        "ProseText",
+        "SafeBullets",
+        "_CMUText",
+        "HeaderBar",
+        "swap_header",
+        "CalloutBanner",
+    }
+)
+CMU_EXPLICIT_TEXT_FUNCS = frozenset(
+    {
+        "Text",
+        "SafeTypstProse",
+        "GlassCard",
+        "MetricStatCard",
+        "EditorialFrame",
+        "load_editorial_frame",
+    }
+)
 
 ON_SCREEN_TEXT_FUNCS = frozenset(
     {
@@ -229,6 +262,11 @@ ON_SCREEN_TEXT_FUNCS = frozenset(
         "SafeBraceLabel",
         "SafeVariable",
         "SafeMatrix",
+        "GlassCard",
+        "MetricStatCard",
+        "CalloutBanner",
+        "HeaderBar",
+        "EditorialFrame",
     }
 )
 
@@ -242,6 +280,9 @@ ON_SCREEN_TEXT_METHODS = frozenset(
         "get_y_axis_label",
         "get_graph_label",
         "get_T_label",
+        "swap_header",
+        "mount_video_slot",
+        "load_editorial_frame",
     }
 )
 
@@ -770,10 +811,46 @@ def _extract_text_args_for_builtin(call: ast.Call, short: str | None) -> list[as
         if (kw := _get_kwarg(call, "entries")) is not None:
             out.append(kw)
         return out
+    if short == "EditorialFrame":
+        for kw_name in ("eyebrow", "caption", "title", "subtitle"):
+            if (kw := _get_kwarg(call, kw_name)) is not None:
+                out.append(kw)
+        return out
+    if short in ("GlassCard", "MetricStatCard"):
+        if call.args:
+            out.append(call.args[0])
+        if len(call.args) >= 2:
+            out.append(call.args[1])
+        for kw_name in (
+            "title",
+            "body",
+            "value",
+            "label",
+            "eyebrow",
+            "delta",
+            "text",
+            "subtitle",
+        ):
+            if (kw := _get_kwarg(call, kw_name)) is not None:
+                out.append(kw)
+        return out
     if short in ON_SCREEN_TEXT_FUNCS:
         if call.args:
             out.append(call.args[0])
-        for kw_name in ("text", "markup", "label"):
+        for kw_name in (
+            "title",
+            "body",
+            "text",
+            "markup",
+            "eyebrow",
+            "subtitle",
+            "act_label",
+            "badge_text",
+            "caption",
+            "label",
+            "value",
+            "delta",
+        ):
             if (kw := _get_kwarg(call, kw_name)) is not None:
                 out.append(kw)
         return out
@@ -795,10 +872,30 @@ def _extract_text_args_for_builtin(call: ast.Call, short: str | None) -> list[as
                 out.append(call.args[2])
             if (kw := _get_kwarg(call, "label")) is not None:
                 out.append(kw)
+        elif attr in ("load_editorial_frame", "mount_video_slot"):
+            for kw_name in (
+                "eyebrow",
+                "caption",
+                "fallback_title",
+                "fallback_subtitle",
+                "title",
+                "subtitle",
+            ):
+                if (kw := _get_kwarg(call, kw_name)) is not None:
+                    out.append(kw)
         else:
             if call.args:
                 out.append(call.args[0])
-            for kw_name in ("text", "title", "label"):
+            for kw_name in (
+                "text",
+                "title",
+                "label",
+                "act_label",
+                "badge_text",
+                "subtitle",
+                "eyebrow",
+                "caption",
+            ):
                 if (kw := _get_kwarg(call, kw_name)) is not None:
                     out.append(kw)
     return out
@@ -810,10 +907,50 @@ def _extract_cmu_text_args_for_builtin(call: ast.Call, short: str | None) -> lis
     if short == "SafeBullets":
         out.extend(call.args)
         return out
+    if short in ("EditorialFrame", "load_editorial_frame"):
+        for kw_name in (
+            "eyebrow",
+            "caption",
+            "fallback_title",
+            "fallback_subtitle",
+            "title",
+            "subtitle",
+        ):
+            if (kw := _get_kwarg(call, kw_name)) is not None:
+                out.append(kw)
+        return out
+    if short in ("GlassCard", "MetricStatCard"):
+        if call.args:
+            out.append(call.args[0])
+        if len(call.args) >= 2:
+            out.append(call.args[1])
+        for kw_name in (
+            "title",
+            "body",
+            "value",
+            "label",
+            "eyebrow",
+            "delta",
+            "text",
+            "markup",
+            "subtitle",
+        ):
+            if (kw := _get_kwarg(call, kw_name)) is not None:
+                out.append(kw)
+        return out
     if short in CMU_DEFAULT_TEXT_FUNCS or short in CMU_EXPLICIT_TEXT_FUNCS:
         if call.args:
             out.append(call.args[0])
-        for kw_name in ("text", "markup"):
+        for kw_name in (
+            "title",
+            "body",
+            "text",
+            "markup",
+            "eyebrow",
+            "subtitle",
+            "act_label",
+            "label",
+        ):
             if (kw := _get_kwarg(call, kw_name)) is not None:
                 out.append(kw)
     return out
@@ -1091,9 +1228,11 @@ class _SceneLinter(ast.NodeVisitor):
         key = self._binding_key(node)
         if key is not None and key in self.image_vars:
             return True
+        if isinstance(node, ast.Attribute) and node.attr == "card":
+            return self._is_image_expr(node.value)
         if isinstance(node, ast.Call):
             fname = _short_call_name(node.func)
-            if fname in IMAGE_CONSTRUCTORS or fname == "load_card":
+            if fname in IMAGE_CONSTRUCTORS or fname in IMAGE_LOADER_METHODS:
                 return True
         return False
 
@@ -1109,7 +1248,12 @@ class _SceneLinter(ast.NodeVisitor):
         key = self._binding_key(node)
         if key is not None and key in self.card_asset_map:
             return self.card_asset_map[key]
-        if isinstance(node, ast.Call) and _short_call_name(node.func) == "load_card":
+        if isinstance(node, ast.Attribute) and node.attr == "card":
+            return self._resolve_card_asset_id(node.value)
+        if isinstance(node, ast.Call) and _short_call_name(node.func) in (
+            "load_card",
+            "load_editorial_frame",
+        ):
             arg0 = node.args[0] if node.args else _get_kwarg(node, "asset_id")
             if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
                 return arg0.value
@@ -1157,6 +1301,20 @@ class _SceneLinter(ast.NodeVisitor):
                         return ("shape",)
             return existing
 
+        if isinstance(base, ast.Attribute) and base.attr == "bg":
+            parent_cls = self._classify_filled_expr(
+                base.value,
+                filled_vars=fvars,
+                filled_list_vars=flists,
+                rect_vars=rvars,
+                num_vars=nvars,
+            )
+            if parent_cls is not None and parent_cls[0] in ("shape", "vgroup", "spotlight"):
+                if set_fill_op is not None and set_fill_op <= 0.0:
+                    return None
+                return ("shape",)
+            return None
+
         if isinstance(base, ast.Subscript):
             cbase, _ = _unwrap_transform_chain(base.value, nvars)
             ckey = _static_binding_key(cbase)
@@ -1196,6 +1354,9 @@ class _SceneLinter(ast.NodeVisitor):
             return None
 
         short = _short_call_name(base.func)
+
+        if short in FILLED_CONTAINER_CLASSES or short == "load_editorial_frame":
+            return ("vgroup", frozenset({0}))
 
         if short in FILLED_RECT_CLASSES:
             if set_fill_op is not None:
@@ -2449,7 +2610,7 @@ class _SceneLinter(ast.NodeVisitor):
                 "ERROR",
                 node,
                 "Direct `SVGMobject(...)` silently drops `<text>`, `<foreignObject>`, gradients, and arrowheads",
-                "Compile assets via `render_assets.py` to 3x RGBA PNG + `anchors.json` and load via `AnchorOverlayCard`.",
+                "Compile assets via `render_assets.py` to 3x RGBA PNG + `anchors.json` and load via `AnchorOverlayCard`, or use `SafeIcon(...)` for UI icons.",
             )
 
     def _check_ctl008_call(self, node: ast.Call, short: str | None, dotted: str) -> None:
@@ -2557,6 +2718,19 @@ class _SceneLinter(ast.NodeVisitor):
                             f"Unknown audio cue ID `{cnode.value}` in `span(...)` (available: {avail})",
                             "Align cue IDs with `03_audio/<scene_id>_audio_manifest.json`.",
                         )
+        elif short == "mount_video_slot":
+            cue_kw = _get_kwarg(node, "start_cue")
+            if isinstance(cue_kw, ast.Constant) and isinstance(cue_kw.value, str):
+                self.referenced_cues.add(cue_kw.value)
+                if cue_kw.value not in self.manifest_cues:
+                    avail = ", ".join(sorted(self.manifest_cues))
+                    self._add(
+                        "CTL009",
+                        "ERROR",
+                        cue_kw,
+                        f"Unknown audio cue ID `{cue_kw.value}` in `mount_video_slot(...)` (available: {avail})",
+                        "Align cue IDs with `03_audio/<scene_id>_audio_manifest.json`.",
+                    )
 
     def _check_ctl010_call(self, node: ast.Call, short: str | None) -> None:
         if short not in TYPST_INK_FUNCS:
@@ -2618,7 +2792,7 @@ class _SceneLinter(ast.NodeVisitor):
     def _check_ctl012_call(self, node: ast.Call, short: str | None) -> None:
         if self.assets_data is None:
             return
-        if short == "load_card":
+        if short in ("load_card", "load_editorial_frame", "mount_video_slot"):
             arg0 = node.args[0] if node.args else _get_kwarg(node, "asset_id")
             if (
                 isinstance(arg0, ast.Constant)
@@ -2630,7 +2804,7 @@ class _SceneLinter(ast.NodeVisitor):
                     "CTL012",
                     "ERROR",
                     arg0,
-                    f"Unknown asset_id `{arg0.value}` in `load_card(...)` (available: {avail})",
+                    f"Unknown asset_id `{arg0.value}` in `{short}(...)` (available: {avail})",
                     "Run `render_assets.py` or match `asset_id` in `assets/asset_index.json`.",
                 )
             return

@@ -79,11 +79,33 @@ jobs:
           tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
           forbidden_prefixes = ("lectures/", ".venv/", ".manim_media/", "inputs/", "01_ingested/", "02_pedagogy/", "03_audio/", "04_scenes/", "05_output/")
           forbidden_suffixes = (".pdf", ".heic", ".mp4", ".wav", ".mp3", ".srt", ".vtt")
+          allowed_bundled_wavs = {
+              f"assets/sfx/{cue}.wav"
+              for cue in (
+                  "whoosh_in",
+                  "whoosh_out",
+                  "tick_soft",
+                  "pop_reveal",
+                  "bloom_formula",
+                  "chime_ponder",
+                  "thud_alert",
+                  "lock_click",
+              )
+          }
+          forbidden_filenames = (
+              ".env",
+              "project.json",
+              "book_memory.json",
+              "voice_config.json",
+              "visual_bible.json",
+              "video_overlays.json",
+              "sfx_events.json",
+          )
           bad = [
               p for p in tracked
               if p.startswith(forbidden_prefixes)
-              or p.lower().endswith(forbidden_suffixes)
-              or Path(p).name in (".env", "project.json", "book_memory.json", "voice_config.json")
+              or (p.lower().endswith(forbidden_suffixes) and p not in allowed_bundled_wavs)
+              or Path(p).name in forbidden_filenames
           ]
           assert not bad, f"Forbidden private/generated files tracked in git: {bad}"
           print(f"Hygiene OK: rules/AGENTS.md={len(agents_bytes)} bytes, tracked={len(tracked)} files")

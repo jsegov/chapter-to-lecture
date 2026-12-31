@@ -1,6 +1,6 @@
 """Stage 2 deterministic pre-render storyboard linter (`lint_storyboard.py`).
 
-Enforces all 11 deterministic v3 rules (`L01`-`L11`) at $0 API cost before Stage 3 TTS begins:
+Enforces all 12 deterministic v4 rules (`L01`-`L12`) at $0 API cost before Stage 3 TTS begins:
   - L01: Schema, Provenance & Silent `omitted_topics[]` Ref Integrity (`DirectorStoryboard`, `omitted_topics[]`, `chapter_knowledge.json`)
   - L02: Empirical 3b1b WPM, Per-Beat Sanity, Pause-Tier & Silence Budget (165-185 overall, 175-205 active, 8-14% silence)
   - L03: Spoken-Math, Vocal-Tag Presence & TTS Tag Hygiene (bans LaTeX, Unicode math, SSML, `<long pause>`, caption leaks)
@@ -12,6 +12,7 @@ Enforces all 11 deterministic v3 rules (`L01`-`L11`) at $0 API cost before Stage
   - L09: Visual Design, Anti-Slide-Deck Caps & Copyright Policy (`<= 4` colors, `RESERVED_EMPTY`, `redraw_first`, HTML card caps & two-tier overlap)
   - L10: TeX-Free Math Dry-Run Gate (`tex2typst` + `typst.compile()` when `math_engine == "typst"`)
   - L11: Standalone YouTube Self-Containment Gate (zero handout/study-sheet mentions, zero spoken/visual book/page/chapter/figure/further-reading plugs anywhere including final beat, internal IDs guard, unclosed sibling crowding guard, muted `source_citation` allowance)
+  - L12: Visual-Cadence Anti-Box-Spam Guard (WARNING-only: consecutive multi-box/column slide spam, static single-asset freezes > 45s without anchor changes, monotone text-wall runs)
 
 CLI usage:
     python lint_storyboard.py --workspace <chapter_dir> [--strict] [--json]
@@ -156,6 +157,21 @@ _L11_INTERNAL_ID_RE = re.compile(
     rf"\btrace\s+(?:#|number\s+)?{_SPOKEN_NUM_PAT}\b"
     r"|\b(?:example|exercise|problem|listing)\s+\d+\s*[-–.]\s*\d+\b"
     r"|\b(?:example|exercise|problem|listing)\s+#\d+\b",
+    re.IGNORECASE,
+)
+
+# L12: Visual-cadence anti-box-spam & monotone text-wall patterns (WARNING-only)
+_L12_BOX_SPAM_RE = re.compile(
+    r"\b(?:"
+    r"(?:3|three|4|four)[-\s]+(?:column|col|card|box|panel|pillar|tile)s?"
+    r"|(?:card|box|panel)\s+grid"
+    r"|side[-\s]by[-\s]side\s+(?:cards|boxes|panels)"
+    r"|wireframe\s+box(?:es)?"
+    r")\b",
+    re.IGNORECASE,
+)
+_L12_DYNAMIC_ACTION_RE = re.compile(
+    r"\b(?:morph|transform|plot|graph|chart|zoom|spotlight|trace|animate|sweep|gauge|slider|diagram|square|matrix|number\s+line)\b",
     re.IGNORECASE,
 )
 
@@ -316,6 +332,7 @@ class LintMetrics(StrictModel):
     manim_card_runtime_ratio: float = 0.0
     max_consecutive_card_scenes: int = 0
     max_html_card_words: int = 0
+    cadence_warning_count: int = 0
 
 
 class StoryboardLintReport(StrictModel):
@@ -1578,6 +1595,39 @@ def _extract_asset_l11_texts(asset: Any) -> tuple[str, str | None]:
                         if isinstance(val, str) and val.strip():
                             parts.append(val.strip())
         return " ".join(parts), citation
+    if asset.producer == "html_motion":
+        parts = []
+        for key in (
+            "title",
+            "act_label",
+            "subtitle",
+            "before_badge",
+            "after_badge",
+            "before_text",
+            "after_text",
+        ):
+            val = spec.get(key)
+            if isinstance(val, str) and val.strip():
+                parts.append(val.strip())
+        hunks = spec.get("hunks")
+        if isinstance(hunks, list):
+            for hunk in hunks:
+                if isinstance(hunk, dict):
+                    for key in ("section_title", "before", "after"):
+                        val = hunk.get(key)
+                        if isinstance(val, str) and val.strip():
+                            parts.append(val.strip())
+        return " ".join(parts), citation
+    if asset.producer in ("editorial_plate", "icon_emblem"):
+        # Scan ONLY user-visible fallback_card text (never spec["prompt"] / layer descriptions).
+        parts = []
+        fallback_card = spec.get("fallback_card")
+        if isinstance(fallback_card, dict):
+            for key in ("title", "subtitle"):
+                val = fallback_card.get(key)
+                if isinstance(val, str) and val.strip():
+                    parts.append(val.strip())
+        return " ".join(parts), citation
     return "", citation
 
 
@@ -1732,6 +1782,13 @@ def _check_l11_standalone_self_containment(
             asset_surface = f"asset[{asset.asset_id!r}].spec"
             if asset.producer == "html_card":
                 _scan_title_or_card_body(body_text, surface=asset_surface, scene_id=scene.scene_id)
+            elif asset.producer in ("html_motion", "editorial_plate", "icon_emblem"):
+                _scan_title_or_card_body(
+                    body_text,
+                    surface=asset_surface,
+                    scene_id=scene.scene_id,
+                    check_l11f=False,
+                )
             elif asset.producer in ("d2_diagram", "mpl_chart"):
                 _scan_l11_pattern(
                     findings,
@@ -1910,13 +1967,152 @@ def _check_l11_standalone_self_containment(
     return len(findings) - before
 
 
+def _check_l12_visual_cadence(
+    storyboard: DirectorStoryboard,
+    findings: list[LintFinding],
+) -> int:
+    """Enforce V4 Rule L12 (`L12a`-`L12c`) Visual-Cadence Anti-Box-Spam Guard (WARNING-only)."""
+    before = len(findings)
+
+    for scene in storyboard.scenes:
+        # L12a: Consecutive or repeated multi-box / multi-column slide layouts
+        box_spam_beats: list[str] = []
+        consec_box_beats: list[str] = []
+        emitted_consec_box = False
+
+        def _flush_box_run(run: list[str], sid: str) -> bool:
+            if len(run) >= 2:
+                _add(
+                    findings,
+                    "L12",
+                    "WARNING",
+                    f"[L12a] Consecutive multi-box/column layout across {len(run)} beats "
+                    f"({run[0]}..{run[-1]}); vary visual modality with editorial plates, "
+                    "diagrams, equations, or kinetic choreography instead of repeated card grids.",
+                    scene_id=sid,
+                    beat_id=run[-1],
+                )
+                return True
+            return False
+
+        for beat in scene.beats:
+            lz = beat.visual_track.layout_zones
+            layout_parts = [
+                lz.top_header,
+                lz.main_stage,
+                lz.left_zone,
+                lz.right_zone,
+                *(ev.action for ev in beat.visual_track.visual_events if ev.action),
+            ]
+            combined_layout = " ".join(p for p in layout_parts if p)
+            if _L12_BOX_SPAM_RE.search(combined_layout):
+                box_spam_beats.append(beat.beat_id)
+                consec_box_beats.append(beat.beat_id)
+            else:
+                if _flush_box_run(consec_box_beats, scene.scene_id):
+                    emitted_consec_box = True
+                consec_box_beats = []
+
+        if _flush_box_run(consec_box_beats, scene.scene_id):
+            emitted_consec_box = True
+
+        if len(box_spam_beats) >= 3 and not emitted_consec_box:
+            _add(
+                findings,
+                "L12",
+                "WARNING",
+                f"[L12a] Scene contains {len(box_spam_beats)} multi-box/column layout beats "
+                f"({', '.join(box_spam_beats)}); alternate with visual demonstrations, diagrams, "
+                "or focal single-subject compositions.",
+                scene_id=scene.scene_id,
+                beat_id=box_spam_beats[-1],
+            )
+
+        # L12b: Static single-asset freeze (>= 3 beats, > 45s, < 2 distinct target anchors)
+        cur_asset_id: str | None = None
+        cur_asset_beats: list[Any] = []
+
+        def _flush_asset_run(aid: str | None, run: list[Any], sid: str) -> None:
+            if aid is None or len(run) < 3:
+                return
+            run_sec = sum(
+                float(b.audio_track.estimated_speech_sec) + float(b.audio_track.visual_hold_s)
+                for b in run
+            )
+            distinct_anchors = {
+                ev.target_anchor
+                for b in run
+                for ev in b.visual_track.visual_events
+                if ev.target_anchor
+            }
+            if run_sec > 45.0 and len(distinct_anchors) < 2:
+                _add(
+                    findings,
+                    "L12",
+                    "WARNING",
+                    f"[L12b] Static single-asset freeze on {aid!r} across {len(run)} consecutive "
+                    f"beats ({run_sec:.1f}s > 45.0s) with only {len(distinct_anchors)} distinct "
+                    "target_anchor(s); add spotlight/anchor progression, layer reveals, or a visual cut.",
+                    scene_id=sid,
+                    beat_id=run[-1].beat_id,
+                )
+
+        for beat in scene.beats:
+            refs = beat.visual_track.asset_refs
+            single_aid = refs[0] if len(refs) == 1 else None
+            if single_aid is not None and single_aid == cur_asset_id:
+                cur_asset_beats.append(beat)
+            else:
+                _flush_asset_run(cur_asset_id, cur_asset_beats, scene.scene_id)
+                cur_asset_id = single_aid
+                cur_asset_beats = [beat] if single_aid is not None else []
+        _flush_asset_run(cur_asset_id, cur_asset_beats, scene.scene_id)
+
+        # L12c: Monotone text-wall run (>= 4 consecutive text-heavy non-dynamic beats)
+        text_wall_run: list[str] = []
+
+        def _flush_text_wall(run: list[str], sid: str) -> None:
+            if len(run) >= 4:
+                _add(
+                    findings,
+                    "L12",
+                    "WARNING",
+                    f"[L12c] Monotone text-wall run across {len(run)} consecutive beats "
+                    f"({run[0]}..{run[-1]}) with no equations, no assets, "
+                    "on_screen_text_max_words >= 18, and no dynamic visual action; "
+                    "introduce a visual metaphor, diagram, chart, or geometric animation.",
+                    scene_id=sid,
+                    beat_id=run[-1],
+                )
+
+        for beat in scene.beats:
+            vt = beat.visual_track
+            has_dynamic = any(
+                _L12_DYNAMIC_ACTION_RE.search(ev.action or "") for ev in vt.visual_events
+            )
+            is_text_wall = (
+                len(vt.display_latex) == 0
+                and len(vt.asset_refs) == 0
+                and vt.on_screen_text_max_words >= 18
+                and not has_dynamic
+            )
+            if is_text_wall:
+                text_wall_run.append(beat.beat_id)
+            else:
+                _flush_text_wall(text_wall_run, scene.scene_id)
+                text_wall_run = []
+        _flush_text_wall(text_wall_run, scene.scene_id)
+
+    return len(findings) - before
+
+
 def lint_storyboard_data(
     raw_data: Any,
     *,
     workspace: Path,
     strict: bool = False,
 ) -> StoryboardLintReport:
-    """Run all 11 deterministic rules (`L01`-`L11`) over parsed storyboard JSON."""
+    """Run all 12 deterministic rules (`L01`-`L12`) over parsed storyboard JSON."""
     findings: list[LintFinding] = []
     knowledge, figure_policy, math_engine = _load_workspace_context(workspace, findings)
 
@@ -1966,6 +2162,7 @@ def lint_storyboard_data(
     ) = _check_l09_visual_and_copyright(storyboard, knowledge, figure_policy, findings)
     _check_l10_math_dry_run(storyboard, math_engine, findings)
     standalone_leak_count = _check_l11_standalone_self_containment(storyboard, findings)
+    cadence_warning_count = _check_l12_visual_cadence(storyboard, findings)
 
     error_count = sum(1 for f in findings if f.severity == "ERROR")
     warning_count = sum(1 for f in findings if f.severity == "WARNING")
@@ -1994,6 +2191,7 @@ def lint_storyboard_data(
         manim_card_runtime_ratio=round(manim_card_runtime_ratio, 4),
         max_consecutive_card_scenes=max_consecutive_card_scenes,
         max_html_card_words=max_html_card_words,
+        cadence_warning_count=cadence_warning_count,
     )
 
     return StoryboardLintReport(
@@ -2036,7 +2234,7 @@ def lint_workspace(
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lint_storyboard.py",
-        description="Stage 2 deterministic storyboard linter (rules L01-L11).",
+        description="Stage 2 deterministic storyboard linter (rules L01-L12).",
     )
     parser.add_argument(
         "--workspace",

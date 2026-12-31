@@ -2,10 +2,10 @@
 
 Provides:
   1. Canonical 3Blue1Brown ``_C`` / ``PALETTE`` constants, ``DARK_INK`` guard,
-     bundled static ``.ttf`` font registration, ``ProseText``, ``MonoText``,
-     and ``SafeTypstProse``.
+     Obsidian Ambient Canvas resolvers, bundled static ``.ttf`` font registration,
+     ``ProseText``, ``MonoText``, and ``SafeTypstProse``.
   2. ``SafeZone`` geometry constants, ``fit_in_zone()`` legibility floor check,
-     and ``StageManager``.
+     and ``StageManager`` (with ``_ctl_is_backdrop`` exemption).
   3. TeX-free wrappers covering all 10 hidden TeX classes in ManimCE v0.22.1:
      ``Formula`` (``tex2typst`` + ``MathTypst``), ``morph_formula``,
      ``SafeDecimal``/``SafeInteger``, ``SafeNumberLine``, ``SafeAxes``,
@@ -14,21 +14,31 @@ Provides:
      and ``SafeGraph``.
   4. ``AnchorOverlayCard(ImageMobject)`` with exact 4-corner affine projection,
      ``BICUBIC``-only resampling guard, ``card_group``, and ``swap_cards``.
-  5. ``AudioTimeline`` and ``LectureScene(MovingCameraScene)`` with frame-quantized
-     sync (``actual_beat_offsets.json``) and programmatic bounding-box QA
-     (``geometry_report.json``).
+  5. Pure-Manim ``SafeIcon`` (96 bundled ISC Lucide ``VMobject`` stroke icons,
+     zero ``SVGMobject``), ``CinemaKit`` v2 dark-glass components (``StageGlow``,
+     ``GlassCard``, ``MetricStatCard``, ``CalloutBanner``, ``HeaderBar``,
+     ``EditorialFrame`` with multi-layer ``overlay_layer``), and kinetic helpers
+     (``Ease``, ``enter``, ``exit_mob``, ``stagger_enter``).
+  6. ``AudioTimeline`` and ``LectureScene(MovingCameraScene)`` with Obsidian
+     Ambient Canvas setup, frame-quantized sync (``actual_beat_offsets.json``),
+     ``swap_header``, ``load_editorial_frame``, ``mount_video_slot``
+     (``video_overlays.json``), ``sfx`` (``sfx_events.json``), and programmatic
+     bounding-box QA (``geometry_report.json``).
 """
 
 from __future__ import annotations
 
+import contextlib
+import difflib
 import json
 import math
 import os
 import re
-from collections.abc import Iterable, Sequence
+import textwrap
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 import manimpango
 import numpy as np
@@ -36,6 +46,7 @@ from manim import (
     BLACK,
     DOWN,
     LEFT,
+    ORIGIN,
     RIGHT,
     UP,
     UR,
@@ -45,7 +56,9 @@ from manim import (
     Axes,
     BarChart,
     Brace,
+    CapStyleType,
     Circle,
+    Circumscribe,
     CurvedArrow,
     DecimalNumber,
     Dot,
@@ -55,7 +68,9 @@ from manim import (
     Graph,
     Group,
     ImageMobject,
+    LaggedStart,
     Line,
+    LineJointType,
     MathTex,
     MathTypst,
     Mobject,
@@ -66,6 +81,7 @@ from manim import (
     ReplacementTransform,
     RoundedRectangle,
     SampleSpace,
+    Succession,
     Text,
     TransformMatchingShapes,
     TransformMatchingTex,
@@ -74,6 +90,7 @@ from manim import (
     ValueTracker,
     VGroup,
     VMobject,
+    Wait,
     config,
     linear,
 )
@@ -103,10 +120,33 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 CANVAS_BG: str = "#000000"
+OBSIDIAN_DIM_BG: str = "#04060A"
 CARD_BG: str = "#0D1117"
 CARD_BG_ELEVATED: str = "#161B22"
 CARD_BORDER: str = "#30363D"
 DARK_INK: str = "#010101"
+
+AMBIENT_MOOD_FILES: dict[str, str] = {
+    "curiosity": "obsidian_curiosity.png",
+    "build": "obsidian_build.png",
+    "derivation": "obsidian_derivation.png",
+    "resolution": "obsidian_resolution.png",
+}
+
+SFX_CUE_NAMES: frozenset[str] = frozenset(
+    {
+        "whoosh_in",
+        "whoosh_out",
+        "tick_soft",
+        "pop_reveal",
+        "bloom_formula",
+        "chime_ponder",
+        "thud_alert",
+        "lock_click",
+    }
+)
+_SFX_PRIORITY_CUES: frozenset[str] = frozenset({"chime_ponder", "bloom_formula", "thud_alert"})
+SFX_REFRACTORY_S: float = 0.450
 
 BLUE_C: str = "#58C4DD"
 YELLOW_C: str = "#FFFF00"
@@ -217,15 +257,30 @@ _PURE_BLACK_TYPST_RE = re.compile(
 )
 
 
-def resolve_fonts_dir() -> Path:
-    """Resolve bundled ``assets/fonts`` via ``CTL_PLUGIN_ROOT`` -> ``PLUGIN_ROOT`` -> repo."""
+def resolve_assets_root() -> Path:
+    """Resolve bundled ``assets/`` via ``CTL_PLUGIN_ROOT`` -> ``PLUGIN_ROOT`` -> repo."""
     for env_var in ("CTL_PLUGIN_ROOT", "PLUGIN_ROOT"):
         root = os.environ.get(env_var)
         if root:
-            candidate = Path(root) / "assets" / "fonts"
+            candidate = Path(root) / "assets"
             if candidate.is_dir():
                 return candidate
-    return Path(__file__).resolve().parents[3] / "assets" / "fonts"
+    return Path(__file__).resolve().parents[3] / "assets"
+
+
+def resolve_backgrounds_dir() -> Path:
+    """Resolve bundled ``assets/backgrounds`` directory for Obsidian Ambient Canvases."""
+    return resolve_assets_root() / "backgrounds"
+
+
+def resolve_icons_path() -> Path:
+    """Resolve bundled ``assets/icons/lucide_paths.json`` Lucide vector manifest."""
+    return resolve_assets_root() / "icons" / "lucide_paths.json"
+
+
+def resolve_fonts_dir() -> Path:
+    """Resolve bundled ``assets/fonts`` via ``CTL_PLUGIN_ROOT`` -> ``PLUGIN_ROOT`` -> repo."""
+    return resolve_assets_root() / "fonts"
 
 
 def register_bundled_fonts() -> list[str]:
@@ -480,6 +535,7 @@ class StageManager:
         self,
         *keep: str | Mobject,
         run_time: float = 0.5,
+        clear_backdrops: bool = False,
     ) -> AnimationGroup | None:
         keep_ids = self._resolve_ids(keep)
         cam_frame = getattr(getattr(self.scene, "camera", None), "frame", None)
@@ -489,9 +545,14 @@ class StageManager:
         for mob in list(self.scene.mobjects):
             if id(mob) in keep_ids or isinstance(mob, ValueTracker):
                 continue
+            if not clear_backdrops and getattr(mob, "_ctl_is_backdrop", False):
+                keep_ids.add(id(mob))
+                continue
             to_fade.append(mob)
         for name, mob in list(self._registry.items()):
             if id(mob) not in keep_ids:
+                if not clear_backdrops and getattr(mob, "_ctl_is_backdrop", False):
+                    continue
                 self._registry.pop(name, None)
         if not to_fade:
             return None
@@ -1521,7 +1582,7 @@ class AnchorOverlayCard(ImageMobject):
         border_width: float = 3.0,
         z_index: float = 5.0,
     ) -> VGroup:
-        """Return a 4-quadrant ``#000000`` dim mask bounded to the card + crisp highlight border."""
+        """Return a 4-quadrant obsidian dim mask bounded to the card + crisp highlight border."""
         names = [name] if isinstance(name, str) else list(name)
         boxes = [self._get_anchor_box(n) for n in names]
         _, _, len_u, len_v, angle = self._card_basis()
@@ -1540,7 +1601,7 @@ class AnchorOverlayCard(ImageMobject):
                 self.point_at(qc, qb),
                 self.point_at(qc, qd),
                 self.point_at(qa, qd),
-                fill_color=CANVAS_BG,
+                fill_color=OBSIDIAN_DIM_BG,
                 fill_opacity=dim_opacity,
                 stroke_width=0.0,
             )
@@ -1743,6 +1804,1433 @@ def card_group(*mobs: Mobject) -> Group:
 def swap_cards(old_card: Mobject, new_card: Mobject, run_time: float = 0.8) -> FadeTransform:
     """Cross-fade between two cards safely (avoids ``Transform`` shape assertions)."""
     return FadeTransform(old_card, new_card, run_time=run_time)
+
+
+# ---------------------------------------------------------------------------
+# 1.4b Pure-Manim SafeIcon (96 Bundled ISC Lucide VMobjects — ZERO SVGMobject)
+# ---------------------------------------------------------------------------
+
+_LUCIDE_CACHE: dict[str, Any] | None = None
+_LUCIDE_CACHE_PATH: Path | None = None
+
+_LUCIDE_ALIASES: dict[str, str] = {
+    "check-circle": "check-circle-2",
+    "alert": "alert-triangle",
+    "warning": "alert-triangle",
+    "funnel": "filter",
+    "code": "code-2",
+    "bar-chart": "bar-chart-3",
+    "building": "building-2",
+    "git-commit": "git-commit-horizontal",
+}
+
+_SVG_NUM_RE = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?")
+_SVG_CMD_CHARS = frozenset("MmLlHhVvCcSsQqTtAaZz")
+
+
+def _load_lucide_manifest() -> dict[str, Any]:
+    """Load and cache ``assets/icons/lucide_paths.json`` once per resolved path."""
+    global _LUCIDE_CACHE, _LUCIDE_CACHE_PATH
+    path = resolve_icons_path().resolve()
+    if _LUCIDE_CACHE is not None and _LUCIDE_CACHE_PATH == path:
+        return _LUCIDE_CACHE
+    if not path.is_file():
+        raise FileNotFoundError(f"Bundled Lucide icon manifest not found at {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    _LUCIDE_CACHE = data
+    _LUCIDE_CACHE_PATH = path
+    return data
+
+
+def list_icons() -> list[str]:
+    """Return sorted names of all bundled Lucide icons in ``assets/icons/lucide_paths.json``."""
+    manifest = _load_lucide_manifest()
+    icons = manifest.get("icons") or {}
+    return sorted(icons.keys())
+
+
+class _SvgPathScanner:
+    """Strict SVG 1.1 path scanner supporting compact arc flags and tightly packed floats."""
+
+    def __init__(self, d: str) -> None:
+        self.d = d
+        self.n = len(d)
+        self.pos = 0
+
+    def skip_sep(self) -> None:
+        while self.pos < self.n and self.d[self.pos] in " \t\r\n,":
+            self.pos += 1
+
+    def eof(self) -> bool:
+        self.skip_sep()
+        return self.pos >= self.n
+
+    def peek_cmd(self) -> str | None:
+        self.skip_sep()
+        if self.pos < self.n and self.d[self.pos] in _SVG_CMD_CHARS:
+            return self.d[self.pos]
+        return None
+
+    def read_cmd(self) -> str:
+        self.skip_sep()
+        ch = self.d[self.pos]
+        self.pos += 1
+        return ch
+
+    def has_number(self) -> bool:
+        self.skip_sep()
+        if self.pos >= self.n:
+            return False
+        ch = self.d[self.pos]
+        return ch.isdigit() or ch in "+-."
+
+    def read_number(self) -> float:
+        self.skip_sep()
+        m = _SVG_NUM_RE.match(self.d, self.pos)
+        if m is None:
+            raise ValueError(f"Expected SVG number at offset {self.pos} in path {self.d!r}")
+        self.pos = m.end()
+        return float(m.group(0))
+
+    def read_flag(self) -> int:
+        self.skip_sep()
+        if self.pos >= self.n or self.d[self.pos] not in ("0", "1"):
+            raise ValueError(
+                f"Expected SVG arc flag ('0' or '1') at offset {self.pos} in path {self.d!r}"
+            )
+        val = int(self.d[self.pos])
+        self.pos += 1
+        return val
+
+
+def _svg_vec_angle(ux: float, uy: float, vx: float, vy: float) -> float:
+    dot = ux * vx + uy * vy
+    mag = math.hypot(ux, uy) * math.hypot(vx, vy)
+    if mag <= 1e-12:
+        return 0.0
+    cos_val = max(-1.0, min(1.0, dot / mag))
+    ang = math.acos(cos_val)
+    if ux * vy - uy * vx < 0.0:
+        ang = -ang
+    return ang
+
+
+def _arc_to_cubic_beziers(
+    x1: float,
+    y1: float,
+    rx: float,
+    ry: float,
+    x_rot_deg: float,
+    large_arc: int,
+    sweep: int,
+    x2: float,
+    y2: float,
+) -> list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
+    """Convert SVG elliptical arc to exact cubic Bézier segments (W3C SVG F.6.5/F.6.6)."""
+    if abs(x2 - x1) < 1e-9 and abs(y2 - y1) < 1e-9:
+        return []
+    rx = abs(rx)
+    ry = abs(ry)
+    if rx < 1e-9 or ry < 1e-9:
+        # Degenerate arc -> straight line represented as cubic
+        p1 = (x1 + (x2 - x1) / 3.0, y1 + (y2 - y1) / 3.0)
+        p2 = (x1 + 2.0 * (x2 - x1) / 3.0, y1 + 2.0 * (y2 - y1) / 3.0)
+        return [(p1, p2, (x2, y2))]
+
+    phi = math.radians(x_rot_deg)
+    cos_p = math.cos(phi)
+    sin_p = math.sin(phi)
+
+    dx2 = (x1 - x2) / 2.0
+    dy2 = (y1 - y2) / 2.0
+    x1p = cos_p * dx2 + sin_p * dy2
+    y1p = -sin_p * dx2 + cos_p * dy2
+
+    # F.6.6.3 Ensure radii are large enough
+    rx_sq = rx * rx
+    ry_sq = ry * ry
+    x1p_sq = x1p * x1p
+    y1p_sq = y1p * y1p
+    lam = x1p_sq / rx_sq + y1p_sq / ry_sq
+    if lam > 1.0:
+        s = math.sqrt(lam)
+        rx *= s
+        ry *= s
+        rx_sq = rx * rx
+        ry_sq = ry * ry
+
+    num = max(0.0, rx_sq * ry_sq - rx_sq * y1p_sq - ry_sq * x1p_sq)
+    den = rx_sq * y1p_sq + ry_sq * x1p_sq
+    coef = math.sqrt(num / den) if den > 1e-12 else 0.0
+    if large_arc == sweep:
+        coef = -coef
+    cxp = coef * (rx * y1p / ry)
+    cyp = coef * (-ry * x1p / rx)
+
+    cx = cos_p * cxp - sin_p * cyp + (x1 + x2) / 2.0
+    cy = sin_p * cxp + cos_p * cyp + (y1 + y2) / 2.0
+
+    ux = (x1p - cxp) / rx
+    uy = (y1p - cyp) / ry
+    vx = (-x1p - cxp) / rx
+    vy = (-y1p - cyp) / ry
+
+    theta1 = _svg_vec_angle(1.0, 0.0, ux, uy)
+    dtheta = _svg_vec_angle(ux, uy, vx, vy)
+    if sweep == 0 and dtheta > 0.0:
+        dtheta -= 2.0 * math.pi
+    elif sweep == 1 and dtheta < 0.0:
+        dtheta += 2.0 * math.pi
+
+    n_segs = max(1, math.ceil(abs(dtheta) / (math.pi / 2.0)))
+    seg_d = dtheta / n_segs
+    alpha = (4.0 / 3.0) * math.tan(seg_d / 4.0)
+
+    def _map_pt(px: float, py: float) -> tuple[float, float]:
+        sx = rx * px
+        sy = ry * py
+        return (cos_p * sx - sin_p * sy + cx, sin_p * sx + cos_p * sy + cy)
+
+    cubics: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]] = []
+    for k in range(n_segs):
+        t0 = theta1 + k * seg_d
+        t1 = t0 + seg_d
+        c0, s0 = math.cos(t0), math.sin(t0)
+        c1, s1 = math.cos(t1), math.sin(t1)
+        h1 = _map_pt(c0 - alpha * s0, s0 + alpha * c0)
+        h2 = _map_pt(c1 + alpha * s1, s1 - alpha * c1)
+        end_p = (x2, y2) if k == n_segs - 1 else _map_pt(c1, s1)
+        cubics.append((h1, h2, end_p))
+    return cubics
+
+
+def _build_svg_path_vmobject(
+    d: str,
+    pt_fn: Callable[[float, float], np.ndarray],
+    style_kwargs: dict[str, Any],
+) -> VMobject:
+    """Compile an SVG ``d`` attribute string into a native Manim ``VMobject``."""
+    vm = VMobject(**style_kwargs)
+    scanner = _SvgPathScanner(d)
+    cx, cy = 0.0, 0.0
+    sx, sy = 0.0, 0.0
+    last_cubic: tuple[float, float] | None = None
+    last_quad: tuple[float, float] | None = None
+    prev_cmd = ""
+    cmd = ""
+
+    while not scanner.eof():
+        next_cmd = scanner.peek_cmd()
+        if next_cmd is not None:
+            cmd = scanner.read_cmd()
+        elif not cmd:
+            raise ValueError(f"SVG path must begin with a command: {d!r}")
+
+        if cmd in ("M", "m"):
+            x = scanner.read_number()
+            y = scanner.read_number()
+            if cmd == "m":
+                cx += x
+                cy += y
+            else:
+                cx, cy = x, y
+            sx, sy = cx, cy
+            vm.start_new_path(pt_fn(cx, cy))
+            last_cubic = None
+            last_quad = None
+            prev_cmd = cmd
+            # Implicit subsequent coordinate pairs behave as L/l
+            cmd = "l" if cmd == "m" else "L"
+        elif cmd in ("L", "l"):
+            x = scanner.read_number()
+            y = scanner.read_number()
+            if cmd == "l":
+                cx += x
+                cy += y
+            else:
+                cx, cy = x, y
+            vm.add_line_to(pt_fn(cx, cy))
+            last_cubic = None
+            last_quad = None
+            prev_cmd = cmd
+        elif cmd in ("H", "h"):
+            x = scanner.read_number()
+            cx = cx + x if cmd == "h" else x
+            vm.add_line_to(pt_fn(cx, cy))
+            last_cubic = None
+            last_quad = None
+            prev_cmd = cmd
+        elif cmd in ("V", "v"):
+            y = scanner.read_number()
+            cy = cy + y if cmd == "v" else y
+            vm.add_line_to(pt_fn(cx, cy))
+            last_cubic = None
+            last_quad = None
+            prev_cmd = cmd
+        elif cmd in ("C", "c"):
+            x1 = scanner.read_number()
+            y1 = scanner.read_number()
+            x2 = scanner.read_number()
+            y2 = scanner.read_number()
+            x = scanner.read_number()
+            y = scanner.read_number()
+            if cmd == "c":
+                x1, y1 = cx + x1, cy + y1
+                x2, y2 = cx + x2, cy + y2
+                x, y = cx + x, cy + y
+            vm.add_cubic_bezier_curve_to(pt_fn(x1, y1), pt_fn(x2, y2), pt_fn(x, y))
+            last_cubic = (x2, y2)
+            last_quad = None
+            cx, cy = x, y
+            prev_cmd = cmd
+        elif cmd in ("S", "s"):
+            if prev_cmd in ("C", "c", "S", "s") and last_cubic is not None:
+                x1 = 2.0 * cx - last_cubic[0]
+                y1 = 2.0 * cy - last_cubic[1]
+            else:
+                x1, y1 = cx, cy
+            x2 = scanner.read_number()
+            y2 = scanner.read_number()
+            x = scanner.read_number()
+            y = scanner.read_number()
+            if cmd == "s":
+                x2, y2 = cx + x2, cy + y2
+                x, y = cx + x, cy + y
+            vm.add_cubic_bezier_curve_to(pt_fn(x1, y1), pt_fn(x2, y2), pt_fn(x, y))
+            last_cubic = (x2, y2)
+            last_quad = None
+            cx, cy = x, y
+            prev_cmd = cmd
+        elif cmd in ("Q", "q"):
+            qx = scanner.read_number()
+            qy = scanner.read_number()
+            x = scanner.read_number()
+            y = scanner.read_number()
+            if cmd == "q":
+                qx, qy = cx + qx, cy + qy
+                x, y = cx + x, cy + y
+            h1x = cx + (2.0 / 3.0) * (qx - cx)
+            h1y = cy + (2.0 / 3.0) * (qy - cy)
+            h2x = x + (2.0 / 3.0) * (qx - x)
+            h2y = y + (2.0 / 3.0) * (qy - y)
+            vm.add_cubic_bezier_curve_to(pt_fn(h1x, h1y), pt_fn(h2x, h2y), pt_fn(x, y))
+            last_quad = (qx, qy)
+            last_cubic = None
+            cx, cy = x, y
+            prev_cmd = cmd
+        elif cmd in ("T", "t"):
+            if prev_cmd in ("Q", "q", "T", "t") and last_quad is not None:
+                qx = 2.0 * cx - last_quad[0]
+                qy = 2.0 * cy - last_quad[1]
+            else:
+                qx, qy = cx, cy
+            x = scanner.read_number()
+            y = scanner.read_number()
+            if cmd == "t":
+                x, y = cx + x, cy + y
+            h1x = cx + (2.0 / 3.0) * (qx - cx)
+            h1y = cy + (2.0 / 3.0) * (qy - cy)
+            h2x = x + (2.0 / 3.0) * (qx - x)
+            h2y = y + (2.0 / 3.0) * (qy - y)
+            vm.add_cubic_bezier_curve_to(pt_fn(h1x, h1y), pt_fn(h2x, h2y), pt_fn(x, y))
+            last_quad = (qx, qy)
+            last_cubic = None
+            cx, cy = x, y
+            prev_cmd = cmd
+        elif cmd in ("A", "a"):
+            rx = scanner.read_number()
+            ry = scanner.read_number()
+            x_rot = scanner.read_number()
+            large_arc = scanner.read_flag()
+            sweep = scanner.read_flag()
+            x = scanner.read_number()
+            y = scanner.read_number()
+            if cmd == "a":
+                x, y = cx + x, cy + y
+            for h1, h2, end_p in _arc_to_cubic_beziers(
+                cx, cy, rx, ry, x_rot, large_arc, sweep, x, y
+            ):
+                vm.add_cubic_bezier_curve_to(
+                    pt_fn(h1[0], h1[1]),
+                    pt_fn(h2[0], h2[1]),
+                    pt_fn(end_p[0], end_p[1]),
+                )
+            last_cubic = None
+            last_quad = None
+            cx, cy = x, y
+            prev_cmd = cmd
+        elif cmd in ("Z", "z"):
+            if math.hypot(cx - sx, cy - sy) > 1e-9:
+                vm.add_line_to(pt_fn(sx, sy))
+            cx, cy = sx, sy
+            last_cubic = None
+            last_quad = None
+            prev_cmd = cmd
+            cmd = ""
+        else:
+            raise ValueError(f"Unsupported SVG path command {cmd!r} in {d!r}")
+
+    return vm
+
+
+def _parse_svg_points(raw: Any) -> list[tuple[float, float]]:
+    if isinstance(raw, str):
+        nums = [float(m.group(0)) for m in _SVG_NUM_RE.finditer(raw)]
+        return [(nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2)]
+    return [(float(p[0]), float(p[1])) for p in raw]
+
+
+def _build_lucide_primitive(
+    prim: dict[str, Any],
+    pt_fn: Callable[[float, float], np.ndarray],
+    scale: float,
+    style_kwargs: dict[str, Any],
+) -> VMobject:
+    ptype = str(prim["type"]).lower()
+    if ptype == "path":
+        return _build_svg_path_vmobject(str(prim["d"]), pt_fn, style_kwargs)
+    if ptype == "line":
+        vm = VMobject(**style_kwargs)
+        vm.start_new_path(pt_fn(float(prim["x1"]), float(prim["y1"])))
+        vm.add_line_to(pt_fn(float(prim["x2"]), float(prim["y2"])))
+        return vm
+    if ptype in ("polyline", "polygon"):
+        pts = _parse_svg_points(prim["points"])
+        corners = [pt_fn(x, y) for x, y in pts]
+        if ptype == "polygon" and len(corners) >= 2:
+            corners.append(corners[0])
+        vm = VMobject(**style_kwargs)
+        if len(corners) >= 2:
+            vm.set_points_as_corners(corners)
+        return vm
+    if ptype == "circle":
+        mob: VMobject = Circle(radius=max(float(prim["r"]) * scale, 1e-4), **style_kwargs)
+        mob.move_to(pt_fn(float(prim["cx"]), float(prim["cy"])))
+        return mob
+    if ptype == "ellipse":
+        rx = max(float(prim["rx"]) * scale, 1e-4)
+        ry = max(float(prim["ry"]) * scale, 1e-4)
+        mob = Circle(radius=1.0, **style_kwargs)
+        mob.stretch(rx, 0)
+        mob.stretch(ry, 1)
+        mob.move_to(pt_fn(float(prim["cx"]), float(prim["cy"])))
+        return mob
+    if ptype == "rect":
+        w = max(float(prim["width"]) * scale, 1e-4)
+        h = max(float(prim["height"]) * scale, 1e-4)
+        rx_raw = float(prim.get("rx", 0.0) or 0.0)
+        cr = min(rx_raw, float(prim["width"]) / 2.0, float(prim["height"]) / 2.0) * scale
+        if cr > 1e-5:
+            mob = RoundedRectangle(width=w, height=h, corner_radius=cr, **style_kwargs)
+        else:
+            mob = Rectangle(width=w, height=h, **style_kwargs)
+        cx = float(prim["x"]) + float(prim["width"]) / 2.0
+        cy = float(prim["y"]) + float(prim["height"]) / 2.0
+        mob.move_to(pt_fn(cx, cy))
+        return mob
+    raise ValueError(f"Unsupported Lucide primitive type: {ptype!r}")
+
+
+def SafeIcon(
+    name: str,
+    *,
+    color: str = WHITE,
+    size: float = 0.42,
+    stroke_width: float = 2.4,
+    opacity: float = 1.0,
+) -> VGroup:
+    """Construct a pure-Manim ``VMobject`` vector icon from bundled Lucide stroke paths.
+
+    Uses zero ``SVGMobject`` calls (100% ``CTL006``-clean, zero ``IMAGE_BUDGET`` slots,
+    supports ``Create()`` animation and ``.animate.set_color()``).
+    """
+    manifest = _load_lucide_manifest()
+    icons: dict[str, Any] = manifest.get("icons") or {}
+    key = name.strip().lower().replace("_", "-")
+    key = _LUCIDE_ALIASES.get(key, key)
+    if key not in icons:
+        all_keys = sorted(icons.keys())
+        matches = difflib.get_close_matches(key, all_keys, n=5)
+        sample = ", ".join(matches if matches else all_keys[:8])
+        label = "Close matches" if matches else "Sample available icons"
+        raise KeyError(f"Unknown SafeIcon {name!r}. {label}: {sample}")
+
+    vb = manifest.get("viewBox") or [0, 0, 24, 24]
+    vb_x, vb_y, vb_w, vb_h = (float(vb[0]), float(vb[1]), float(vb[2]), float(vb[3]))
+    cx0 = vb_x + vb_w / 2.0
+    cy0 = vb_y + vb_h / 2.0
+    scale = float(size) / max(vb_w, vb_h, 1e-6)
+
+    def _pt(x: float, y: float) -> np.ndarray:
+        return np.array([(x - cx0) * scale, (cy0 - y) * scale, 0.0])
+
+    style_kwargs: dict[str, Any] = {
+        "fill_opacity": 0.0,
+        "stroke_color": color,
+        "stroke_width": stroke_width,
+        "stroke_opacity": opacity,
+        "joint_type": LineJointType.ROUND,
+        "cap_style": CapStyleType.ROUND,
+    }
+    parts = [
+        _build_lucide_primitive(prim, _pt, scale, style_kwargs)
+        for prim in icons[key].get("primitives", [])
+    ]
+    grp = VGroup(*parts)
+    grp._ctl_name = f"icon:{key}"
+    return grp
+
+
+# ---------------------------------------------------------------------------
+# 1.4c CinemaKit v2 Components & Kinetic Choreography
+# ---------------------------------------------------------------------------
+
+
+class Ease:
+    """Curated broadcast motion-design easing functions (``t in [0, 1] -> float``)."""
+
+    @staticmethod
+    def out_cubic(t: float) -> float:
+        return 1.0 - (1.0 - t) ** 3
+
+    @staticmethod
+    def in_cubic(t: float) -> float:
+        return t**3
+
+    @staticmethod
+    def out_expo(t: float) -> float:
+        return 1.0 if t >= 1.0 else 1.0 - (2.0 ** (-10.0 * t))
+
+    @staticmethod
+    def out_back(t: float) -> float:
+        # Damped subtle ~1.035x settle (c1=1.15, crisp editorial feel)
+        c1 = 1.15
+        c3 = c1 + 1.0
+        return 1.0 + c3 * ((t - 1.0) ** 3) + c1 * ((t - 1.0) ** 2)
+
+    @staticmethod
+    def in_out_cubic(t: float) -> float:
+        return 4.0 * (t**3) if t < 0.5 else 1.0 - ((-2.0 * t + 2.0) ** 3) / 2.0
+
+    @staticmethod
+    def snap(t: float) -> float:
+        return 1.0 - (1.0 - t) ** 4
+
+
+def enter(
+    mob: Mobject,
+    direction: np.ndarray = UP * 0.18,
+    *,
+    scale: float = 0.97,
+    run_time: float = 0.45,
+    rate_func: Callable[[float], float] = Ease.out_cubic,
+) -> Animation:
+    """Broadcast kinetic entrance combining subtle directional glide + micro-scale settle."""
+    return FadeIn(mob, shift=direction, scale=scale, run_time=run_time, rate_func=rate_func)
+
+
+def exit_mob(
+    mob: Mobject,
+    direction: np.ndarray = DOWN * 0.14,
+    *,
+    scale: float = 0.98,
+    run_time: float = 0.30,
+    rate_func: Callable[[float], float] = Ease.in_cubic,
+) -> Animation:
+    """Broadcast kinetic exit combining crisp directional departure + micro-scale."""
+    return FadeOut(mob, shift=direction, scale=scale, run_time=run_time, rate_func=rate_func)
+
+
+def stagger_enter(
+    mobs: Sequence[Mobject],
+    *,
+    lag_ratio: float = 0.12,
+    direction: np.ndarray = UP * 0.18,
+    scale: float = 0.97,
+    run_time: float = 0.60,
+    rate_func: Callable[[float], float] = Ease.out_cubic,
+) -> LaggedStart:
+    """Staggered kinetic entrance across a sequence of cards or visual elements."""
+    return LaggedStart(
+        *(enter(m, direction=direction, scale=scale, rate_func=rate_func) for m in mobs),
+        lag_ratio=lag_ratio,
+        run_time=run_time,
+    )
+
+
+def StageGlow(
+    radius: float = 2.6,
+    color: str = BLUE_C,
+    peak_opacity: float = 0.14,
+    rings: int = 5,
+    z_index: float = -10.0,
+) -> VGroup:
+    """Lightweight concentric translucent Cairo ambient halo (zero ``IMAGE_BUDGET`` slots)."""
+    n_rings = max(1, int(rings))
+    norm = max(n_rings * 0.35, 1.0)
+    circles: list[Circle] = []
+    # Draw outer-to-inner for clean compositing
+    for i in range(n_rings - 1, -1, -1):
+        r_i = float(radius) * (i + 1) / n_rings
+        op_i = float(peak_opacity) * ((1.0 - i / n_rings) ** 1.8) / norm
+        circles.append(
+            Circle(
+                radius=r_i,
+                fill_color=color,
+                fill_opacity=op_i,
+                stroke_width=0.0,
+            )
+        )
+    grp = VGroup(*circles)
+    grp.set_z_index(z_index)
+    grp._ctl_is_backdrop = True
+    grp._ctl_ignore_overlap = True
+    grp._ctl_name = f"stage_glow:{color}"
+    return grp
+
+
+def _build_glass_box_layers(
+    width: float,
+    height: float,
+    *,
+    corner_radius: float,
+    fill_color: str,
+    fill_opacity: float,
+    border_color: str,
+    accent_color: str,
+    glow: bool,
+    border_width: float = 1.6,
+) -> tuple[RoundedRectangle, VGroup | None, RoundedRectangle, Line]:
+    """Construct shared dark-glass container chrome (bg, optional glow, border, specular sheen)."""
+    cr = min(float(corner_radius), width / 2.0 - 0.01, height / 2.0 - 0.01)
+    cr = max(0.02, cr)
+    bg = RoundedRectangle(
+        width=width,
+        height=height,
+        corner_radius=cr,
+        fill_color=fill_color,
+        fill_opacity=fill_opacity,
+        stroke_width=0.0,
+    )
+    glow_group: VGroup | None = None
+    if glow:
+        halo_inner = RoundedRectangle(
+            width=width,
+            height=height,
+            corner_radius=cr,
+            fill_opacity=0.0,
+            stroke_color=accent_color,
+            stroke_width=6.0,
+            stroke_opacity=0.12,
+        )
+        halo_outer = RoundedRectangle(
+            width=width,
+            height=height,
+            corner_radius=cr,
+            fill_opacity=0.0,
+            stroke_color=accent_color,
+            stroke_width=13.0,
+            stroke_opacity=0.045,
+        )
+        glow_group = VGroup(halo_outer, halo_inner)
+        glow_group._ctl_ignore_overlap = True
+    border = RoundedRectangle(
+        width=width,
+        height=height,
+        corner_radius=cr,
+        fill_opacity=0.0,
+        stroke_color=border_color,
+        stroke_width=border_width,
+    )
+    sheen_half_w = max(0.05, width / 2.0 - cr)
+    sheen = Line(
+        np.array([-sheen_half_w, height / 2.0 - 0.015, 0.0]),
+        np.array([sheen_half_w, height / 2.0 - 0.015, 0.0]),
+        stroke_color=WHITE,
+        stroke_opacity=0.18,
+        stroke_width=1.2,
+    )
+    sheen._ctl_ignore_overlap = True
+    return bg, glow_group, border, sheen
+
+
+class GlassCard(VGroup):
+    """Dark-glass broadcast card with top specular sheen, accent bar, and ``CTL015``-safe chrome."""
+
+    def __init__(
+        self,
+        title: str,
+        body: str | Mobject | Sequence[str] | None = None,
+        *,
+        icon: str | Mobject | None = None,
+        eyebrow: str | None = None,
+        accent_color: str = BLUE_C,
+        width: float = 3.8,
+        height: float | None = None,
+        corner_radius: float = 0.14,
+        fill_color: str = CARD_BG,
+        fill_opacity: float = 0.94,
+        border_color: str = CARD_BORDER,
+        accent_edge: Literal["top", "left", "none"] = "top",
+        glow: bool = True,
+        title_font_size: float = 26,
+        body_font_size: float = 21,
+        font: str = "Inter",
+        padding: float = 0.28,
+    ) -> None:
+        super().__init__()
+        self._accent_color = accent_color
+        inner_w = max(0.8, float(width) - 2.0 * float(padding))
+
+        rows: list[Mobject] = []
+        self.eyebrow_mob: Mobject | None = None
+        if eyebrow:
+            eb = ProseText(eyebrow.upper(), font_size=15, color=accent_color, font="Inter")
+            if eb.width > inner_w:
+                eb.scale_to_fit_width(inner_w)
+            self.eyebrow_mob = eb
+            rows.append(eb)
+
+        title_kwargs: dict[str, Any] = {}
+        if font == "Inter":
+            title_kwargs["weight"] = "SEMIBOLD"
+        title_mob = ProseText(
+            title, font_size=title_font_size, color=WHITE, font=font, **title_kwargs
+        )
+        self.title_mob: Mobject = title_mob
+
+        header_parts: list[Mobject] = []
+        self.icon_mob: Mobject | None = None
+        if icon is not None:
+            ic_mob = (
+                SafeIcon(icon, color=accent_color, size=0.32) if isinstance(icon, str) else icon
+            )
+            self.icon_mob = ic_mob
+            header_parts.append(ic_mob)
+        header_parts.append(title_mob)
+        header_row = VGroup(*header_parts).arrange(RIGHT, buff=0.14, aligned_edge=ORIGIN)
+        if header_row.width > inner_w:
+            header_row.scale_to_fit_width(inner_w)
+        rows.append(header_row)
+
+        self.body_mob: Mobject | None = None
+        if body is not None:
+            if isinstance(body, Mobject):
+                b_mob = body
+                if b_mob.width > inner_w:
+                    b_mob.scale_to_fit_width(inner_w)
+            elif isinstance(body, str):
+                wrap_chars = max(14, int(inner_w * 9.5))
+                wrapped_lines: list[str] = []
+                for para in body.splitlines():
+                    if not para.strip():
+                        continue
+                    wrapped_lines.extend(textwrap.wrap(para, width=wrap_chars) or [para])
+                line_mobs = [
+                    ProseText(ln, font_size=body_font_size, color=GREY_B, font=font)
+                    for ln in wrapped_lines
+                ]
+                b_mob = VGroup(*line_mobs).arrange(DOWN, aligned_edge=LEFT, buff=0.08)
+                if b_mob.width > inner_w:
+                    b_mob.scale_to_fit_width(inner_w)
+            else:
+                wrap_chars = max(14, int(inner_w * 8.8))
+                item_mobs: list[Mobject] = []
+                for item in body:
+                    lines = textwrap.wrap(str(item), width=wrap_chars) or [str(item)]
+                    text_str = "\n".join([f"•  {lines[0]}"] + [f"   {ln}" for ln in lines[1:]])
+                    item_mobs.append(
+                        ProseText(text_str, font_size=body_font_size, color=GREY_B, font=font)
+                    )
+                b_mob = VGroup(*item_mobs).arrange(DOWN, aligned_edge=LEFT, buff=0.10)
+                if b_mob.width > inner_w:
+                    b_mob.scale_to_fit_width(inner_w)
+            self.body_mob = b_mob
+            rows.append(b_mob)
+
+        self.content = VGroup(*rows).arrange(DOWN, aligned_edge=LEFT, buff=0.14)
+        box_h = max(
+            float(height or 0.0),
+            float(self.content.height)
+            + 2.0 * float(padding)
+            + (0.08 if accent_edge == "top" else 0.0),
+        )
+
+        self.bg, self.glow, self.border, self.sheen = _build_glass_box_layers(
+            float(width),
+            box_h,
+            corner_radius=corner_radius,
+            fill_color=fill_color,
+            fill_opacity=fill_opacity,
+            border_color=border_color,
+            accent_color=accent_color,
+            glow=glow,
+        )
+
+        self.accent_bar: RoundedRectangle | None = None
+        if accent_edge == "top":
+            self.accent_bar = RoundedRectangle(
+                width=float(width) * 0.42,
+                height=0.045,
+                corner_radius=0.02,
+                fill_color=accent_color,
+                fill_opacity=0.95,
+                stroke_width=0.0,
+            ).move_to(np.array([0.0, box_h / 2.0 - 0.0225, 0.0]))
+        elif accent_edge == "left":
+            bar_h = max(0.2, box_h - 2.0 * min(corner_radius, box_h / 3.0))
+            self.accent_bar = RoundedRectangle(
+                width=0.055,
+                height=bar_h,
+                corner_radius=0.025,
+                fill_color=accent_color,
+                fill_opacity=0.95,
+                stroke_width=0.0,
+            ).move_to(np.array([-float(width) / 2.0 + 0.04, 0.0, 0.0]))
+
+        left_pad = float(padding) + (0.06 if accent_edge == "left" else 0.0)
+        self.content.move_to(
+            np.array(
+                [
+                    -float(width) / 2.0 + left_pad + self.content.width / 2.0,
+                    -0.02 if accent_edge == "top" else 0.0,
+                    0.0,
+                ]
+            )
+        )
+
+        # Strict z-order: self.bg MUST sit at index 0 for CTL015 container detection
+        self.add(self.bg)
+        if self.glow is not None:
+            self.add(self.glow)
+        self.add(self.border, self.sheen)
+        if self.accent_bar is not None:
+            self.add(self.accent_bar)
+        self.add(self.content)
+        self._ctl_name = f"glass_card:{title[:24]}"
+
+    def pulse_border(self, color: str | None = None, run_time: float = 0.6) -> Animation:
+        """Return a ``CTL015``-clean border circumscribe pulse around ``self.border``."""
+        return Circumscribe(
+            self.border,
+            color=color or self._accent_color,
+            fade_out=True,
+            run_time=run_time,
+        )
+
+
+class MetricStatCard(VGroup):
+    """Dark-glass hero KPI card featuring oversized tabular numeral + eyebrow + optional delta."""
+
+    def __init__(
+        self,
+        value: str | float,
+        label: str = "",
+        *,
+        eyebrow: str | None = None,
+        delta: str | None = None,
+        delta_color: str | None = None,
+        icon: str | Mobject | None = None,
+        accent_color: str = YELLOW_C,
+        width: float = 3.2,
+        height: float | None = None,
+        corner_radius: float = 0.14,
+        value_font_size: float = 44,
+        label_font_size: float = 21,
+        num_decimal_places: int | None = None,
+        unit: str | None = None,
+        glow: bool = True,
+    ) -> None:
+        super().__init__()
+        self._accent_color = accent_color
+        padding = 0.26
+        inner_w = max(0.8, float(width) - 2.0 * padding)
+
+        rows: list[Mobject] = []
+        self.eyebrow_mob: Mobject | None = None
+        self.icon_mob: Mobject | None = None
+
+        if eyebrow or icon is not None:
+            top_items: list[Mobject] = []
+            if eyebrow:
+                eb = ProseText(eyebrow.upper(), font_size=14, color=GREY_B, font="Inter")
+                self.eyebrow_mob = eb
+                top_items.append(eb)
+            if icon is not None:
+                ic = (
+                    SafeIcon(icon, color=accent_color, size=0.30) if isinstance(icon, str) else icon
+                )
+                self.icon_mob = ic
+                top_items.append(ic)
+            top_row = VGroup(*top_items)
+            if len(top_items) == 2:
+                max_eb_w = max(0.5, inner_w - top_items[1].width - 0.16)
+                if top_items[0].width > max_eb_w:
+                    top_items[0].scale_to_fit_width(max_eb_w)
+                top_items[0].move_to(
+                    np.array([-inner_w / 2.0 + top_items[0].width / 2.0, 0.0, 0.0])
+                )
+                top_items[1].move_to(np.array([inner_w / 2.0 - top_items[1].width / 2.0, 0.0, 0.0]))
+            else:
+                if top_row.width > inner_w:
+                    top_row.scale_to_fit_width(inner_w)
+                top_row.move_to(np.array([-inner_w / 2.0 + top_row.width / 2.0, 0.0, 0.0]))
+            rows.append(top_row)
+
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and num_decimal_places is not None
+        ):
+            val_mob: Mobject = SafeDecimal(
+                float(value),
+                num_decimal_places=num_decimal_places,
+                unit=unit,
+                font_size=value_font_size,
+                color=accent_color,
+            )
+            self._backed_decimal: SafeDecimal | None = val_mob
+        else:
+            val_text = f"{value}{unit}" if unit else str(value)
+            val_mob = ProseText(
+                val_text,
+                font_size=value_font_size,
+                color=accent_color,
+                font="Inter",
+                weight="BOLD",
+            )
+            self._backed_decimal = None
+        if val_mob.width > inner_w:
+            val_mob.scale_to_fit_width(inner_w)
+        self.value_mob: Mobject = val_mob
+        rows.append(val_mob)
+
+        self.label_mob: Mobject | None = None
+        self.delta_mob: Mobject | None = None
+        bottom_parts: list[Mobject] = []
+        if label:
+            lbl = ProseText(label, font_size=label_font_size, color=WHITE, font="Inter")
+            self.label_mob = lbl
+            bottom_parts.append(lbl)
+        if delta:
+            d_col = delta_color or GREEN_C
+            d_txt = ProseText(delta, font_size=15, color=d_col, font="Inter", weight="SEMIBOLD")
+            d_pill = RoundedRectangle(
+                width=d_txt.width + 0.22,
+                height=max(0.28, d_txt.height + 0.12),
+                corner_radius=0.08,
+                fill_color=CARD_BG_ELEVATED,
+                fill_opacity=0.95,
+                stroke_color=d_col,
+                stroke_width=1.4,
+            )
+            d_txt.move_to(d_pill.get_center())
+            d_grp = VGroup(d_pill, d_txt)
+            self.delta_mob = d_grp
+            bottom_parts.append(d_grp)
+        if bottom_parts:
+            bottom_row = VGroup(*bottom_parts).arrange(RIGHT, buff=0.14, aligned_edge=ORIGIN)
+            if bottom_row.width > inner_w:
+                bottom_row = VGroup(*bottom_parts).arrange(DOWN, aligned_edge=LEFT, buff=0.10)
+                if bottom_row.width > inner_w:
+                    bottom_row.scale_to_fit_width(inner_w)
+            rows.append(bottom_row)
+
+        self.content = VGroup(*rows).arrange(DOWN, aligned_edge=LEFT, buff=0.14)
+        box_h = max(float(height or 0.0), float(self.content.height) + 2.0 * padding + 0.08)
+
+        self.bg, self.glow, self.border, self.sheen = _build_glass_box_layers(
+            float(width),
+            box_h,
+            corner_radius=corner_radius,
+            fill_color=CARD_BG,
+            fill_opacity=0.94,
+            border_color=CARD_BORDER,
+            accent_color=accent_color,
+            glow=glow,
+        )
+        self.accent_bar = RoundedRectangle(
+            width=float(width) * 0.42,
+            height=0.045,
+            corner_radius=0.02,
+            fill_color=accent_color,
+            fill_opacity=0.95,
+            stroke_width=0.0,
+        ).move_to(np.array([0.0, box_h / 2.0 - 0.0225, 0.0]))
+
+        self.content.move_to(
+            np.array([-float(width) / 2.0 + padding + self.content.width / 2.0, -0.02, 0.0])
+        )
+
+        self.add(self.bg)
+        if self.glow is not None:
+            self.add(self.glow)
+        self.add(self.border, self.sheen, self.accent_bar, self.content)
+        self._ctl_name = f"metric_card:{(label or str(value))[:24]}"
+
+    def set_value(self, number: float) -> Self:
+        """Update numeric value when constructed with ``num_decimal_places``."""
+        if self._backed_decimal is None:
+            raise TypeError(
+                "MetricStatCard.set_value() requires numeric value + num_decimal_places"
+            )
+        self._backed_decimal.set_value(number)
+        return self
+
+    def pulse_border(self, color: str | None = None, run_time: float = 0.6) -> Animation:
+        return Circumscribe(
+            self.border,
+            color=color or self._accent_color,
+            fade_out=True,
+            run_time=run_time,
+        )
+
+
+class CalloutBanner(VGroup):
+    """Wide dark-glass takeaway/callout banner with thick left accent rail and optional icon."""
+
+    def __init__(
+        self,
+        text: str,
+        *,
+        icon: str | Mobject | None = None,
+        eyebrow: str | None = None,
+        subtitle: str | None = None,
+        accent_color: str = YELLOW_C,
+        width: float | None = None,
+        max_width: float = 11.6,
+        corner_radius: float = 0.14,
+        font_size: float = 30,
+        font: str = "CMU Serif",
+        glow: bool = True,
+    ) -> None:
+        super().__init__()
+        self._accent_color = accent_color
+        pad_x = 0.34
+        pad_y = 0.24
+        rail_w = 0.08
+        avail_text_w = max(
+            1.5, float(width or max_width) - 2.0 * pad_x - rail_w - (0.64 if icon else 0.0)
+        )
+
+        text_rows: list[Mobject] = []
+        self.eyebrow_mob: Mobject | None = None
+        if eyebrow:
+            eb = ProseText(eyebrow.upper(), font_size=15, color=accent_color, font="Inter")
+            if eb.width > avail_text_w:
+                eb.scale_to_fit_width(avail_text_w)
+            self.eyebrow_mob = eb
+            text_rows.append(eb)
+
+        main_mob = ProseText(text, font_size=font_size, color=WHITE, font=font)
+        if main_mob.width > avail_text_w:
+            main_mob.scale_to_fit_width(avail_text_w)
+        self.text_mob: Mobject = main_mob
+        text_rows.append(main_mob)
+
+        self.subtitle_mob: Mobject | None = None
+        if subtitle:
+            sub = ProseText(subtitle, font_size=20, color=GREY_B, font="Inter")
+            if sub.width > avail_text_w:
+                sub.scale_to_fit_width(avail_text_w)
+            self.subtitle_mob = sub
+            text_rows.append(sub)
+
+        text_col = VGroup(*text_rows).arrange(DOWN, aligned_edge=LEFT, buff=0.09)
+
+        content_parts: list[Mobject] = []
+        self.icon_mob: Mobject | None = None
+        if icon is not None:
+            ic = SafeIcon(icon, color=accent_color, size=0.44) if isinstance(icon, str) else icon
+            self.icon_mob = ic
+            content_parts.append(ic)
+        content_parts.append(text_col)
+        self.content = VGroup(*content_parts).arrange(RIGHT, buff=0.22, aligned_edge=ORIGIN)
+
+        natural_w = float(self.content.width) + 2.0 * pad_x + rail_w + 0.14
+        box_w = float(width) if width is not None else min(float(max_width), max(3.6, natural_w))
+        if self.content.width > box_w - 2.0 * pad_x - rail_w:
+            self.content.scale_to_fit_width(max(1.0, box_w - 2.0 * pad_x - rail_w))
+        box_h = max(0.95, float(self.content.height) + 2.0 * pad_y)
+
+        self.bg, self.glow, self.border, self.sheen = _build_glass_box_layers(
+            box_w,
+            box_h,
+            corner_radius=corner_radius,
+            fill_color=CARD_BG,
+            fill_opacity=0.95,
+            border_color=CARD_BORDER,
+            accent_color=accent_color,
+            glow=glow,
+        )
+        rail_h = max(0.25, box_h - 2.0 * min(corner_radius, box_h / 3.0))
+        self.accent_rail = RoundedRectangle(
+            width=rail_w,
+            height=rail_h,
+            corner_radius=0.03,
+            fill_color=accent_color,
+            fill_opacity=0.98,
+            stroke_width=0.0,
+        ).move_to(np.array([-box_w / 2.0 + rail_w / 2.0 + 0.04, 0.0, 0.0]))
+
+        self.content.move_to(
+            np.array([-box_w / 2.0 + rail_w + pad_x + self.content.width / 2.0, 0.0, 0.0])
+        )
+
+        self.add(self.bg)
+        if self.glow is not None:
+            self.add(self.glow)
+        self.add(self.border, self.sheen, self.accent_rail, self.content)
+        self._ctl_name = f"callout:{text[:24]}"
+
+    def pulse_border(self, color: str | None = None, run_time: float = 0.6) -> Animation:
+        return Circumscribe(
+            self.border,
+            color=color or self._accent_color,
+            fade_out=True,
+            run_time=run_time,
+        )
+
+
+class HeaderBar(VGroup):
+    """Editorial top header bar pinned strictly inside ``TOP_HEADER`` & ``SAFE_FRAME``."""
+
+    def __init__(
+        self,
+        title: str,
+        *,
+        act_label: str | None = None,
+        step_index: int | None = None,
+        step_total: int | None = None,
+        accent_color: str = BLUE_C,
+        badge_text: str | None = None,
+        badge_color: str | None = None,
+        font_size: float = 32,
+        font: str = "CMU Serif",
+    ) -> None:
+        super().__init__()
+        x_left = -6.40
+        x_right = 6.40
+        rule_y = 2.98
+        row_y = 3.28
+
+        self.rule = Line(
+            np.array([x_left, rule_y, 0.0]),
+            np.array([x_right, rule_y, 0.0]),
+            stroke_color=GREY_D,
+            stroke_opacity=0.65,
+            stroke_width=1.2,
+        )
+
+        # Right-side chrome (badge or segmented step track)
+        self.badge_mob: VGroup | None = None
+        self.progress_mob: VGroup | None = None
+        right_edge_limit = x_right
+
+        if badge_text:
+            b_col = badge_color or accent_color
+            b_lbl = ProseText(
+                badge_text, font_size=18, color=b_col, font="Inter", weight="SEMIBOLD"
+            )
+            b_pill = RoundedRectangle(
+                width=b_lbl.width + 0.30,
+                height=min(0.40, max(0.32, b_lbl.height + 0.14)),
+                corner_radius=0.10,
+                fill_color=CARD_BG_ELEVATED,
+                fill_opacity=0.92,
+                stroke_color=b_col,
+                stroke_width=1.8,
+            )
+            b_lbl.move_to(b_pill.get_center())
+            self.badge_mob = VGroup(b_pill, b_lbl)
+            self.badge_mob.move_to(np.array([x_right - self.badge_mob.width / 2.0, row_y, 0.0]))
+            right_edge_limit = float(self.badge_mob.get_left()[0])
+        elif step_index is not None and step_total is not None and int(step_total) >= 2:
+            total = int(step_total)
+            active_1b = max(1, min(total, int(step_index))) if int(step_index) >= 1 else 1
+            seg_buff = 0.06
+            max_track_w = 2.2
+            seg_w = min(0.34, max(0.08, (max_track_w - seg_buff * (total - 1)) / total))
+            segs: list[RoundedRectangle] = []
+            for idx in range(1, total + 1):
+                if idx < active_1b:
+                    col, op = accent_color, 0.45
+                elif idx == active_1b:
+                    col, op = accent_color, 1.0
+                else:
+                    col, op = CARD_BORDER, 0.65
+                segs.append(
+                    RoundedRectangle(
+                        width=seg_w,
+                        height=0.065,
+                        corner_radius=0.03,
+                        fill_color=col,
+                        fill_opacity=op,
+                        stroke_width=0.0,
+                    )
+                )
+            self.progress_mob = VGroup(*segs).arrange(RIGHT, buff=seg_buff)
+            self.progress_mob.move_to(
+                np.array([x_right - self.progress_mob.width / 2.0, row_y, 0.0])
+            )
+            right_edge_limit = float(self.progress_mob.get_left()[0])
+
+        # Left-side chrome: optional act breadcrumb + title
+        self.act_mob: VGroup | None = None
+        cursor_x = x_left
+        if act_label:
+            dot = Dot(radius=0.055, color=accent_color)
+            act_txt = ProseText(act_label.upper(), font_size=15, color=GREY_B, font="Inter")
+            divider = Line(
+                np.array([0.0, -0.11, 0.0]),
+                np.array([0.0, 0.11, 0.0]),
+                stroke_color=GREY_D,
+                stroke_width=1.4,
+            )
+            self.act_mob = VGroup(dot, act_txt, divider).arrange(RIGHT, buff=0.12)
+            self.act_mob.move_to(np.array([cursor_x + self.act_mob.width / 2.0, row_y, 0.0]))
+            cursor_x = float(self.act_mob.get_right()[0]) + 0.16
+
+        self.title_mob = ProseText(title, font_size=font_size, color=WHITE, font=font)
+        if self.title_mob.height > 0.44:
+            self.title_mob.scale_to_fit_height(0.44)
+        max_title_w = max(1.2, right_edge_limit - 0.35 - cursor_x)
+        if self.title_mob.width > max_title_w:
+            self.title_mob.scale_to_fit_width(max_title_w)
+        self.title_mob.move_to(np.array([cursor_x + self.title_mob.width / 2.0, row_y, 0.0]))
+
+        self.add(self.rule)
+        if self.act_mob is not None:
+            self.add(self.act_mob)
+        self.add(self.title_mob)
+        if self.badge_mob is not None:
+            self.add(self.badge_mob)
+        if self.progress_mob is not None:
+            self.add(self.progress_mob)
+        self._ctl_name = f"header_bar:{title[:24]}"
+
+
+def _resolve_layer_file(
+    raw_path: str,
+    anchors_path: Path | None,
+    workspace_root: Path | None = None,
+) -> Path | None:
+    cand = Path(raw_path)
+    if cand.is_absolute():
+        return cand if cand.is_file() else None
+    search_bases: list[Path] = []
+    if anchors_path is not None:
+        search_bases.append(anchors_path.parent)
+        if len(anchors_path.parents) >= 4:
+            search_bases.append(anchors_path.parents[3])
+    if workspace_root is not None:
+        search_bases.append(workspace_root)
+    for base in search_bases:
+        p = base / cand
+        if p.is_file():
+            return p
+    if anchors_path is not None:
+        sib = anchors_path.parent / cand.name
+        if sib.is_file():
+            return sib
+    return cand if cand.is_file() else None
+
+
+class EditorialFrame(Group):
+    """Dark-glass framed ``AnchorOverlayCard`` supporting pixel-registered multi-layer reveals."""
+
+    def __init__(
+        self,
+        image_path: str | Path | AnchorOverlayCard,
+        *,
+        zone: SafeZone | None = None,
+        accent_color: str = BLUE_C,
+        eyebrow: str | None = None,
+        caption: str | None = None,
+        aspect: str | None = "4:3",
+        corner_radius: float = 0.18,
+        bezel_pad: float = 0.12,
+        buff: float = 0.15,
+        glow: bool = True,
+        anchors_path: str | Path | None = None,
+    ) -> None:
+        super().__init__()
+        self._accent_color = accent_color
+        self._aspect = aspect
+        self._layer_paths: dict[str, Path] = {}
+
+        if isinstance(image_path, AnchorOverlayCard):
+            card = image_path
+            resolved_anchors = Path(anchors_path) if anchors_path is not None else None
+        else:
+            img_p = Path(image_path)
+            resolved_anchors = (
+                Path(anchors_path)
+                if anchors_path is not None
+                else img_p.with_suffix(".anchors.json")
+            )
+            card = AnchorOverlayCard(
+                img_p,
+                anchors_path=resolved_anchors if resolved_anchors.is_file() else None,
+            )
+
+        self._anchors_path: Path | None = (
+            resolved_anchors
+            if (resolved_anchors is not None and resolved_anchors.is_file())
+            else None
+        )
+        # Pre-populate any declared layers from anchors_manifest
+        raw_layers = card.anchors_manifest.get("layers")
+        if isinstance(raw_layers, dict):
+            for lkey, lpath in raw_layers.items():
+                if isinstance(lpath, str):
+                    resolved = _resolve_layer_file(lpath, self._anchors_path)
+                    if resolved is not None:
+                        self._layer_paths[str(lkey)] = resolved
+
+        # Pre-scale card to target zone so bezel/text proportions stay crisp
+        pad = float(bezel_pad)
+        header_h = 0.34 if eyebrow else 0.0
+        footer_h = 0.30 if caption else 0.0
+        if zone is not None:
+            avail_w = max(0.8, zone.width - 2.0 * buff - 2.0 * pad)
+            avail_h = max(0.8, zone.height - 2.0 * buff - 2.0 * pad - header_h - footer_h)
+            c_scale = min(
+                avail_w / max(float(card.width), 1e-6), avail_h / max(float(card.height), 1e-6)
+            )
+            if c_scale > 0:
+                card.scale(c_scale)
+
+        card_w = max(float(card.width), 0.5)
+        card_h = max(float(card.height), 0.5)
+        frame_w = card_w + 2.0 * pad
+        frame_h = card_h + 2.0 * pad + header_h + footer_h
+
+        self.bg, self.glow, self.border, self.sheen = _build_glass_box_layers(
+            frame_w,
+            frame_h,
+            corner_radius=corner_radius,
+            fill_color=CARD_BG,
+            fill_opacity=0.95,
+            border_color=CARD_BORDER,
+            accent_color=accent_color,
+            glow=glow,
+            border_width=1.8,
+        )
+        if self.glow is not None:
+            self.glow._ctl_is_backdrop = True
+        self.accent_bar = RoundedRectangle(
+            width=frame_w * 0.36,
+            height=0.045,
+            corner_radius=0.02,
+            fill_color=accent_color,
+            fill_opacity=0.95,
+            stroke_width=0.0,
+        ).move_to(np.array([0.0, frame_h / 2.0 - 0.0225, 0.0]))
+
+        card_center_y = (footer_h - header_h) / 2.0
+        card.move_to(np.array([0.0, card_center_y, 0.0]))
+        self.card: AnchorOverlayCard = card
+
+        self.eyebrow_mob: Mobject | None = None
+        if eyebrow:
+            eb_txt = ProseText(eyebrow.upper(), font_size=14, color=accent_color, font="Inter")
+            max_eb_w = max(0.6, card_w - 0.20)
+            if eb_txt.width > max_eb_w:
+                eb_txt.scale_to_fit_width(max_eb_w)
+            eb_pill = RoundedRectangle(
+                width=eb_txt.width + 0.20,
+                height=min(0.26, eb_txt.height + 0.08),
+                corner_radius=0.07,
+                fill_color=CARD_BG_ELEVATED,
+                fill_opacity=0.95,
+                stroke_color=accent_color,
+                stroke_width=1.2,
+            )
+            eb_txt.move_to(eb_pill.get_center())
+            eb_grp = VGroup(eb_pill, eb_txt)
+            eb_grp.move_to(
+                np.array(
+                    [
+                        -frame_w / 2.0 + pad + eb_grp.width / 2.0,
+                        frame_h / 2.0 - pad - header_h / 2.0 + 0.02,
+                        0.0,
+                    ]
+                )
+            )
+            self.eyebrow_mob = eb_grp
+
+        self.caption_mob: Mobject | None = None
+        if caption:
+            cap = ProseText(caption, font_size=18, color=GREY_B, font="Inter")
+            if cap.width > card_w:
+                cap.scale_to_fit_width(card_w)
+            cap.move_to(
+                np.array(
+                    [
+                        -frame_w / 2.0 + pad + cap.width / 2.0,
+                        -frame_h / 2.0 + pad + footer_h / 2.0 - 0.02,
+                        0.0,
+                    ]
+                )
+            )
+            self.caption_mob = cap
+
+        # Strict z-order: self.bg at index 0 for CTL015 compliance
+        self.add(self.bg)
+        if self.glow is not None:
+            self.add(self.glow)
+        self.add(self.card, self.border, self.sheen, self.accent_bar)
+        if self.eyebrow_mob is not None:
+            self.add(self.eyebrow_mob)
+        if self.caption_mob is not None:
+            self.add(self.caption_mob)
+
+        if zone is not None:
+            fit_in_zone(self, zone, buff=buff)
+
+        self._ctl_name = f"editorial_frame:{card._ctl_name}"
+
+    def overlay_layer(self, layer_key: str, *, z_offset: float = 0.5) -> AnchorOverlayCard:
+        """Load a pixel-registered multi-layer overlay aligned 1:1 to ``self.card``.
+
+        Tags ``_ctl_parent_card = self.card`` and ``_ctl_ignore_overlap = True`` so
+        ``LectureScene.verify_frame()`` never reports a false ``MOBJECT_OVERLAP``.
+        """
+        layer_path = self._layer_paths.get(layer_key)
+        if layer_path is None:
+            raw_layers = self.card.anchors_manifest.get("layers")
+            if isinstance(raw_layers, dict) and layer_key in raw_layers:
+                layer_path = _resolve_layer_file(str(raw_layers[layer_key]), self._anchors_path)
+        if layer_path is None and self._anchors_path is not None:
+            asset_id = self.card.anchors_manifest.get("asset_id") or self.card._ctl_name
+            sib = self._anchors_path.parent / f"{asset_id}_{layer_key}.png"
+            if sib.is_file():
+                layer_path = sib
+        if layer_path is None or not layer_path.is_file():
+            avail = ", ".join(sorted(self._layer_paths)) or "<none>"
+            raise KeyError(
+                f"Unknown overlay layer {layer_key!r} on EditorialFrame {self._ctl_name!r} "
+                f"(available: {avail})"
+            )
+
+        ov = AnchorOverlayCard(layer_path, anchors_path=self._anchors_path, zone=None)
+        ov.stretch_to_fit_width(float(self.card.width))
+        ov.stretch_to_fit_height(float(self.card.height))
+        ov.move_to(self.card.get_center())
+        ov.set_z_index(float(self.card.z_index) + float(z_offset))
+        ov._ctl_parent_card = self.card
+        ov._ctl_ignore_overlap = True
+        ov._ctl_name = f"{self.card._ctl_name}:{layer_key}"
+        return ov
+
+    def pulse_border(self, color: str | None = None, run_time: float = 0.6) -> Animation:
+        return Circumscribe(
+            self.border,
+            color=color or self._accent_color,
+            fade_out=True,
+            run_time=run_time,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1971,7 +3459,44 @@ def _overlap_metrics(
 
 
 class LectureScene(MovingCameraScene):
-    """Base scene combining ``AudioTimeline``, ``StageManager``, card loading & bbox QA."""
+    """Base scene combining Obsidian canvas, ``AudioTimeline``, ``StageManager``, CinemaKit v2 & QA."""
+
+    ambient_mood: str | None = None
+
+    def _resolve_ambient_backdrop_path(self) -> Path | None:
+        """Resolve optional Obsidian Ambient Canvas PNG path with clean ``#000000`` fallback."""
+        flag = os.environ.get("CTL_AMBIENT_CANVAS", "1").strip().lower()
+        if flag in ("0", "false", "off", "none"):
+            return None
+
+        mood: str | None = self.ambient_mood
+        if not mood:
+            env_mood = os.environ.get("CTL_SCENE_MOOD")
+            if env_mood and env_mood.strip():
+                mood = env_mood.strip()
+        if (
+            not mood
+            and self.scene_dir.parent.name == "04_scenes"
+            and len(self.scene_dir.parents) >= 2
+        ):
+            sb_path = self.scene_dir.parents[1] / "02_pedagogy" / "director_storyboard.json"
+            if sb_path.is_file():
+                with contextlib.suppress(OSError, json.JSONDecodeError, ValueError, TypeError):
+                    sb_data = json.loads(sb_path.read_text(encoding="utf-8"))
+                    for sc in sb_data.get("scenes") or []:
+                        if isinstance(sc, dict) and sc.get("scene_id") == self.scene_dir.name:
+                            found_mood = sc.get("music_mood")
+                            if isinstance(found_mood, str) and found_mood.strip():
+                                mood = found_mood.strip()
+                            break
+        if not mood:
+            mood = "curiosity"
+
+        mood_key = mood.strip().lower()
+        if mood_key == "none" or mood_key not in AMBIENT_MOOD_FILES:
+            return None
+        candidate = resolve_backgrounds_dir() / AMBIENT_MOOD_FILES[mood_key]
+        return candidate if candidate.is_file() else None
 
     def setup(self) -> None:
         super().setup()
@@ -1980,9 +3505,31 @@ class LectureScene(MovingCameraScene):
 
         env_scene_dir = os.environ.get("CTL_SCENE_DIR")
         self.scene_dir = (Path(env_scene_dir) if env_scene_dir else Path.cwd()).resolve()
+
+        bg_path = self._resolve_ambient_backdrop_path()
+        self._ambient_backdrop_path: Path | None = bg_path
+        if bg_path is not None:
+            self.camera.background_image = str(bg_path)
+            self.camera.init_background()
+            # Ensure full obsidian gradient scales cleanly at non-1080p render sizes (e.g. draft 480p)
+            with contextlib.suppress(OSError, ValueError, TypeError), Image.open(bg_path) as bg_im:
+                target_sz = (int(self.camera.pixel_width), int(self.camera.pixel_height))
+                if bg_im.size != target_sz and target_sz[0] > 0 and target_sz[1] > 0:
+                    resized = bg_im.convert(self.camera.image_mode).resize(
+                        target_sz, Image.Resampling.BICUBIC
+                    )
+                    self.camera.background = np.array(resized, dtype=self.camera.pixel_array_dtype)
+                    self.camera.reset()
+
         self.stage = StageManager(self)
         self._geometry_violations: list[dict[str, Any]] = []
         self._geometry_warnings: list[dict[str, Any]] = []
+        self._active_header: HeaderBar | None = None
+        self._video_overlays: list[dict[str, Any]] = []
+        self._sfx_events: list[dict[str, Any]] = []
+        self._last_sfx_time_s: float = -1e9
+        self._default_cam_width: float | None = None
+        self._default_cam_center: np.ndarray | None = None
 
         manifest_env = os.environ.get("CTL_AUDIO_MANIFEST")
         manifest_path: Path | None = Path(manifest_env) if manifest_env else None
@@ -2004,6 +3551,45 @@ class LectureScene(MovingCameraScene):
         ):
             self.timeline.scene_id = self.scene_dir.name
 
+    def _resolve_asset_paths(
+        self, asset_id: str
+    ) -> tuple[Path, Path, Path, dict[str, Any] | None, Path | None]:
+        """Resolve ``(png_path, anchors_path, mp4_path, index_entry, workspace_root)``."""
+        scene_dir = self.scene_dir.resolve()
+        workspace_root = scene_dir.parents[1] if len(scene_dir.parents) >= 2 else None
+        assets_dir = scene_dir / "assets"
+        index_path = assets_dir / "asset_index.json"
+        png_path = assets_dir / f"{asset_id}.png"
+        anchors_path = assets_dir / f"{asset_id}.anchors.json"
+        mp4_path = assets_dir / f"{asset_id}.mp4"
+        entry: dict[str, Any] | None = None
+
+        def _pick(raw: Any, default_path: Path) -> Path:
+            if not raw or not isinstance(raw, str):
+                return default_path
+            cand = Path(raw)
+            if not cand.is_absolute():
+                ws_cand = workspace_root / cand if workspace_root is not None else None
+                cand = (
+                    ws_cand if ws_cand is not None and ws_cand.is_file() else assets_dir / cand.name
+                )
+            return cand if cand.is_file() else default_path
+
+        if index_path.is_file():
+            with contextlib.suppress(OSError, json.JSONDecodeError, ValueError, TypeError):
+                idx = json.loads(index_path.read_text(encoding="utf-8"))
+                raw_entry = (
+                    (idx.get("assets") or {}).get(asset_id)
+                    if isinstance(idx.get("assets"), dict)
+                    else None
+                )
+                if isinstance(raw_entry, dict):
+                    entry = raw_entry
+                    png_path = _pick(entry.get("png_path"), png_path)
+                    anchors_path = _pick(entry.get("anchors_path"), anchors_path)
+                    mp4_path = _pick(entry.get("mp4_path"), mp4_path)
+        return png_path, anchors_path, mp4_path, entry, workspace_root
+
     def load_card(
         self,
         asset_id: str,
@@ -2013,42 +3599,7 @@ class LectureScene(MovingCameraScene):
         **kwargs: Any,
     ) -> AnchorOverlayCard:
         """Load a pre-compiled 3x RGBA PNG + ``anchors.json`` from ``<scene_dir>/assets/``."""
-        scene_dir = self.scene_dir.resolve()
-        workspace_root = scene_dir.parents[1] if len(scene_dir.parents) >= 2 else None
-        assets_dir = scene_dir / "assets"
-        index_path = assets_dir / "asset_index.json"
-        png_path = assets_dir / f"{asset_id}.png"
-        anchors_path = assets_dir / f"{asset_id}.anchors.json"
-        if index_path.is_file():
-            idx = json.loads(index_path.read_text(encoding="utf-8"))
-            entry = (
-                (idx.get("assets") or {}).get(asset_id)
-                if isinstance(idx.get("assets"), dict)
-                else None
-            )
-            if isinstance(entry, dict):
-                if entry.get("png_path"):
-                    cand_png = Path(entry["png_path"])
-                    if not cand_png.is_absolute():
-                        ws_png = workspace_root / cand_png if workspace_root is not None else None
-                        cand_png = (
-                            ws_png
-                            if ws_png is not None and ws_png.is_file()
-                            else assets_dir / cand_png.name
-                        )
-                    if cand_png.is_file():
-                        png_path = cand_png
-                if entry.get("anchors_path"):
-                    cand_anc = Path(entry["anchors_path"])
-                    if not cand_anc.is_absolute():
-                        ws_anc = workspace_root / cand_anc if workspace_root is not None else None
-                        cand_anc = (
-                            ws_anc
-                            if ws_anc is not None and ws_anc.is_file()
-                            else assets_dir / cand_anc.name
-                        )
-                    if cand_anc.is_file():
-                        anchors_path = cand_anc
+        png_path, anchors_path, _, _, _ = self._resolve_asset_paths(asset_id)
         card = AnchorOverlayCard(
             png_path,
             anchors_path=anchors_path if anchors_path.is_file() else None,
@@ -2058,6 +3609,507 @@ class LectureScene(MovingCameraScene):
         )
         self.stage.register(register_as or asset_id, card)
         return card
+
+    def is_asset_fallback(self, asset_id: str) -> bool:
+        """Return ``True`` if ``<asset_id>.anchors.json`` (or index) recorded ``fallback_used``."""
+        _, anchors_path, _, entry, _ = self._resolve_asset_paths(asset_id)
+        if isinstance(entry, dict) and bool(entry.get("fallback_used", False)):
+            return True
+        if anchors_path.is_file():
+            try:
+                data = json.loads(anchors_path.read_text(encoding="utf-8"))
+                return bool(data.get("fallback_used", False))
+            except (OSError, json.JSONDecodeError, ValueError, TypeError):
+                return False
+        return False
+
+    def load_editorial_frame(
+        self,
+        asset_id: str,
+        *,
+        zone: SafeZone | None = LEFT_ZONE,
+        layer: str | None = "layer_0",
+        accent_color: str = BLUE_C,
+        eyebrow: str | None = None,
+        caption: str | None = None,
+        corner_radius: float = 0.18,
+        bezel_pad: float = 0.12,
+        buff: float = 0.15,
+        glow: bool = True,
+        register_as: str | None = None,
+        fallback_title: str | None = None,
+        fallback_subtitle: str | None = None,
+        fallback_icon: str | None = None,
+    ) -> EditorialFrame | GlassCard:
+        """Load an editorial plate in ``EditorialFrame``, auto-falling back to ``GlassCard``."""
+        if self.is_asset_fallback(asset_id):
+            card = GlassCard(
+                fallback_title or asset_id.replace("_", " ").title(),
+                body=fallback_subtitle,
+                icon=fallback_icon,
+                eyebrow=eyebrow,
+                accent_color=accent_color,
+                corner_radius=corner_radius,
+                glow=glow,
+            )
+            if zone is not None:
+                fit_in_zone(card, zone, buff=buff, scene=self)
+            self.stage.register(register_as or asset_id, card)
+            return card
+
+        png_path, anchors_path, _, entry, workspace_root = self._resolve_asset_paths(asset_id)
+        assets_dir = self.scene_dir.resolve() / "assets"
+        anchors_data: dict[str, Any] = {}
+        if anchors_path.is_file():
+            try:
+                anchors_data = json.loads(anchors_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, ValueError, TypeError):
+                anchors_data = {}
+
+        layer_paths: dict[str, Path] = {}
+        for source in (
+            entry.get("layers") if isinstance(entry, dict) else None,
+            anchors_data.get("layers"),
+        ):
+            if isinstance(source, dict):
+                for lkey, lraw in source.items():
+                    if isinstance(lraw, str):
+                        resolved = _resolve_layer_file(
+                            lraw,
+                            anchors_path if anchors_path.is_file() else None,
+                            workspace_root=workspace_root,
+                        )
+                        if resolved is not None:
+                            layer_paths[str(lkey)] = resolved
+
+        display_path = png_path
+        if layer:
+            if layer in layer_paths and layer_paths[layer].is_file():
+                display_path = layer_paths[layer]
+            else:
+                sib_layer = assets_dir / f"{asset_id}_{layer}.png"
+                if sib_layer.is_file():
+                    display_path = sib_layer
+                    layer_paths[layer] = sib_layer
+
+        frame = EditorialFrame(
+            display_path,
+            zone=zone,
+            accent_color=accent_color,
+            eyebrow=eyebrow,
+            caption=caption,
+            corner_radius=corner_radius,
+            bezel_pad=bezel_pad,
+            buff=buff,
+            glow=glow,
+            anchors_path=anchors_path if anchors_path.is_file() else None,
+        )
+        frame._layer_paths.update(layer_paths)
+        if anchors_path.is_file():
+            frame._anchors_path = anchors_path
+        self.stage.register(register_as or asset_id, frame)
+        return frame
+
+    def swap_header(
+        self,
+        title: str,
+        *,
+        act_label: str | None = None,
+        step_index: int | None = None,
+        step_total: int | None = None,
+        accent_color: str = BLUE_C,
+        badge_text: str | None = None,
+        badge_color: str | None = None,
+        font_size: float = 32,
+        font: str = "CMU Serif",
+        run_time: float = 0.40,
+        sfx: str | None = "whoosh_in",
+    ) -> HeaderBar:
+        """Install or sequentially swap the active ``HeaderBar`` with zero double-exposure."""
+        new_hdr = HeaderBar(
+            title,
+            act_label=act_label,
+            step_index=step_index,
+            step_total=step_total,
+            accent_color=accent_color,
+            badge_text=badge_text,
+            badge_color=badge_color,
+            font_size=font_size,
+            font=font,
+        )
+        if sfx:
+            self.sfx(sfx)
+
+        old_hdr = self._active_header
+        if old_hdr is None or old_hdr not in self.mobjects:
+            self.stage.register("__header__", new_hdr)
+            self._active_header = new_hdr
+            self.play(enter(new_hdr, direction=DOWN * 0.14, run_time=run_time))
+            return new_hdr
+
+        fps = max(1, self.timeline.fps)
+        out_rt = max(1.0 / fps, float(run_time) * 0.45)
+        in_rt = max(1.0 / fps, float(run_time) * 0.55)
+        self.play(
+            Succession(
+                FadeOut(old_hdr, shift=UP * 0.10, run_time=out_rt, rate_func=Ease.in_cubic),
+                FadeIn(new_hdr, shift=DOWN * 0.10, run_time=in_rt, rate_func=Ease.out_cubic),
+            )
+        )
+        self.remove(old_hdr)
+        self.stage.register("__header__", new_hdr)
+        self._active_header = new_hdr
+        return new_hdr
+
+    def wait_to(self, t_s: float) -> float:
+        """Advance scene timeline cleanly to absolute timestamp ``t_s`` (frame-snapped)."""
+        delta = self.timeline.snap(float(t_s) - self.timeline.now())
+        if delta >= 1.0 / max(self.timeline.fps, 1) - 1e-6:
+            self.wait(delta)
+            return delta
+        return 0.0
+
+    def camera_push(
+        self,
+        scale: float = 0.92,
+        target: Mobject | np.ndarray | None = None,
+        *,
+        run_time: float = 0.8,
+        rate_func: Callable[[float], float] = Ease.in_out_cubic,
+        caption_safe_bias: bool = True,
+    ) -> Animation:
+        """Smoothly push the ``MovingCameraScene`` frame toward ``target`` above caption band."""
+        if self._default_cam_width is None:
+            self._default_cam_width = float(self.camera.frame.width)
+            self._default_cam_center = self.camera.frame.get_center().copy()
+
+        target_w = self._default_cam_width * float(scale)
+        aspect = float(config.frame_width) / max(float(config.frame_height), 1e-6)
+        target_h = target_w / aspect
+        if isinstance(target, Mobject):
+            pt = target.get_center().copy()
+        elif target is not None:
+            pt = np.array(target, dtype=float)
+        else:
+            pt = self._default_cam_center.copy()
+        if caption_safe_bias and float(scale) < 0.99:
+            pt[1] -= 0.05 * target_h
+        return (
+            self.camera.frame.animate(run_time=run_time, rate_func=rate_func)
+            .set(width=target_w)
+            .move_to(pt)
+        )
+
+    def camera_reset(
+        self,
+        *,
+        run_time: float = 0.65,
+        rate_func: Callable[[float], float] = Ease.in_out_cubic,
+    ) -> Animation:
+        """Smoothly restore the camera frame back to its initial default framing."""
+        w = (
+            self._default_cam_width
+            if self._default_cam_width is not None
+            else float(config.frame_width)
+        )
+        c = (
+            self._default_cam_center.copy()
+            if self._default_cam_center is not None
+            else ORIGIN.copy()
+        )
+        return (
+            self.camera.frame.animate(run_time=run_time, rate_func=rate_func)
+            .set(width=w)
+            .move_to(c)
+        )
+
+    def mount_video_slot(
+        self,
+        asset_id: str,
+        *,
+        zone: SafeZone = LEFT_ZONE,
+        duration_s: float,
+        start_cue: str | None = None,
+        start_s: float | None = None,
+        accent_color: str = BLUE_C,
+        eyebrow: str | None = None,
+        caption: str | None = None,
+        corner_radius: float = 0.18,
+        fade_in_s: float = 0.25,
+        fade_out_s: float = 0.25,
+        apply_saturation_grade: bool = False,
+        strip_audio: bool = True,
+        register_as: str | None = None,
+    ) -> Group:
+        """Mount a pre-rendered ``html_motion`` video slot (keyframe in draft, bezel + sidecar in final)."""
+        quality = os.environ.get("CTL_RENDER_QUALITY", "draft").strip().lower()
+        is_final = quality.startswith("final")
+        png_path, anchors_path, mp4_path, _, workspace_root = self._resolve_asset_paths(asset_id)
+
+        # Also check anchors.json for mp4_path if not already found
+        anchors_data: dict[str, Any] = {}
+        if anchors_path.is_file():
+            with contextlib.suppress(OSError, json.JSONDecodeError, ValueError, TypeError):
+                anchors_data = json.loads(anchors_path.read_text(encoding="utf-8"))
+                if not mp4_path.is_file() and isinstance(anchors_data.get("mp4_path"), str):
+                    resolved_mp4 = _resolve_layer_file(
+                        anchors_data["mp4_path"], anchors_path, workspace_root=workspace_root
+                    )
+                    if resolved_mp4 is not None:
+                        mp4_path = resolved_mp4
+
+        if not is_final or not mp4_path.is_file():
+            if png_path.is_file():
+                slot: Group = EditorialFrame(
+                    png_path,
+                    zone=zone,
+                    accent_color=accent_color,
+                    eyebrow=eyebrow,
+                    caption=caption,
+                    corner_radius=corner_radius,
+                    anchors_path=anchors_path if anchors_path.is_file() else None,
+                )
+            else:
+                # Deterministic dark-glass placeholder when no PNG exists yet
+                slot = Group()
+                ph_w = max(2.0, zone.width - 0.5)
+                ph_h = min(zone.height - 0.5, ph_w * 9.0 / 16.0)
+                bg, glow, border, sheen = _build_glass_box_layers(
+                    ph_w,
+                    ph_h,
+                    corner_radius=corner_radius,
+                    fill_color=CARD_BG,
+                    fill_opacity=0.95,
+                    border_color=CARD_BORDER,
+                    accent_color=accent_color,
+                    glow=True,
+                )
+                viewport = RoundedRectangle(
+                    width=max(0.8, ph_w - 0.24),
+                    height=max(0.5, ph_h - 0.24),
+                    corner_radius=max(0.04, corner_radius - 0.04),
+                    fill_color="#06090F",
+                    fill_opacity=1.0,
+                    stroke_width=0.0,
+                )
+                slot.bg = bg
+                slot.card = viewport
+                slot.border = border
+                slot.sheen = sheen
+                slot.add(bg)
+                if glow is not None:
+                    slot.add(glow)
+                slot.add(viewport, border, sheen)
+                fit_in_zone(slot, zone, buff=0.15, scene=self)
+                slot._ctl_name = f"video_slot:{asset_id}"
+
+            def _ken_burns(dur: float | None = None, *, scale: float = 1.04) -> Animation:
+                kb_dur = max(0.1, float(dur if dur is not None else duration_s))
+                return slot.card.animate(run_time=kb_dur, rate_func=linear).scale(scale)
+
+            slot.ken_burns = _ken_burns
+            self.stage.register(register_as or asset_id, slot)
+            return slot
+
+        # Final mode with existing MP4: build bezel + record VideoOverlaySpec for Step 4 FFmpeg
+        aspect = 16.0 / 9.0
+        canvas_px = anchors_data.get("canvas_px")
+        if isinstance(canvas_px, dict) and canvas_px.get("width") and canvas_px.get("height"):
+            aspect = max(0.25, float(canvas_px["width"]) / float(canvas_px["height"]))
+        elif png_path.is_file():
+            with contextlib.suppress(OSError, ValueError, TypeError), Image.open(png_path) as im:
+                if im.height > 0:
+                    aspect = max(0.25, float(im.width) / float(im.height))
+
+        pad = 0.12
+        buff = 0.15
+        header_h = 0.34 if eyebrow else 0.0
+        footer_h = 0.30 if caption else 0.0
+        avail_w = max(1.0, zone.width - 2.0 * buff - 2.0 * pad)
+        avail_h = max(0.8, zone.height - 2.0 * buff - 2.0 * pad - header_h - footer_h)
+        if avail_w / avail_h > aspect:
+            vp_h = avail_h
+            vp_w = vp_h * aspect
+        else:
+            vp_w = avail_w
+            vp_h = vp_w / aspect
+
+        frame_w = vp_w + 2.0 * pad
+        frame_h = vp_h + 2.0 * pad + header_h + footer_h
+        bg, glow, border, sheen = _build_glass_box_layers(
+            frame_w,
+            frame_h,
+            corner_radius=corner_radius,
+            fill_color=CARD_BG,
+            fill_opacity=0.95,
+            border_color=CARD_BORDER,
+            accent_color=accent_color,
+            glow=True,
+            border_width=1.8,
+        )
+        if glow is not None:
+            glow._ctl_is_backdrop = True
+        vp_center_y = (footer_h - header_h) / 2.0
+        viewport = RoundedRectangle(
+            width=vp_w,
+            height=vp_h,
+            corner_radius=max(0.04, corner_radius - 0.04),
+            fill_color="#06090F",
+            fill_opacity=1.0,
+            stroke_width=0.0,
+        ).move_to(np.array([0.0, vp_center_y, 0.0]))
+
+        bezel = Group()
+        bezel.bg = bg
+        bezel.glow = glow
+        bezel.viewport = viewport
+        bezel.card = viewport
+        bezel.border = border
+        bezel.sheen = sheen
+        bezel.add(bg)
+        if glow is not None:
+            bezel.add(glow)
+        bezel.add(viewport, border, sheen)
+
+        bezel.eyebrow_mob = None
+        if eyebrow:
+            eb = ProseText(eyebrow.upper(), font_size=14, color=accent_color, font="Inter")
+            if eb.width > vp_w:
+                eb.scale_to_fit_width(vp_w)
+            eb.move_to(
+                np.array(
+                    [
+                        -frame_w / 2.0 + pad + eb.width / 2.0,
+                        frame_h / 2.0 - pad - header_h / 2.0 + 0.02,
+                        0.0,
+                    ]
+                )
+            )
+            bezel.eyebrow_mob = eb
+            bezel.add(eb)
+
+        bezel.caption_mob = None
+        if caption:
+            cap = ProseText(caption, font_size=18, color=GREY_B, font="Inter")
+            if cap.width > vp_w:
+                cap.scale_to_fit_width(vp_w)
+            cap.move_to(
+                np.array(
+                    [
+                        -frame_w / 2.0 + pad + cap.width / 2.0,
+                        -frame_h / 2.0 + pad + footer_h / 2.0 - 0.02,
+                        0.0,
+                    ]
+                )
+            )
+            bezel.caption_mob = cap
+            bezel.add(cap)
+
+        fit_in_zone(bezel, zone, buff=buff, scene=self)
+        bezel._ctl_name = f"video_slot:{asset_id}"
+
+        # Project viewport world bbox into target pixel coordinates
+        res_w = int(config.pixel_width)
+        res_h = int(config.pixel_height)
+        fw = float(config.frame_width)
+        fh = float(config.frame_height)
+        vp_bbox = _mobject_world_bbox(viewport)
+        if vp_bbox is None:
+            x0, y0, x1, y1 = -vp_w / 2.0, -vp_h / 2.0, vp_w / 2.0, vp_h / 2.0
+        else:
+            x0, y0, x1, y1 = vp_bbox
+        px_x0 = round(((x0 + fw / 2.0) / fw) * res_w)
+        px_x1 = round(((x1 + fw / 2.0) / fw) * res_w)
+        px_y0 = round(((fh / 2.0 - y1) / fh) * res_h)
+        px_y1 = round(((fh / 2.0 - y0) / fh) * res_h)
+        px_x = max(0, min(res_w - 2, px_x0))
+        px_y = max(0, min(res_h - 2, px_y0))
+        px_w = max(2, min(res_w - px_x, px_x1 - px_x))
+        px_h = max(2, min(res_h - px_y, px_y1 - px_y))
+        px_w = max(2, px_w - (px_w % 2))
+        px_h = max(2, px_h - (px_h % 2))
+        corner_radius_px = min(200, max(0, round(float(corner_radius) * (res_h / fh))))
+
+        if start_cue is not None:
+            if start_cue not in self.timeline._cues:
+                raise KeyError(f"Unknown start_cue {start_cue!r} in mount_video_slot({asset_id!r})")
+            t0 = float(self.timeline._cues[start_cue])
+        elif start_s is not None:
+            t0 = float(start_s)
+        else:
+            t0 = self.timeline.now()
+
+        fps = max(1, min(120, round(float(config.frame_rate))))
+        start_frame = max(0, round(t0 * fps))
+        end_frame = start_frame + max(1, round(float(duration_s) * fps))
+        fade_in_frames = min(90, max(0, round(float(fade_in_s) * fps)))
+        fade_out_frames = min(90, max(0, round(float(fade_out_s) * fps)))
+
+        mp4_rel = mp4_path.as_posix()
+        if workspace_root is not None:
+            with contextlib.suppress(ValueError):
+                mp4_rel = mp4_path.resolve().relative_to(workspace_root.resolve()).as_posix()
+
+        self._video_overlays.append(
+            {
+                "asset_id": asset_id,
+                "mp4_path": mp4_rel,
+                "start_frame": start_frame,
+                "end_frame": end_frame,
+                "rect_px": [px_x, px_y, px_w, px_h],
+                "corner_radius_px": corner_radius_px,
+                "fade_in_frames": fade_in_frames,
+                "fade_out_frames": fade_out_frames,
+                "apply_saturation_grade": bool(apply_saturation_grade),
+                "strip_audio": bool(strip_audio),
+            }
+        )
+
+        def _noop_ken_burns(dur: float | None = None, *, scale: float = 1.04) -> Animation:
+            _ = scale
+            return Wait(max(0.0, float(dur if dur is not None else duration_s)))
+
+        bezel.ken_burns = _noop_ken_burns
+        self.stage.register(register_as or asset_id, bezel)
+        return bezel
+
+    def sfx(
+        self,
+        cue_name: str,
+        *,
+        offset_s: float = 0.0,
+        volume_db: float = 0.0,
+        beat_id: str | None = None,
+    ) -> bool:
+        """Schedule a bundled micro-SFX cue with 450ms refractory gating (written on tear_down)."""
+        if cue_name not in SFX_CUE_NAMES:
+            raise ValueError(
+                f"Unknown SFX cue {cue_name!r}; expected one of {sorted(SFX_CUE_NAMES)}"
+            )
+        vol = float(volume_db)
+        if not (-24.0 <= vol <= 6.0):
+            raise ValueError(f"SFX volume_db must lie in [-24.0, 6.0]; got {vol}")
+
+        fps = max(1, min(120, round(float(config.frame_rate))))
+        event_s = max(0.0, self.timeline.now() + float(offset_s))
+        if (
+            cue_name not in _SFX_PRIORITY_CUES
+            and (event_s - self._last_sfx_time_s) < SFX_REFRACTORY_S - 1e-9
+        ):
+            return False
+
+        self._last_sfx_time_s = max(self._last_sfx_time_s, event_s)
+        frame = max(0, round(event_s * fps))
+        resolved_beat_id = beat_id if beat_id is not None else self.timeline._active_beat_id
+        self._sfx_events.append(
+            {
+                "frame": frame,
+                "cue_name": cue_name,
+                "volume_db": round(vol, 3),
+                "beat_id": resolved_beat_id,
+            }
+        )
+        return True
 
     def verify_frame(self, label: str = "check") -> list[dict[str, Any]]:
         """Run programmatic safe-frame, caption-band, overlap, and image-budget QA checks."""
@@ -2092,7 +4144,7 @@ class LectureScene(MovingCameraScene):
             name = getattr(mob, "_ctl_name", None) or f"{type(mob).__name__}_{idx}"
             visible.append((name, mob, vbbox))
 
-            if getattr(mob, "_ctl_is_dim_mask", False):
+            if getattr(mob, "_ctl_is_dim_mask", False) or getattr(mob, "_ctl_is_backdrop", False):
                 continue
             # When intentionally zoomed into a detail anchor of an AnchorOverlayCard,
             # check the card's world-space safe bounds rather than flagging zoomed canvas bleed.
@@ -2144,14 +4196,18 @@ class LectureScene(MovingCameraScene):
 
         for i in range(len(visible)):
             name_a, mob_a, box_a = visible[i]
-            if getattr(mob_a, "_ctl_ignore_overlap", False) or getattr(
-                mob_a, "_ctl_is_dim_mask", False
+            if (
+                getattr(mob_a, "_ctl_ignore_overlap", False)
+                or getattr(mob_a, "_ctl_is_dim_mask", False)
+                or getattr(mob_a, "_ctl_is_backdrop", False)
             ):
                 continue
             for j in range(i + 1, len(visible)):
                 name_b, mob_b, box_b = visible[j]
-                if getattr(mob_b, "_ctl_ignore_overlap", False) or getattr(
-                    mob_b, "_ctl_is_dim_mask", False
+                if (
+                    getattr(mob_b, "_ctl_ignore_overlap", False)
+                    or getattr(mob_b, "_ctl_is_dim_mask", False)
+                    or getattr(mob_b, "_ctl_is_backdrop", False)
                 ):
                     continue
                 if (
@@ -2190,6 +4246,30 @@ class LectureScene(MovingCameraScene):
         offsets = self.timeline.to_actual_beat_offsets_dict()
         if self.timeline.manifest or offsets["beats"]:
             save_json_atomic(self.scene_dir / "actual_beat_offsets.json", offsets)
+
+        fps_val = max(1, min(120, round(float(config.frame_rate))))
+        if self._video_overlays:
+            save_json_atomic(
+                self.scene_dir / "video_overlays.json",
+                {
+                    "schema_version": "1.0",
+                    "scene_id": self.timeline.scene_id,
+                    "fps": fps_val,
+                    "resolution": [int(config.pixel_width), int(config.pixel_height)],
+                    "overlays": self._video_overlays,
+                },
+            )
+
+        if self._sfx_events:
+            save_json_atomic(
+                self.scene_dir / "sfx_events.json",
+                {
+                    "schema_version": "1.0",
+                    "scene_id": self.timeline.scene_id,
+                    "fps": fps_val,
+                    "events": self._sfx_events,
+                },
+            )
 
         beat_timestamps: list[dict[str, Any]] = []
         manifest_beats = {b["beat_id"]: b for b in self.timeline.manifest.get("beats", [])}
@@ -2232,6 +4312,7 @@ class LectureScene(MovingCameraScene):
 
 
 __all__ = [
+    "AMBIENT_MOOD_FILES",
     "BLUE_C",
     "BOTTOM_CAPTION_SAFE",
     "CANVAS_BG",
@@ -2250,6 +4331,7 @@ __all__ = [
     "LEFT_ZONE",
     "LOWER_STAGE",
     "MAIN_STAGE",
+    "OBSIDIAN_DIM_BG",
     "ORANGE_C",
     "PALETTE",
     "PINK_C",
@@ -2257,6 +4339,8 @@ __all__ = [
     "RED_C",
     "RIGHT_ZONE",
     "SAFE_FRAME",
+    "SFX_CUE_NAMES",
+    "SFX_REFRACTORY_S",
     "TEAL_C",
     "TOP_HEADER",
     "WHITE",
@@ -2264,10 +4348,16 @@ __all__ = [
     "_C",
     "AnchorOverlayCard",
     "AudioTimeline",
+    "CalloutBanner",
+    "Ease",
+    "EditorialFrame",
     "Formula",
     "FormulaCompileError",
+    "GlassCard",
+    "HeaderBar",
     "LayoutLegibilityError",
     "LectureScene",
+    "MetricStatCard",
     "MonoText",
     "ProseText",
     "SafeAxes",
@@ -2276,6 +4366,7 @@ __all__ = [
     "SafeBullets",
     "SafeDecimal",
     "SafeGraph",
+    "SafeIcon",
     "SafeInteger",
     "SafeLabeledDot",
     "SafeMatrix",
@@ -2285,14 +4376,22 @@ __all__ = [
     "SafeTypstProse",
     "SafeVariable",
     "SafeZone",
+    "StageGlow",
     "StageManager",
     "card_group",
+    "enter",
+    "exit_mob",
     "fit_in_zone",
+    "list_icons",
     "load_symbol_palette",
     "morph_formula",
     "register_bundled_fonts",
+    "resolve_assets_root",
+    "resolve_backgrounds_dir",
     "resolve_fonts_dir",
+    "resolve_icons_path",
     "stage_clear_except",
+    "stagger_enter",
     "swap_cards",
     "translate_formula_to_typst",
 ]

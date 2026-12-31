@@ -1,0 +1,1974 @@
+{
+  "schema_version": "1.0",
+  "source": "lucide-static",
+  "license": "ISC",
+  "viewBox": [
+    0,
+    0,
+    24,
+    24
+  ],
+  "default_stroke_width": 2.0,
+  "icons": {
+    "user": {
+      "category": "people",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"
+        },
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 7,
+          "r": 4
+        }
+      ]
+    },
+    "users": {
+      "category": "people",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M14 22v-1a3 3 0 0 0-3-3H5a3 3 0 0 0-3 3v1"
+        },
+        {
+          "type": "path",
+          "d": "M22 16v-1a3 3 0 0 0-3-3h-4"
+        },
+        {
+          "type": "circle",
+          "cx": 16,
+          "cy": 5,
+          "r": 3
+        },
+        {
+          "type": "circle",
+          "cx": 8,
+          "cy": 11,
+          "r": 3
+        }
+      ]
+    },
+    "user-check": {
+      "category": "people",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m16 11 2 2 4-4"
+        },
+        {
+          "type": "path",
+          "d": "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"
+        },
+        {
+          "type": "circle",
+          "cx": 9,
+          "cy": 7,
+          "r": 4
+        }
+      ]
+    },
+    "user-x": {
+      "category": "people",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"
+        },
+        {
+          "type": "circle",
+          "cx": 9,
+          "cy": 7,
+          "r": 4
+        },
+        {
+          "type": "line",
+          "x1": 17,
+          "y1": 8,
+          "x2": 22,
+          "y2": 13
+        },
+        {
+          "type": "line",
+          "x1": 22,
+          "y1": 8,
+          "x2": 17,
+          "y2": 13
+        }
+      ]
+    },
+    "user-plus": {
+      "category": "people",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"
+        },
+        {
+          "type": "circle",
+          "cx": 9,
+          "cy": 7,
+          "r": 4
+        },
+        {
+          "type": "line",
+          "x1": 19,
+          "y1": 8,
+          "x2": 19,
+          "y2": 14
+        },
+        {
+          "type": "line",
+          "x1": 22,
+          "y1": 11,
+          "x2": 16,
+          "y2": 11
+        }
+      ]
+    },
+    "bot": {
+      "category": "people",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12 8V4H8"
+        },
+        {
+          "type": "rect",
+          "x": 4,
+          "y": 8,
+          "width": 16,
+          "height": 12,
+          "rx": 2
+        },
+        {
+          "type": "path",
+          "d": "M2 14h2"
+        },
+        {
+          "type": "path",
+          "d": "M20 14h2"
+        },
+        {
+          "type": "path",
+          "d": "M15 13v2"
+        },
+        {
+          "type": "path",
+          "d": "M9 13v2"
+        }
+      ]
+    },
+    "brain": {
+      "category": "people",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12 18V5"
+        },
+        {
+          "type": "path",
+          "d": "M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4"
+        },
+        {
+          "type": "path",
+          "d": "M17.707 6.294A3 3 0 1 0 12 5a3 3 0 1 0-5.707 1.294"
+        },
+        {
+          "type": "path",
+          "d": "M17.996 5.125a4 4 0 0 1 2.526 5.77"
+        },
+        {
+          "type": "path",
+          "d": "M18 18a4 4 0 0 0 2-7.465"
+        },
+        {
+          "type": "path",
+          "d": "M19.967 17.482a4 4 0 1 1-7.967.517 4 4 0 1 1-7.967-.517"
+        },
+        {
+          "type": "path",
+          "d": "M6 18a4 4 0 0 1-2-7.465"
+        },
+        {
+          "type": "path",
+          "d": "M6.004 5.125a4 4 0 0 0-2.526 5.77"
+        }
+      ]
+    },
+    "eye": {
+      "category": "people",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"
+        },
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 3
+        }
+      ]
+    },
+    "check": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M20 6 9 17l-5-5"
+        }
+      ]
+    },
+    "check-circle-2": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 10
+        },
+        {
+          "type": "path",
+          "d": "m16 9-5.5 5.5L8 12"
+        }
+      ]
+    },
+    "x": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M18 6 6 18"
+        },
+        {
+          "type": "path",
+          "d": "m6 6 12 12"
+        }
+      ]
+    },
+    "x-circle": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 10
+        },
+        {
+          "type": "path",
+          "d": "m15 9-6 6"
+        },
+        {
+          "type": "path",
+          "d": "m9 9 6 6"
+        }
+      ]
+    },
+    "alert-triangle": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"
+        },
+        {
+          "type": "path",
+          "d": "M12 9v4"
+        },
+        {
+          "type": "path",
+          "d": "M12 17h.01"
+        }
+      ]
+    },
+    "alert-circle": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 10
+        },
+        {
+          "type": "line",
+          "x1": 12,
+          "y1": 8,
+          "x2": 12,
+          "y2": 12
+        },
+        {
+          "type": "line",
+          "x1": 12,
+          "y1": 16,
+          "x2": 12.01,
+          "y2": 16
+        }
+      ]
+    },
+    "info": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 10
+        },
+        {
+          "type": "path",
+          "d": "M12 16v-4"
+        },
+        {
+          "type": "path",
+          "d": "M12 8h.01"
+        }
+      ]
+    },
+    "help-circle": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 10
+        },
+        {
+          "type": "path",
+          "d": "M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"
+        },
+        {
+          "type": "path",
+          "d": "M12 17h.01"
+        }
+      ]
+    },
+    "shield": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"
+        }
+      ]
+    },
+    "shield-check": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"
+        },
+        {
+          "type": "path",
+          "d": "m9 12 2 2 4-4"
+        }
+      ]
+    },
+    "shield-alert": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"
+        },
+        {
+          "type": "path",
+          "d": "M12 8v4"
+        },
+        {
+          "type": "path",
+          "d": "M12 16h.01"
+        }
+      ]
+    },
+    "thumbs-up": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88"
+        },
+        {
+          "type": "path",
+          "d": "M7 10v12"
+        }
+      ]
+    },
+    "thumbs-down": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88"
+        },
+        {
+          "type": "path",
+          "d": "M17 14V2"
+        }
+      ]
+    },
+    "flag": {
+      "category": "status",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"
+        }
+      ]
+    },
+    "bar-chart-3": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M3 3v16a2 2 0 0 0 2 2h16"
+        },
+        {
+          "type": "path",
+          "d": "M18 17V9"
+        },
+        {
+          "type": "path",
+          "d": "M13 17V5"
+        },
+        {
+          "type": "path",
+          "d": "M8 17v-3"
+        }
+      ]
+    },
+    "line-chart": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M3 3v16a2 2 0 0 0 2 2h16"
+        },
+        {
+          "type": "path",
+          "d": "m19 9-5 5-4-4-3 3"
+        }
+      ]
+    },
+    "pie-chart": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"
+        },
+        {
+          "type": "path",
+          "d": "M21.21 15.89A10 10 0 1 1 8 2.83"
+        }
+      ]
+    },
+    "trending-up": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M16 7h6v6"
+        },
+        {
+          "type": "path",
+          "d": "m22 7-8.5 8.5-5-5L2 17"
+        }
+      ]
+    },
+    "trending-down": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M16 17h6v-6"
+        },
+        {
+          "type": "path",
+          "d": "m22 17-8.5-8.5-5 5L2 7"
+        }
+      ]
+    },
+    "activity": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"
+        }
+      ]
+    },
+    "gauge": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m12 14 4-4"
+        },
+        {
+          "type": "path",
+          "d": "M3.34 19a10 10 0 1 1 17.32 0"
+        }
+      ]
+    },
+    "scale": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12 3v18"
+        },
+        {
+          "type": "path",
+          "d": "m19 8 3 8a5 5 0 0 1-6 0zV7"
+        },
+        {
+          "type": "path",
+          "d": "M3 7h1a17 17 0 0 0 8-2 17 17 0 0 0 8 2h1"
+        },
+        {
+          "type": "path",
+          "d": "m5 8 3 8a5 5 0 0 1-6 0zV7"
+        },
+        {
+          "type": "path",
+          "d": "M7 21h10"
+        }
+      ]
+    },
+    "sliders": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M10 8h4"
+        },
+        {
+          "type": "path",
+          "d": "M12 21v-9"
+        },
+        {
+          "type": "path",
+          "d": "M12 8V3"
+        },
+        {
+          "type": "path",
+          "d": "M17 16h4"
+        },
+        {
+          "type": "path",
+          "d": "M19 12V3"
+        },
+        {
+          "type": "path",
+          "d": "M19 21v-5"
+        },
+        {
+          "type": "path",
+          "d": "M3 14h4"
+        },
+        {
+          "type": "path",
+          "d": "M5 10V3"
+        },
+        {
+          "type": "path",
+          "d": "M5 21v-7"
+        }
+      ]
+    },
+    "filter": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"
+        }
+      ]
+    },
+    "percent": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "line",
+          "x1": 19,
+          "y1": 5,
+          "x2": 5,
+          "y2": 19
+        },
+        {
+          "type": "circle",
+          "cx": 6.5,
+          "cy": 6.5,
+          "r": 2.5
+        },
+        {
+          "type": "circle",
+          "cx": 17.5,
+          "cy": 17.5,
+          "r": 2.5
+        }
+      ]
+    },
+    "sigma": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"
+        }
+      ]
+    },
+    "hash": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "line",
+          "x1": 4,
+          "y1": 9,
+          "x2": 20,
+          "y2": 9
+        },
+        {
+          "type": "line",
+          "x1": 4,
+          "y1": 15,
+          "x2": 20,
+          "y2": 15
+        },
+        {
+          "type": "line",
+          "x1": 10,
+          "y1": 3,
+          "x2": 8,
+          "y2": 21
+        },
+        {
+          "type": "line",
+          "x1": 16,
+          "y1": 3,
+          "x2": 14,
+          "y2": 21
+        }
+      ]
+    },
+    "binary": {
+      "category": "data",
+      "primitives": [
+        {
+          "type": "rect",
+          "x": 14,
+          "y": 14,
+          "width": 4,
+          "height": 6,
+          "rx": 2
+        },
+        {
+          "type": "rect",
+          "x": 6,
+          "y": 4,
+          "width": 4,
+          "height": 6,
+          "rx": 2
+        },
+        {
+          "type": "path",
+          "d": "M6 20h4"
+        },
+        {
+          "type": "path",
+          "d": "M14 10h4"
+        },
+        {
+          "type": "path",
+          "d": "M6 14h2v6"
+        },
+        {
+          "type": "path",
+          "d": "M14 4h2v6"
+        }
+      ]
+    },
+    "cpu": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12 20v2"
+        },
+        {
+          "type": "path",
+          "d": "M12 2v2"
+        },
+        {
+          "type": "path",
+          "d": "M17 20v2"
+        },
+        {
+          "type": "path",
+          "d": "M17 2v2"
+        },
+        {
+          "type": "path",
+          "d": "M2 12h2"
+        },
+        {
+          "type": "path",
+          "d": "M2 17h2"
+        },
+        {
+          "type": "path",
+          "d": "M2 7h2"
+        },
+        {
+          "type": "path",
+          "d": "M20 12h2"
+        },
+        {
+          "type": "path",
+          "d": "M20 17h2"
+        },
+        {
+          "type": "path",
+          "d": "M20 7h2"
+        },
+        {
+          "type": "path",
+          "d": "M7 20v2"
+        },
+        {
+          "type": "path",
+          "d": "M7 2v2"
+        },
+        {
+          "type": "rect",
+          "x": 4,
+          "y": 4,
+          "width": 16,
+          "height": 16,
+          "rx": 2
+        },
+        {
+          "type": "rect",
+          "x": 8,
+          "y": 8,
+          "width": 8,
+          "height": 8,
+          "rx": 1
+        }
+      ]
+    },
+    "database": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "ellipse",
+          "cx": 12,
+          "cy": 5,
+          "rx": 9,
+          "ry": 3
+        },
+        {
+          "type": "path",
+          "d": "M3 5v14a9 3 0 0 0 18 0V5"
+        },
+        {
+          "type": "path",
+          "d": "M3 12a9 3 0 0 0 18 0"
+        }
+      ]
+    },
+    "server": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "rect",
+          "x": 2,
+          "y": 2,
+          "width": 20,
+          "height": 8,
+          "rx": 2
+        },
+        {
+          "type": "rect",
+          "x": 2,
+          "y": 14,
+          "width": 20,
+          "height": 8,
+          "rx": 2
+        },
+        {
+          "type": "line",
+          "x1": 6,
+          "y1": 6,
+          "x2": 6.01,
+          "y2": 6
+        },
+        {
+          "type": "line",
+          "x1": 6,
+          "y1": 18,
+          "x2": 6.01,
+          "y2": 18
+        }
+      ]
+    },
+    "layers": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"
+        },
+        {
+          "type": "path",
+          "d": "M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"
+        },
+        {
+          "type": "path",
+          "d": "M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"
+        }
+      ]
+    },
+    "workflow": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "rect",
+          "x": 3,
+          "y": 3,
+          "width": 8,
+          "height": 8,
+          "rx": 2
+        },
+        {
+          "type": "path",
+          "d": "M7 11v4a2 2 0 0 0 2 2h4"
+        },
+        {
+          "type": "rect",
+          "x": 13,
+          "y": 13,
+          "width": 8,
+          "height": 8,
+          "rx": 2
+        }
+      ]
+    },
+    "network": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "rect",
+          "x": 16,
+          "y": 16,
+          "width": 6,
+          "height": 6,
+          "rx": 1
+        },
+        {
+          "type": "rect",
+          "x": 2,
+          "y": 16,
+          "width": 6,
+          "height": 6,
+          "rx": 1
+        },
+        {
+          "type": "rect",
+          "x": 9,
+          "y": 2,
+          "width": 6,
+          "height": 6,
+          "rx": 1
+        },
+        {
+          "type": "path",
+          "d": "M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"
+        },
+        {
+          "type": "path",
+          "d": "M12 12V8"
+        }
+      ]
+    },
+    "git-branch": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M15 6a9 9 0 0 0-9 9V3"
+        },
+        {
+          "type": "circle",
+          "cx": 18,
+          "cy": 6,
+          "r": 3
+        },
+        {
+          "type": "circle",
+          "cx": 6,
+          "cy": 18,
+          "r": 3
+        }
+      ]
+    },
+    "git-merge": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 18,
+          "cy": 18,
+          "r": 3
+        },
+        {
+          "type": "circle",
+          "cx": 6,
+          "cy": 6,
+          "r": 3
+        },
+        {
+          "type": "path",
+          "d": "M6 21V9a9 9 0 0 0 9 9"
+        }
+      ]
+    },
+    "git-pull-request": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 18,
+          "cy": 18,
+          "r": 3
+        },
+        {
+          "type": "circle",
+          "cx": 6,
+          "cy": 6,
+          "r": 3
+        },
+        {
+          "type": "path",
+          "d": "M13 6h3a2 2 0 0 1 2 2v7"
+        },
+        {
+          "type": "line",
+          "x1": 6,
+          "y1": 9,
+          "x2": 6,
+          "y2": 21
+        }
+      ]
+    },
+    "git-commit-horizontal": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 3
+        },
+        {
+          "type": "line",
+          "x1": 3,
+          "y1": 12,
+          "x2": 9,
+          "y2": 12
+        },
+        {
+          "type": "line",
+          "x1": 15,
+          "y1": 12,
+          "x2": 21,
+          "y2": 12
+        }
+      ]
+    },
+    "git-compare": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 18,
+          "cy": 18,
+          "r": 3
+        },
+        {
+          "type": "circle",
+          "cx": 6,
+          "cy": 6,
+          "r": 3
+        },
+        {
+          "type": "path",
+          "d": "M13 6h3a2 2 0 0 1 2 2v7"
+        },
+        {
+          "type": "path",
+          "d": "M11 18H8a2 2 0 0 1-2-2V9"
+        }
+      ]
+    },
+    "code-2": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m18 16 4-4-4-4"
+        },
+        {
+          "type": "path",
+          "d": "m6 8-4 4 4 4"
+        },
+        {
+          "type": "path",
+          "d": "m14.5 4-5 16"
+        }
+      ]
+    },
+    "terminal": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12 19h8"
+        },
+        {
+          "type": "path",
+          "d": "m4 17 6-6-6-6"
+        }
+      ]
+    },
+    "bug": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12 20v-9"
+        },
+        {
+          "type": "path",
+          "d": "M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z"
+        },
+        {
+          "type": "path",
+          "d": "M14.12 3.88 16 2"
+        },
+        {
+          "type": "path",
+          "d": "M21 21a4 4 0 0 0-3.81-4"
+        },
+        {
+          "type": "path",
+          "d": "M21 5a4 4 0 0 1-3.55 3.97"
+        },
+        {
+          "type": "path",
+          "d": "M22 13h-4"
+        },
+        {
+          "type": "path",
+          "d": "M3 21a4 4 0 0 1 3.81-4"
+        },
+        {
+          "type": "path",
+          "d": "M3 5a4 4 0 0 0 3.55 3.97"
+        },
+        {
+          "type": "path",
+          "d": "M6 13H2"
+        },
+        {
+          "type": "path",
+          "d": "m8 2 1.88 1.88"
+        },
+        {
+          "type": "path",
+          "d": "M9 7.13V6a3 3 0 1 1 6 0v1.13"
+        }
+      ]
+    },
+    "wrench": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"
+        }
+      ]
+    },
+    "settings": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"
+        },
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 3
+        }
+      ]
+    },
+    "box": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"
+        },
+        {
+          "type": "path",
+          "d": "m3.3 7 8.7 5 8.7-5"
+        },
+        {
+          "type": "path",
+          "d": "M12 22V12"
+        }
+      ]
+    },
+    "boxes": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3z"
+        },
+        {
+          "type": "path",
+          "d": "m7 16.5-4.74-2.85"
+        },
+        {
+          "type": "path",
+          "d": "m7 16.5 5-3"
+        },
+        {
+          "type": "path",
+          "d": "M7 16.5v5.17"
+        },
+        {
+          "type": "path",
+          "d": "M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5z"
+        },
+        {
+          "type": "path",
+          "d": "m17 16.5-5-3"
+        },
+        {
+          "type": "path",
+          "d": "m17 16.5 4.74-2.85"
+        },
+        {
+          "type": "path",
+          "d": "M17 16.5v5.17"
+        },
+        {
+          "type": "path",
+          "d": "M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0z"
+        },
+        {
+          "type": "path",
+          "d": "M12 8 7.26 5.15"
+        },
+        {
+          "type": "path",
+          "d": "m12 8 4.74-2.85"
+        },
+        {
+          "type": "path",
+          "d": "M12 13.5V8"
+        }
+      ]
+    },
+    "package": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"
+        },
+        {
+          "type": "path",
+          "d": "M12 22V12"
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              3.29,
+              7
+            ],
+            [
+              12,
+              12
+            ],
+            [
+              20.71,
+              7
+            ]
+          ]
+        },
+        {
+          "type": "path",
+          "d": "m7.5 4.27 9 5.15"
+        }
+      ]
+    },
+    "lock": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "rect",
+          "x": 3,
+          "y": 11,
+          "width": 18,
+          "height": 11,
+          "rx": 2
+        },
+        {
+          "type": "path",
+          "d": "M7 11V7a5 5 0 0 1 10 0v4"
+        }
+      ]
+    },
+    "monitor": {
+      "category": "systems",
+      "primitives": [
+        {
+          "type": "rect",
+          "x": 2,
+          "y": 3,
+          "width": 20,
+          "height": 14,
+          "rx": 2
+        },
+        {
+          "type": "line",
+          "x1": 8,
+          "y1": 21,
+          "x2": 16,
+          "y2": 21
+        },
+        {
+          "type": "line",
+          "x1": 12,
+          "y1": 17,
+          "x2": 12,
+          "y2": 21
+        }
+      ]
+    },
+    "file-text": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"
+        },
+        {
+          "type": "path",
+          "d": "M14 2v5a1 1 0 0 0 1 1h5"
+        },
+        {
+          "type": "path",
+          "d": "M10 9H8"
+        },
+        {
+          "type": "path",
+          "d": "M16 13H8"
+        },
+        {
+          "type": "path",
+          "d": "M16 17H8"
+        }
+      ]
+    },
+    "file-code": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"
+        },
+        {
+          "type": "path",
+          "d": "M14 2v5a1 1 0 0 0 1 1h5"
+        },
+        {
+          "type": "path",
+          "d": "M10 12.5 8 15l2 2.5"
+        },
+        {
+          "type": "path",
+          "d": "m14 12.5 2 2.5-2 2.5"
+        }
+      ]
+    },
+    "file-check": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"
+        },
+        {
+          "type": "path",
+          "d": "M14 2v5a1 1 0 0 0 1 1h5"
+        },
+        {
+          "type": "path",
+          "d": "m9 15 2 2 4-4"
+        }
+      ]
+    },
+    "clipboard-check": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "rect",
+          "x": 8,
+          "y": 2,
+          "width": 8,
+          "height": 4,
+          "rx": 1
+        },
+        {
+          "type": "path",
+          "d": "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"
+        },
+        {
+          "type": "path",
+          "d": "m9 14 2 2 4-4"
+        }
+      ]
+    },
+    "list-checks": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M13 5h8"
+        },
+        {
+          "type": "path",
+          "d": "M13 12h8"
+        },
+        {
+          "type": "path",
+          "d": "M13 19h8"
+        },
+        {
+          "type": "path",
+          "d": "m3 17 2 2 4-4"
+        },
+        {
+          "type": "path",
+          "d": "m3 7 2 2 4-4"
+        }
+      ]
+    },
+    "book-open": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12 5v16"
+        },
+        {
+          "type": "path",
+          "d": "M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"
+        }
+      ]
+    },
+    "graduation-cap": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"
+        },
+        {
+          "type": "path",
+          "d": "M22 10v6"
+        },
+        {
+          "type": "path",
+          "d": "M6 12.5V16a6 3 0 0 0 12 0v-3.5"
+        }
+      ]
+    },
+    "search": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m21 21-4.34-4.34"
+        },
+        {
+          "type": "circle",
+          "cx": 11,
+          "cy": 11,
+          "r": 8
+        }
+      ]
+    },
+    "bookmark": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"
+        }
+      ]
+    },
+    "clock": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 10
+        },
+        {
+          "type": "path",
+          "d": "M12 6v6l4 2"
+        }
+      ]
+    },
+    "timer": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "line",
+          "x1": 10,
+          "y1": 2,
+          "x2": 14,
+          "y2": 2
+        },
+        {
+          "type": "line",
+          "x1": 12,
+          "y1": 14,
+          "x2": 15,
+          "y2": 11
+        },
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 14,
+          "r": 8
+        }
+      ]
+    },
+    "calendar": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M8 2v3"
+        },
+        {
+          "type": "path",
+          "d": "M16 2v3"
+        },
+        {
+          "type": "rect",
+          "x": 3,
+          "y": 3,
+          "width": 18,
+          "height": 18,
+          "rx": 2
+        },
+        {
+          "type": "path",
+          "d": "M3 9h18"
+        }
+      ]
+    },
+    "message-square": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"
+        }
+      ]
+    },
+    "message-square-warning": {
+      "category": "documents",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"
+        },
+        {
+          "type": "path",
+          "d": "M12 15h.01"
+        },
+        {
+          "type": "path",
+          "d": "M12 7v4"
+        }
+      ]
+    },
+    "arrow-right": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M5 12h14"
+        },
+        {
+          "type": "path",
+          "d": "m12 5 7 7-7 7"
+        }
+      ]
+    },
+    "arrow-left": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m12 19-7-7 7-7"
+        },
+        {
+          "type": "path",
+          "d": "M19 12H5"
+        }
+      ]
+    },
+    "arrow-up": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m5 12 7-7 7 7"
+        },
+        {
+          "type": "path",
+          "d": "M12 19V5"
+        }
+      ]
+    },
+    "arrow-down": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12 5v14"
+        },
+        {
+          "type": "path",
+          "d": "m19 12-7 7-7-7"
+        }
+      ]
+    },
+    "arrow-up-right": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M7 7h10v10"
+        },
+        {
+          "type": "path",
+          "d": "M7 17 17 7"
+        }
+      ]
+    },
+    "refresh-cw": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"
+        },
+        {
+          "type": "path",
+          "d": "M21 3v5h-5"
+        },
+        {
+          "type": "path",
+          "d": "M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"
+        },
+        {
+          "type": "path",
+          "d": "M8 16H3v5"
+        }
+      ]
+    },
+    "repeat": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m17 2 4 4-4 4"
+        },
+        {
+          "type": "path",
+          "d": "M3 11v-1a4 4 0 0 1 4-4h14"
+        },
+        {
+          "type": "path",
+          "d": "m7 22-4-4 4-4"
+        },
+        {
+          "type": "path",
+          "d": "M21 13v1a4 4 0 0 1-4 4H3"
+        }
+      ]
+    },
+    "shuffle": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m18 14 4 4-4 4"
+        },
+        {
+          "type": "path",
+          "d": "m18 2 4 4-4 4"
+        },
+        {
+          "type": "path",
+          "d": "M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22"
+        },
+        {
+          "type": "path",
+          "d": "M2 6h1.972a4 4 0 0 1 3.6 2.2"
+        },
+        {
+          "type": "path",
+          "d": "M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"
+        }
+      ]
+    },
+    "link": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m11 6 1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13"
+        },
+        {
+          "type": "path",
+          "d": "m13 18-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11"
+        },
+        {
+          "type": "path",
+          "d": "m9 15 6-6"
+        }
+      ]
+    },
+    "unlink": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m11 6 1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13"
+        },
+        {
+          "type": "path",
+          "d": "m13 18-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11"
+        },
+        {
+          "type": "path",
+          "d": "M17 20v2"
+        },
+        {
+          "type": "path",
+          "d": "M2 7h2"
+        },
+        {
+          "type": "path",
+          "d": "M20 17h2"
+        },
+        {
+          "type": "path",
+          "d": "M7 2v2"
+        }
+      ]
+    },
+    "key": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m2 21 9.6-9.6"
+        },
+        {
+          "type": "path",
+          "d": "m7.5 15.5 2.3 2.3a1 1 0 0 1 0 1.4l-2.1 2.1a1 1 0 0 1-1.4 0L4 19"
+        },
+        {
+          "type": "circle",
+          "cx": 15.5,
+          "cy": 7.5,
+          "r": 5.5
+        }
+      ]
+    },
+    "unlock": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "rect",
+          "x": 3,
+          "y": 11,
+          "width": 18,
+          "height": 11,
+          "rx": 2
+        },
+        {
+          "type": "path",
+          "d": "M7 11V7a5 5 0 0 1 9.9-1"
+        }
+      ]
+    },
+    "sparkles": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"
+        },
+        {
+          "type": "path",
+          "d": "M20 2v4"
+        },
+        {
+          "type": "path",
+          "d": "M22 4h-4"
+        },
+        {
+          "type": "circle",
+          "cx": 4,
+          "cy": 20,
+          "r": 2
+        }
+      ]
+    },
+    "zap": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z"
+        }
+      ]
+    },
+    "flame": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"
+        }
+      ]
+    },
+    "lightbulb": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"
+        },
+        {
+          "type": "path",
+          "d": "M9 18h6"
+        },
+        {
+          "type": "path",
+          "d": "M10 22h4"
+        }
+      ]
+    },
+    "compass": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 10
+        },
+        {
+          "type": "path",
+          "d": "m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"
+        }
+      ]
+    },
+    "target": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 10
+        },
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 6
+        },
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 2
+        }
+      ]
+    },
+    "crosshair": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 12,
+          "r": 10
+        },
+        {
+          "type": "line",
+          "x1": 22,
+          "y1": 12,
+          "x2": 18,
+          "y2": 12
+        },
+        {
+          "type": "line",
+          "x1": 6,
+          "y1": 12,
+          "x2": 2,
+          "y2": 12
+        },
+        {
+          "type": "line",
+          "x1": 12,
+          "y1": 6,
+          "x2": 12,
+          "y2": 2
+        },
+        {
+          "type": "line",
+          "x1": 12,
+          "y1": 22,
+          "x2": 12,
+          "y2": 18
+        }
+      ]
+    },
+    "star": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z"
+        }
+      ]
+    },
+    "award": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "m15.477 12.89 1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526"
+        },
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 8,
+          "r": 6
+        }
+      ]
+    },
+    "crown": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z"
+        },
+        {
+          "type": "path",
+          "d": "M5 21h14"
+        }
+      ]
+    },
+    "home": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"
+        },
+        {
+          "type": "path",
+          "d": "M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
+        }
+      ]
+    },
+    "building-2": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M10 12h4"
+        },
+        {
+          "type": "path",
+          "d": "M10 8h4"
+        },
+        {
+          "type": "path",
+          "d": "M14 21v-3a2 2 0 0 0-4 0v3"
+        },
+        {
+          "type": "path",
+          "d": "M6 10H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2"
+        },
+        {
+          "type": "path",
+          "d": "M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"
+        }
+      ]
+    },
+    "anchor": {
+      "category": "navigation",
+      "primitives": [
+        {
+          "type": "path",
+          "d": "M12 6v16"
+        },
+        {
+          "type": "path",
+          "d": "m19 13 2-1a9 9 0 0 1-18 0l2 1"
+        },
+        {
+          "type": "path",
+          "d": "M9 11h6"
+        },
+        {
+          "type": "circle",
+          "cx": 12,
+          "cy": 4,
+          "r": 2
+        }
+      ]
+    }
+  }
+}

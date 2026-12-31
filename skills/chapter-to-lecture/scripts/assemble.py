@@ -11,7 +11,9 @@ Implements the locked v1 mastering and muxing pipeline for ``chapter-to-lecture`
   - Stage 2: Applies 80 Hz HPF + light vocal compression, optional music bus
     conditioning (60 Hz HPF, 12 kHz LPF, ``-3 dB`` vocal-pocket EQ @ 2.5 kHz,
     ``-14 dB`` trim, slow-release ``sidechaincompress`` ``attack=150:release=1000``),
-    and optional procedural Pause & Ponder diegetic chime.
+    optional deterministic D-minor studio micro-SFX bus (``sfx_events.json``
+    NumPy pre-mix -> ``03_audio/sfx_bus_48k.wav``), and upgraded D5+A5 Pause &
+    Ponder diegetic chime.
   - Stage 3: Mandatory two-pass linear ``loudnorm``
     (``I=-14:TP=-1.0:LRA=11:linear=true``) into ``03_audio/master_audio.m4a``.
   - Stage 4: Generates clean ``05_output/captions.{srt,vtt}`` strictly from
@@ -39,6 +41,7 @@ import subprocess
 import sys
 import time
 import wave
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,6 +70,37 @@ CAPTION_MAX_LINES = 2
 CAPTION_GAP_SPLIT_S = 0.70
 CAPTION_MAX_DURATION_S = 5.0
 CAPTION_MIN_DURATION_S = 0.80
+
+# V4 Tier 1 D-minor micro-SFX bus safety limits & per-cue mix calibration
+SFX_REFRACTORY_MS = 450
+SFX_REFRACTORY_SAMPLES = round(MASTER_SAMPLE_RATE * SFX_REFRACTORY_MS / 1000.0)  # 21_600
+SFX_HIGH_PRIORITY_REPLACE_SAMPLES = round(MASTER_SAMPLE_RATE * 0.100)  # 4_800 (100 ms)
+SFX_MAX_EVENTS_PER_MIN = 12
+SFX_DENSITY_WINDOW_SAMPLES = 60 * MASTER_SAMPLE_RATE  # 2_880_000 (60 s)
+SFX_PONDER_DEDUPE_WINDOW_SAMPLES = MASTER_SAMPLE_RATE  # 48_000 (1.0 s)
+SFX_BASE_GAIN_DB = -20.0
+
+SFX_DEFAULT_GAIN_DB: dict[str, float] = {
+    "whoosh_in": -22.0,
+    "whoosh_out": -23.0,
+    "tick_soft": -23.0,
+    "pop_reveal": -22.0,
+    "bloom_formula": -19.0,
+    "chime_ponder": -20.0,
+    "thud_alert": -19.0,
+    "lock_click": -22.0,
+}
+
+SFX_CUE_PRIORITY: dict[str, int] = {
+    "bloom_formula": 1,
+    "chime_ponder": 1,
+    "thud_alert": 1,
+    "whoosh_in": 2,
+    "whoosh_out": 2,
+    "tick_soft": 3,
+    "pop_reveal": 3,
+    "lock_click": 3,
+}
 
 
 class StrictTimingError(RuntimeError):
@@ -884,8 +918,45 @@ def render_scene_voice_stems_and_concat(
 
 
 # ---------------------------------------------------------------------------
-# Stage 2: Vocal Conditioning, Sidechain Music Ducking & Pause & Ponder Chime
+# Stage 2: Vocal Conditioning, Sidechain Music Ducking, Micro-SFX Bus & Chime
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _SfxCandidate:
+    sample_idx: int
+    cue_name: str
+    volume_db: float
+    priority: int
+    source: Literal["scene_sfx", "ponder_auto"]
+    scene_id: str | None = None
+    order_idx: int = 0
+
+
+def resolve_sfx_dir() -> Path:
+    """Locate the bundled D-minor micro-SFX WAV directory (``assets/sfx``)."""
+    for env_var in ("CTL_PLUGIN_ROOT", "PLUGIN_ROOT"):
+        root = os.environ.get(env_var)
+        if root:
+            candidate = Path(root) / "assets" / "sfx"
+            if candidate.is_dir():
+                return candidate
+    return Path(__file__).resolve().parents[3] / "assets" / "sfx"
+
+
+def _resolve_enable_sfx(workspace: Path, *, no_sfx: bool) -> bool:
+    """Resolve effective SFX enablement from ``--no-sfx`` CLI flag and ``project.json``."""
+    if no_sfx:
+        return False
+    proj_path = workspace / "project.json"
+    if not proj_path.is_file():
+        return True
+    try:
+        proj = schemas.load_project_manifest(proj_path)
+    except (OSError, ValueError, ValidationError) as exc:
+        logger.warning("Ignoring unreadable project.json while resolving enable_sfx: %s", exc)
+        return True
+    return bool(proj.config.enable_sfx)
 
 
 def _collect_ponder_chime_samples(timeline: ReconciledTimeline) -> list[int]:
@@ -902,6 +973,337 @@ def _collect_ponder_chime_samples(timeline: ReconciledTimeline) -> list[int]:
     return offsets
 
 
+def _load_sfx_wav_float32(wav_path: Path) -> Any:
+    """Load a PCM WAV cue as a float32 NumPy array (1D mono or 2D stereo) at 48 kHz."""
+    import numpy as np
+
+    with wave.open(str(wav_path), "rb") as wf:
+        sr = wf.getframerate()
+        nch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        nframes = wf.getnframes()
+        raw = wf.readframes(nframes)
+
+    if nframes == 0:
+        return np.zeros(0, dtype=np.float32)
+
+    if sw == 2:
+        data = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    elif sw == 1:
+        data = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif sw == 4:
+        data = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+    else:
+        raise ValueError(f"Unsupported WAV sample width {sw} bytes in {wav_path}")
+
+    if nch == 1:
+        arr = data
+    elif nch == 2:
+        arr = data.reshape(-1, 2)
+    else:
+        arr = data.reshape(-1, nch)[:, :2]
+
+    if sr != MASTER_SAMPLE_RATE and sr > 0 and len(arr) > 1:
+        new_len = max(1, round(len(arr) * MASTER_SAMPLE_RATE / float(sr)))
+        x_old = np.linspace(0.0, 1.0, len(arr), dtype=np.float64)
+        x_new = np.linspace(0.0, 1.0, new_len, dtype=np.float64)
+        if arr.ndim == 1:
+            arr = np.interp(x_new, x_old, arr).astype(np.float32)
+        else:
+            left = np.interp(x_new, x_old, arr[:, 0]).astype(np.float32)
+            right = np.interp(x_new, x_old, arr[:, 1]).astype(np.float32)
+            arr = np.stack([left, right], axis=1)
+
+    return arr
+
+
+def _soft_clip_float32(samples: Any, knee: float = 0.90, ceiling: float = 0.98) -> Any:
+    """Keep signals linear below ``knee`` and smoothly soft-clip strictly below ``ceiling``."""
+    import numpy as np
+
+    if samples.size == 0:
+        return samples
+    abs_x = np.abs(samples)
+    if float(np.max(abs_x)) <= knee:
+        return samples
+    headroom = ceiling - knee
+    excess = np.maximum(0.0, abs_x - knee)
+    shaped = knee + headroom * np.tanh(excess / headroom)
+    return np.where(abs_x <= knee, samples, np.sign(samples) * shaped).astype(np.float32)
+
+
+def _write_sfx_bus_wav(out_path: Path, mix: Any, total_samples: int) -> Path:
+    """Atomically write a 48 kHz 16-bit stereo PCM WAV of exact ``total_samples`` length."""
+    import numpy as np
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f"{out_path.stem}.tmp.{os.getpid()}.wav")
+    chunk_frames = 1_000_000
+    is_mono = mix.ndim == 1
+    try:
+        with wave.open(str(tmp_path), "wb") as wf:
+            wf.setnchannels(MASTER_CHANNELS)
+            wf.setsampwidth(2)
+            wf.setframerate(MASTER_SAMPLE_RATE)
+            for start in range(0, total_samples, chunk_frames):
+                end = min(total_samples, start + chunk_frames)
+                if is_mono:
+                    pcm_mono = np.rint(np.clip(mix[start:end], -0.98, 0.98) * 32767.0).astype("<i2")
+                    stereo = np.empty((end - start, 2), dtype="<i2")
+                    stereo[:, 0] = pcm_mono
+                    stereo[:, 1] = pcm_mono
+                    wf.writeframes(stereo.tobytes())
+                else:
+                    pcm_stereo = np.rint(np.clip(mix[start:end], -0.98, 0.98) * 32767.0).astype(
+                        "<i2"
+                    )
+                    wf.writeframes(pcm_stereo.tobytes())
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return out_path
+
+
+def build_sfx_bus_wav(
+    workspace: Path,
+    timeline: ReconciledTimeline,
+    *,
+    enable_sfx: bool,
+    enable_ponder_chime: bool,
+    sfx_dir: Path | None = None,
+) -> tuple[Path | None, dict[str, Any]]:
+    """Pre-mix scene ``sfx_events.json`` cues & Pause & Ponder chimes into ``sfx_bus_48k.wav``.
+
+    Enforces deterministic global taste guards before pure-NumPy mixing:
+      - ``450 ms`` (21,600 samples @ 48 kHz) refractory spacing between consecutive SFX events
+        (a higher-priority cue within 100 ms or a ``chime_ponder`` may supersede a lower-priority
+        event rather than being dropped).
+      - ``<= 12`` events/minute rolling density cap across non-chime SFX cues.
+      - ``1.0 s`` deduplication guard so an explicit ``chime_ponder`` in ``sfx_events.json``
+        prevents double-chiming on a ``pause_and_ponder`` beat.
+    """
+    out_path = workspace / "03_audio" / "sfx_bus_48k.wav"
+    resolved_sfx_dir = sfx_dir if sfx_dir is not None else resolve_sfx_dir()
+
+    candidates: list[_SfxCandidate] = []
+    explicit_chime_samples: list[int] = []
+    order_counter = 0
+
+    if enable_sfx:
+        for rs in timeline.scenes:
+            sid = rs.scene.scene_id
+            sfx_json = workspace / "04_scenes" / sid / "sfx_events.json"
+            if not sfx_json.is_file():
+                continue
+            try:
+                manifest = schemas.SfxEventManifest.model_validate_json(
+                    sfx_json.read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError, ValidationError) as exc:
+                msg = f"Ignoring unreadable sfx_events.json for {sid}: {exc}"
+                logger.warning(msg)
+                timeline.warnings.append(msg)
+                continue
+
+            ev_fps = manifest.fps
+            for ev in manifest.events:
+                scaled_frame = (
+                    ev.frame
+                    if ev_fps == timeline.fps
+                    else round(ev.frame * timeline.fps / float(ev_fps))
+                )
+                if scaled_frame < 0 or scaled_frame > rs.scene_frames:
+                    msg = (
+                        f"Skipping out-of-range SFX event {ev.cue_name!r} at frame {ev.frame} "
+                        f"(scaled={scaled_frame}, scene_frames={rs.scene_frames}) in {sid}"
+                    )
+                    logger.warning(msg)
+                    timeline.warnings.append(msg)
+                    continue
+                global_sample = (rs.global_start_frame + scaled_frame) * timeline.samples_per_frame
+                if global_sample < 0 or global_sample >= timeline.total_samples:
+                    continue
+                cue_wav = resolved_sfx_dir / f"{ev.cue_name}.wav"
+                if not cue_wav.is_file():
+                    msg = f"Missing bundled SFX WAV for cue {ev.cue_name!r}: {cue_wav}"
+                    logger.warning(msg)
+                    timeline.warnings.append(msg)
+                    continue
+                candidates.append(
+                    _SfxCandidate(
+                        sample_idx=global_sample,
+                        cue_name=ev.cue_name,
+                        volume_db=float(ev.volume_db),
+                        priority=SFX_CUE_PRIORITY.get(ev.cue_name, 3),
+                        source="scene_sfx",
+                        scene_id=sid,
+                        order_idx=order_counter,
+                    )
+                )
+                order_counter += 1
+                if ev.cue_name == "chime_ponder":
+                    explicit_chime_samples.append(global_sample)
+
+    ponder_chimes_deduped = 0
+    chime_wav = resolved_sfx_dir / "chime_ponder.wav"
+    if enable_ponder_chime:
+        auto_ponder_samples = _collect_ponder_chime_samples(timeline)
+        if auto_ponder_samples and chime_wav.is_file():
+            for sample_pos in auto_ponder_samples:
+                if any(
+                    abs(exp_s - sample_pos) <= SFX_PONDER_DEDUPE_WINDOW_SAMPLES
+                    for exp_s in explicit_chime_samples
+                ):
+                    ponder_chimes_deduped += 1
+                    continue
+                candidates.append(
+                    _SfxCandidate(
+                        sample_idx=sample_pos,
+                        cue_name="chime_ponder",
+                        volume_db=0.0,
+                        priority=1,
+                        source="ponder_auto",
+                        scene_id=None,
+                        order_idx=order_counter,
+                    )
+                )
+                order_counter += 1
+
+    if not candidates:
+        out_path.unlink(missing_ok=True)
+        return None, {
+            "events_total": 0,
+            "events_mixed": 0,
+            "scene_sfx_events_mixed": 0,
+            "ponder_chimes_mixed": 0,
+            "ponder_chimes_deduped": ponder_chimes_deduped,
+            "events_dropped_refractory": 0,
+            "events_dropped_density": 0,
+            "events_dropped_rate_limit": 0,
+            "sfx_bus_path": None,
+        }
+
+    # Deterministic rate-limiter & taste guard
+    candidates.sort(key=lambda c: (c.sample_idx, c.priority, c.order_idx))
+    accepted: list[_SfxCandidate] = []
+    density_window: deque[int] = deque()
+    events_dropped_refractory = 0
+    events_dropped_density = 0
+
+    for cand in candidates:
+        while (
+            density_window and (cand.sample_idx - density_window[0]) >= SFX_DENSITY_WINDOW_SAMPLES
+        ):
+            density_window.popleft()
+
+        # 1. 450 ms refractory spacing guard
+        if accepted and (cand.sample_idx - accepted[-1].sample_idx) < SFX_REFRACTORY_SAMPLES:
+            prev = accepted[-1]
+            can_replace = (cand.cue_name == "chime_ponder" and prev.cue_name != "chime_ponder") or (
+                cand.priority < prev.priority
+                and (cand.sample_idx - prev.sample_idx) <= SFX_HIGH_PRIORITY_REPLACE_SAMPLES
+            )
+            if can_replace:
+                if (
+                    prev.cue_name != "chime_ponder"
+                    and density_window
+                    and density_window[-1] == prev.sample_idx
+                ):
+                    density_window.pop()
+                accepted[-1] = cand
+                if cand.cue_name != "chime_ponder":
+                    density_window.append(cand.sample_idx)
+            events_dropped_refractory += 1
+            continue
+
+        # 2. <= 12 events/minute rolling density cap (pedagogical chime_ponder exempt)
+        if cand.cue_name != "chime_ponder" and len(density_window) >= SFX_MAX_EVENTS_PER_MIN:
+            events_dropped_density += 1
+            continue
+
+        accepted.append(cand)
+        if cand.cue_name != "chime_ponder":
+            density_window.append(cand.sample_idx)
+
+    dropped_rate_limit = events_dropped_refractory + events_dropped_density
+    if dropped_rate_limit > 0:
+        msg = (
+            f"SFX rate limiter dropped {dropped_rate_limit} event(s) "
+            f"({events_dropped_refractory} refractory <{SFX_REFRACTORY_MS}ms, "
+            f"{events_dropped_density} density >{SFX_MAX_EVENTS_PER_MIN}/min)."
+        )
+        logger.warning(msg)
+        timeline.warnings.append(msg)
+
+    if not accepted:
+        out_path.unlink(missing_ok=True)
+        return None, {
+            "events_total": len(candidates),
+            "events_mixed": 0,
+            "scene_sfx_events_mixed": 0,
+            "ponder_chimes_mixed": 0,
+            "ponder_chimes_deduped": ponder_chimes_deduped,
+            "events_dropped_refractory": events_dropped_refractory,
+            "events_dropped_density": events_dropped_density,
+            "events_dropped_rate_limit": dropped_rate_limit,
+            "sfx_bus_path": None,
+        }
+
+    # Pure-NumPy sample-exact pre-mix into exact timeline.total_samples length
+    import numpy as np
+
+    total_samples = timeline.total_samples
+    cue_clips: dict[str, Any] = {}
+    any_stereo = False
+    for ev in accepted:
+        if ev.cue_name not in cue_clips:
+            clip = _load_sfx_wav_float32(resolved_sfx_dir / f"{ev.cue_name}.wav")
+            cue_clips[ev.cue_name] = clip
+            if clip.ndim == 2:
+                any_stereo = True
+
+    mix = (
+        np.zeros((total_samples, 2), dtype=np.float32)
+        if any_stereo
+        else np.zeros(total_samples, dtype=np.float32)
+    )
+    for ev in accepted:
+        clip = cue_clips[ev.cue_name]
+        if len(clip) == 0:
+            continue
+        base_gain_db = SFX_DEFAULT_GAIN_DB.get(ev.cue_name, SFX_BASE_GAIN_DB)
+        gain_linear = float(10.0 ** ((base_gain_db + ev.volume_db) / 20.0))
+        s0 = ev.sample_idx
+        s1 = min(total_samples, s0 + len(clip))
+        if s1 <= s0:
+            continue
+        seg = clip[: s1 - s0] * gain_linear
+        if any_stereo and seg.ndim == 1:
+            mix[s0:s1, 0] += seg
+            mix[s0:s1, 1] += seg
+        else:
+            mix[s0:s1] += seg
+
+    mix = _soft_clip_float32(mix, knee=0.90, ceiling=0.98)
+    _write_sfx_bus_wav(out_path, mix, total_samples)
+
+    scene_sfx_mixed = sum(1 for ev in accepted if ev.source == "scene_sfx")
+    ponder_mixed = sum(1 for ev in accepted if ev.source == "ponder_auto")
+    rel_sfx_bus = out_path.resolve().relative_to(workspace.resolve()).as_posix()
+    return out_path, {
+        "events_total": len(candidates),
+        "events_mixed": len(accepted),
+        "scene_sfx_events_mixed": scene_sfx_mixed,
+        "ponder_chimes_mixed": ponder_mixed,
+        "ponder_chimes_deduped": ponder_chimes_deduped,
+        "events_dropped_refractory": events_dropped_refractory,
+        "events_dropped_density": events_dropped_density,
+        "events_dropped_rate_limit": dropped_rate_limit,
+        "sfx_bus_path": rel_sfx_bus,
+    }
+
+
 def mix_pre_master(
     workspace: Path,
     timeline: ReconciledTimeline,
@@ -909,16 +1311,32 @@ def mix_pre_master(
     *,
     music_bed_path: Path | None,
     enable_ponder_chime: bool,
+    sfx_bus_path: Path | None = None,
 ) -> Path:
-    """Run Stage 2 conditioning, optional music ducking, and optional ponder chime."""
+    """Run Stage 2 conditioning, optional music ducking, SFX bus, and optional ponder chime."""
     pre_master_path = workspace / "03_audio" / "pre_master_48k.wav"
     total_samples = timeline.total_samples
     has_music = music_bed_path is not None and music_bed_path.is_file()
-    chime_samples = _collect_ponder_chime_samples(timeline) if enable_ponder_chime else []
+    has_sfx = sfx_bus_path is not None and sfx_bus_path.is_file()
+    # When sfx_bus_path is supplied, Pause & Ponder chimes are already mixed via chime_ponder.wav
+    # (and deduplicated against explicit scene chime_ponder cues). Fall back to upgraded D5+A5
+    # inline FFmpeg synthesis whenever sfx_bus_path is absent (e.g., --no-sfx or direct calls).
+    chime_samples = (
+        _collect_ponder_chime_samples(timeline) if (enable_ponder_chime and not has_sfx) else []
+    )
 
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(voice_master_path)]
+    next_input_idx = 1
+    music_idx: int | None = None
+    sfx_idx: int | None = None
     if has_music:
         cmd.extend(["-i", str(music_bed_path)])
+        music_idx = next_input_idx
+        next_input_idx += 1
+    if has_sfx:
+        cmd.extend(["-i", str(sfx_bus_path)])
+        sfx_idx = next_input_idx
+        next_input_idx += 1
 
     filter_parts: list[str] = []
     voice_chain = (
@@ -927,10 +1345,10 @@ def mix_pre_master(
     )
 
     mix_inputs: list[str] = []
-    if has_music:
+    if has_music and music_idx is not None:
         filter_parts.append(f"{voice_chain},asplit=2[voice_main][voice_sc]")
         filter_parts.append(
-            "[1:a]highpass=f=60,lowpass=f=12000,"
+            f"[{music_idx}:a]highpass=f=60,lowpass=f=12000,"
             "equalizer=f=2500:t=q:w=1.2:g=-3,"
             "volume=-14dB[music_pre]"
         )
@@ -943,13 +1361,17 @@ def mix_pre_master(
         filter_parts.append(f"{voice_chain}[voice_main]")
         mix_inputs.append("[voice_main]")
 
-    # Optional subtle procedural Pause & Ponder bell chime (523.25 Hz + 1046.5 Hz, -20 dB)
+    if has_sfx and sfx_idx is not None:
+        filter_parts.append(f"[{sfx_idx}:a]highpass=f=100,equalizer=f=2500:t=q:w=1.2:g=-3[sfx_bus]")
+        mix_inputs.append("[sfx_bus]")
+
+    # Optional subtle procedural Pause & Ponder bell chime (D5 587.33 Hz + A5 880.00 Hz, -20 dB)
     for idx, delay_samps in enumerate(chime_samples):
         filter_parts.append(
-            f"sine=f=523.25:r={MASTER_SAMPLE_RATE}:d=1.2[cf{idx}];"
-            f"sine=f=1046.5:r={MASTER_SAMPLE_RATE}:d=0.9,volume=0.35[ch{idx}];"
+            f"sine=f=587.33:r={MASTER_SAMPLE_RATE}:d=1.2[cf{idx}];"
+            f"sine=f=880.00:r={MASTER_SAMPLE_RATE}:d=0.9,volume=0.42[ch{idx}];"
             f"[cf{idx}][ch{idx}]amix=inputs=2:duration=first:normalize=0,"
-            f"afade=t=in:st=0:d=0.01:curve=qsin,"
+            f"afade=t=in:st=0:d=0.012:curve=qsin,"
             f"afade=t=out:st=0.04:d=1.16:curve=exp,"
             f"volume=-20dB,"
             f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
@@ -1742,6 +2164,7 @@ def _update_project_manifest_after_assembly(
     timeline: ReconciledTimeline,
     music_bed_path: Path | None,
     target_lufs: float,
+    enable_sfx: bool = True,
 ) -> None:
     proj_path = workspace / "project.json"
     if not proj_path.is_file():
@@ -1762,6 +2185,23 @@ def _update_project_manifest_after_assembly(
         }
     )
     expected_tier = "final_1080p30" if quality == "final" else "draft_480p15"
+    # Backward-compatible DAG hash guard (v4_plan_verified.md §2.2):
+    # Only include sfx_events_hashes & enable_sfx when at least one scene has sfx_events.json
+    # so pre-V4 workspaces preserve bit-identical v1.0 assembly input hashes.
+    sfx_hashes = [
+        (
+            rs.scene.scene_id,
+            schemas.file_sha256_or_none(
+                workspace / "04_scenes" / rs.scene.scene_id / "sfx_events.json"
+            ),
+        )
+        for rs in timeline.scenes
+    ]
+    sfx_hash_kwargs: dict[str, Any] = {}
+    if any(h is not None for _, h in sfx_hashes):
+        sfx_hash_kwargs["sfx_events_hashes"] = sfx_hashes
+        sfx_hash_kwargs["enable_sfx"] = enable_sfx
+
     input_hash = schemas.compute_assembly_input_hash(
         scene_mp4_hashes=[
             (
@@ -1793,6 +2233,7 @@ def _update_project_manifest_after_assembly(
         music_cfg_hash=music_cfg_hash,
         target_lufs=target_lufs,
         quality=quality,
+        **sfx_hash_kwargs,
     )
     rel_out = output_mp4_path.resolve().relative_to(workspace.resolve()).as_posix()
     stage_rec = schemas.StageRecord(
@@ -1823,6 +2264,7 @@ def assemble_lecture(
     quality: Literal["final", "draft"] = "final",
     no_music: bool = False,
     no_ponder_chime: bool = False,
+    no_sfx: bool = False,
     target_lufs: float = -14.0,
     target_tp: float = -1.0,
     target_lra: float = 11.0,
@@ -1843,6 +2285,8 @@ def assemble_lecture(
     music_bed_path = (
         None if no_music else (music_bed_candidate if music_bed_candidate.is_file() else None)
     )
+    enable_sfx = _resolve_enable_sfx(workspace, no_sfx=no_sfx)
+    enable_ponder_chime = not no_ponder_chime
 
     out_dir = workspace / "05_output"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1867,6 +2311,7 @@ def assemble_lecture(
             "total_duration_s": round(timeline.total_duration_s, 6),
             "use_soxr": use_soxr,
             "music_enabled": music_bed_path is not None,
+            "sfx_enabled": enable_sfx,
             "stream_parity_ok": parity_ok,
             "fallback_reasons": fallback_reasons,
             "chapters_count": len(chapters),
@@ -1882,13 +2327,36 @@ def assemble_lecture(
         use_soxr=use_soxr,
     )
 
-    # Stage 2: Vocal conditioning, optional music ducking, optional ponder chime
+    # Stage 2: Optional D-minor micro-SFX bus, vocal conditioning, music ducking & ponder chime
+    if enable_sfx:
+        sfx_bus_path, sfx_stats = build_sfx_bus_wav(
+            workspace,
+            timeline,
+            enable_sfx=True,
+            enable_ponder_chime=enable_ponder_chime,
+        )
+    else:
+        (workspace / "03_audio" / "sfx_bus_48k.wav").unlink(missing_ok=True)
+        sfx_bus_path = None
+        sfx_stats = {
+            "events_total": 0,
+            "events_mixed": 0,
+            "scene_sfx_events_mixed": 0,
+            "ponder_chimes_mixed": 0,
+            "ponder_chimes_deduped": 0,
+            "events_dropped_refractory": 0,
+            "events_dropped_density": 0,
+            "events_dropped_rate_limit": 0,
+            "sfx_bus_path": None,
+        }
+
     pre_master_path = mix_pre_master(
         workspace,
         timeline,
         voice_master_path,
         music_bed_path=music_bed_path,
-        enable_ponder_chime=not no_ponder_chime,
+        enable_ponder_chime=enable_ponder_chime,
+        sfx_bus_path=sfx_bus_path,
     )
 
     # Stage 3: Two-pass linear loudnorm -> master_audio.m4a
@@ -1942,7 +2410,11 @@ def assemble_lecture(
         "fallback_reasons": fallback_reasons,
         "use_soxr": use_soxr,
         "music_enabled": music_bed_path is not None,
-        "ponder_chime_enabled": not no_ponder_chime,
+        "ponder_chime_enabled": enable_ponder_chime,
+        "sfx_enabled": enable_sfx,
+        "sfx_events_mixed": sfx_stats["events_mixed"],
+        "sfx_events_dropped_rate_limit": sfx_stats["events_dropped_rate_limit"],
+        "sfx_telemetry": sfx_stats,
         "fps": timeline.fps,
         "samples_per_frame": timeline.samples_per_frame,
         "total_frames": timeline.total_frames,
@@ -1975,6 +2447,7 @@ def assemble_lecture(
         timeline=timeline,
         music_bed_path=music_bed_path,
         target_lufs=target_lufs,
+        enable_sfx=enable_sfx,
     )
     return report
 
@@ -2003,6 +2476,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--no-ponder-chime",
         action="store_true",
         help="Disable procedural Pause & Ponder diegetic chime.",
+    )
+    parser.add_argument(
+        "--no-sfx",
+        action="store_true",
+        help="Disable D-minor studio micro-SFX bus (overrides project.config.enable_sfx).",
     )
     parser.add_argument("--target-lufs", type=float, default=-14.0, help="Target integrated LUFS.")
     parser.add_argument("--target-tp", type=float, default=-1.0, help="Target true peak dBTP.")
@@ -2047,6 +2525,7 @@ def main(argv: list[str] | None = None) -> int:
             quality=args.quality,
             no_music=args.no_music,
             no_ponder_chime=args.no_ponder_chime,
+            no_sfx=args.no_sfx,
             target_lufs=args.target_lufs,
             target_tp=args.target_tp,
             target_lra=args.target_lra,
