@@ -6,8 +6,10 @@ import ast
 import importlib.util
 import json
 import os
+import struct
 import subprocess
 import sys
+import wave
 from pathlib import Path
 from types import ModuleType
 
@@ -280,6 +282,8 @@ def test_live_preflight_json_via_uv_no_project(tmp_path: Path) -> None:
     assert checks_by_id["bundled_fonts"]["status"] == "pass"
     assert checks_by_id["tex_free_info"]["status"] == "pass"
     assert "python_runtime_smoke" not in checks_by_id
+    assert "bundled_v4_assets" not in checks_by_id
+    assert "v4_postprod_filters" not in checks_by_id
 
     # Must NOT create .venv inside repo root or tmp_path/ctl-venv
     assert not (REPO_ROOT / ".venv").exists()
@@ -310,6 +314,8 @@ def test_live_full_json_smoke_without_latex() -> None:
     assert payload["status"] == "ok"
     assert payload["mode"] == "full"
     checks_by_id = {c["id"]: c for c in payload["checks"]}
+    assert checks_by_id["bundled_v4_assets"]["status"] == "pass"
+    assert checks_by_id["v4_postprod_filters"]["status"] in ("pass", "warn")
     assert checks_by_id["python_runtime_smoke"]["status"] == "pass"
     assert "google-genai" in checks_by_id["python_runtime_smoke"]["detail"]
     assert (
@@ -418,6 +424,8 @@ def test_allow_missing_api_key_in_full_mode_unit_and_cli(
     assert payload_ok["status"] == "ok"
     checks_ok = {c["id"]: c for c in payload_ok["checks"]}
     assert checks_ok["gemini_api_key"]["status"] == "warn"
+    assert checks_ok["bundled_v4_assets"]["status"] == "pass"
+    assert checks_ok["v4_postprod_filters"]["status"] in ("pass", "warn")
     assert checks_ok["python_runtime_smoke"]["status"] == "pass"
     assert checks_ok["browser_playwright"]["status"] in ("pass", "warn")
 
@@ -563,3 +571,196 @@ def test_is_path_writable_rejects_existing_file_and_file_ancestor(
     )
     assert res.status == "fail"
     assert "not writable" in res.detail
+
+
+def _write_minimal_png_header(path: Path, width: int, height: int) -> None:
+    """Write a minimal PNG signature + IHDR chunk (enough for stdlib struct verification)."""
+    ihdr_len = struct.pack(">I", 13)
+    ihdr_data = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + ihdr_len + b"IHDR" + ihdr_data + b"\x00\x00\x00\x00")
+
+
+def _write_pcm_wav(
+    path: Path,
+    *,
+    sample_rate: int = 48_000,
+    channels: int = 1,
+    sampwidth: int = 2,
+    nframes: int = 480,
+) -> None:
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(sampwidth)
+        wf.setframerate(sample_rate)
+        wf.writeframes(b"\x00" * (nframes * channels * sampwidth))
+
+
+def _populate_valid_v4_assets(root: Path) -> None:
+    bg_dir = root / "assets" / "backgrounds"
+    bg_dir.mkdir(parents=True, exist_ok=True)
+    for name in doctor.REQUIRED_V4_BACKGROUNDS:
+        _write_minimal_png_header(bg_dir / name, 1920, 1080)
+
+    icons_dir = root / "assets" / "icons"
+    icons_dir.mkdir(parents=True, exist_ok=True)
+    (icons_dir / "LICENSE-Lucide-ISC.txt").write_text("ISC License\n", encoding="utf-8")
+    icons: dict[str, dict[str, object]] = {}
+    for name in doctor.CORE_V4_ICON_NAMES:
+        icons[name] = {"category": "core", "primitives": [{"type": "path", "d": "M0 0 L24 24"}]}
+    idx = 0
+    while len(icons) < 96:
+        icons[f"icon-{idx}"] = {
+            "category": "extra",
+            "primitives": [{"type": "circle", "cx": 12, "cy": 12, "r": 5}],
+        }
+        idx += 1
+    (icons_dir / "lucide_paths.json").write_text(
+        json.dumps({"schema_version": "1.0", "license": "ISC", "icons": icons}),
+        encoding="utf-8",
+    )
+
+    sfx_dir = root / "assets" / "sfx"
+    sfx_dir.mkdir(parents=True, exist_ok=True)
+    for name in doctor.REQUIRED_V4_SFX:
+        _write_pcm_wav(sfx_dir / name)
+
+    motion_dir = root / "skills" / "chapter-to-lecture" / "templates" / "motion"
+    motion_dir.mkdir(parents=True, exist_ok=True)
+    for name in doctor.REQUIRED_V4_MOTION_TEMPLATES:
+        (motion_dir / name).write_text(
+            "<!doctype html><script>window.__ctlSetTime = (t) => t;</script>",
+            encoding="utf-8",
+        )
+
+
+def test_bundled_v4_assets_passes_on_real_repo() -> None:
+    res = doctor.check_bundled_v4_assets(plugin_root=REPO_ROOT)
+    assert res.status == "pass", res.detail
+    assert res.id == "bundled_v4_assets"
+    assert "4 obsidian 1920x1080 backdrops" in res.detail
+    assert "96 Lucide ISC icons" in res.detail
+    assert "8 48kHz mono 16-bit SFX WAVs" in res.detail
+    assert "2 motion templates (__ctlSetTime)" in res.detail
+
+
+def test_bundled_v4_assets_detects_corrupted_and_wrong_dimension_png(tmp_path: Path) -> None:
+    _populate_valid_v4_assets(tmp_path)
+    assert doctor.check_bundled_v4_assets(plugin_root=tmp_path).status == "pass"
+
+    bg_dir = tmp_path / "assets" / "backgrounds"
+    _write_minimal_png_header(bg_dir / "obsidian_curiosity.png", 640, 360)
+    (bg_dir / "obsidian_build.png").write_bytes(b"not-a-valid-png-header")
+    (bg_dir / "obsidian_resolution.png").unlink()
+
+    res = doctor.check_bundled_v4_assets(plugin_root=tmp_path)
+    assert res.status == "fail"
+    assert "obsidian_curiosity.png: 640x360 != 1920x1080" in res.detail
+    assert "obsidian_build.png: invalid PNG/IHDR header" in res.detail
+    assert "missing backdrop obsidian_resolution.png" in res.detail
+
+
+def test_bundled_v4_assets_detects_missing_and_invalid_wav(tmp_path: Path) -> None:
+    _populate_valid_v4_assets(tmp_path)
+    sfx_dir = tmp_path / "assets" / "sfx"
+
+    _write_pcm_wav(sfx_dir / "whoosh_in.wav", sample_rate=24_000)
+    _write_pcm_wav(sfx_dir / "tick_soft.wav", channels=2)
+    _write_pcm_wav(sfx_dir / "lock_click.wav", sampwidth=1)
+    (sfx_dir / "pop_reveal.wav").write_bytes(b"RIFFcorrupt")
+    (sfx_dir / "chime_ponder.wav").unlink()
+
+    res = doctor.check_bundled_v4_assets(plugin_root=tmp_path)
+    assert res.status == "fail"
+    assert "24000Hz != 48000Hz" in res.detail
+    assert "2ch != 1ch" in res.detail
+    assert "8-bit != 16-bit" in res.detail
+    assert "invalid WAV pop_reveal.wav" in res.detail
+    assert "missing sfx chime_ponder.wav" in res.detail
+
+
+def test_bundled_v4_assets_detects_icon_pack_and_motion_template_failures(tmp_path: Path) -> None:
+    _populate_valid_v4_assets(tmp_path)
+    icons_dir = tmp_path / "assets" / "icons"
+    motion_dir = tmp_path / "skills" / "chapter-to-lecture" / "templates" / "motion"
+
+    # 1. Missing license + too few icons + missing __ctlSetTime hook
+    (icons_dir / "LICENSE-Lucide-ISC.txt").unlink()
+    (icons_dir / "lucide_paths.json").write_text(
+        json.dumps(
+            {"license": "ISC", "icons": {"users": {"primitives": [{"type": "path", "d": "M0 0"}]}}}
+        ),
+        encoding="utf-8",
+    )
+    (motion_dir / "act_stinger.html").write_text(
+        "<html><body>no hook</body></html>", encoding="utf-8"
+    )
+    (motion_dir / "animated_code_diff.html").unlink()
+
+    res = doctor.check_bundled_v4_assets(plugin_root=tmp_path)
+    assert res.status == "fail"
+    assert "LICENSE-Lucide-ISC.txt" in res.detail
+    assert "has 1 icons (< 90)" in res.detail
+    assert "missing core icons" in res.detail
+    assert "act_stinger.html missing __ctlSetTime hook" in res.detail
+    assert "missing motion template animated_code_diff.html" in res.detail
+
+    # 2. Missing lucide_paths.json completely
+    (icons_dir / "lucide_paths.json").unlink()
+    res_missing = doctor.check_bundled_v4_assets(plugin_root=tmp_path)
+    assert res_missing.status == "fail"
+    assert "missing assets/icons/lucide_paths.json" in res_missing.detail
+
+
+def test_preflight_skips_full_only_v4_checks(tmp_path: Path) -> None:
+    """Preflight mode must NOT run full-only V4 asset or optional filter checks."""
+    report = doctor.run_doctor(mode="preflight", plugin_root=tmp_path)
+    checks_by_id = {c["id"]: c for c in report["checks"]}  # type: ignore[index]
+    assert "bundled_v4_assets" not in checks_by_id
+    assert "v4_postprod_filters" not in checks_by_id
+    assert "python_runtime_smoke" not in checks_by_id
+
+
+def test_v4_postprod_filters_advisory_warn_never_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """REQUIRED_FFMPEG_FILTERS stays unchanged; missing optional V4 filters only emit WARN."""
+    assert doctor.REQUIRED_FFMPEG_FILTERS == (
+        "loudnorm",
+        "sidechaincompress",
+        "eq",
+        "adelay",
+        "acrossfade",
+    )
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def fake_minimal_ffmpeg(args: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        if "-version" in args:
+            return subprocess.CompletedProcess(args, 0, "ffmpeg version 7.1\n", "")
+        if "-encoders" in args:
+            return subprocess.CompletedProcess(args, 0, " V..... libx264\n A..... aac\n", "")
+        if "-filters" in args:
+            return subprocess.CompletedProcess(
+                args, 0, " loudnorm sidechaincompress eq adelay acrossfade\n", ""
+            )
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+    monkeypatch.setattr(doctor, "_run_cmd", fake_minimal_ffmpeg)
+
+    # Required toolchain check still PASSES with minimal filter set
+    tc_res = doctor.check_ffmpeg_toolchain(system="Linux")
+    assert tc_res.status == "pass"
+    assert "optional V4 filters missing" in tc_res.detail
+
+    # Advisory V4 filter check returns WARN (never FAIL)
+    v4_warn = doctor.check_v4_postprod_filters(system="Linux")
+    assert v4_warn.id == "v4_postprod_filters"
+    assert v4_warn.status == "warn"
+    assert "lutrgb" in v4_warn.detail
+
+    # When all optional V4 filters are present -> PASS
+    all_filters = " " + " ".join(doctor.OPTIONAL_V4_FFMPEG_FILTERS) + "\n"
+    monkeypatch.setattr(
+        doctor,
+        "_run_cmd",
+        lambda args, **kw: subprocess.CompletedProcess(args, 0, all_filters, ""),
+    )
+    v4_pass = doctor.check_v4_postprod_filters(system="Linux")
+    assert v4_pass.status == "pass"

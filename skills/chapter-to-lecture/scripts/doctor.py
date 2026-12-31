@@ -19,8 +19,10 @@ import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import wave
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -49,6 +51,48 @@ REQUIRED_OFL_FILES: tuple[str, ...] = (
     "OFL-JetBrainsMono.txt",
 )
 
+REQUIRED_V4_BACKGROUNDS: tuple[str, ...] = (
+    "obsidian_curiosity.png",
+    "obsidian_build.png",
+    "obsidian_derivation.png",
+    "obsidian_resolution.png",
+)
+EXPECTED_V4_BG_DIMENSIONS: tuple[int, int] = (1920, 1080)
+PNG_SIGNATURE: bytes = b"\x89PNG\r\n\x1a\n"
+
+REQUIRED_V4_SFX: tuple[str, ...] = (
+    "whoosh_in.wav",
+    "whoosh_out.wav",
+    "tick_soft.wav",
+    "pop_reveal.wav",
+    "bloom_formula.wav",
+    "chime_ponder.wav",
+    "thud_alert.wav",
+    "lock_click.wav",
+)
+EXPECTED_V4_SFX_SAMPLE_RATE = 48_000
+EXPECTED_V4_SFX_CHANNELS = 1
+EXPECTED_V4_SFX_SAMPLE_WIDTH = 2  # 16-bit PCM
+MAX_SFX_PACK_BYTES = 512 * 1024
+
+CORE_V4_ICON_NAMES: tuple[str, ...] = (
+    "users",
+    "building-2",
+    "scale",
+    "shield-check",
+    "bot",
+    "alert-triangle",
+    "file-check",
+    "database",
+    "book-open",
+)
+MIN_V4_ICON_COUNT = 90
+
+REQUIRED_V4_MOTION_TEMPLATES: tuple[str, ...] = (
+    "act_stinger.html",
+    "animated_code_diff.html",
+)
+
 REQUIRED_FFMPEG_ENCODERS: tuple[str, ...] = ("libx264", "aac")
 REQUIRED_FFMPEG_FILTERS: tuple[str, ...] = (
     "loudnorm",
@@ -56,6 +100,16 @@ REQUIRED_FFMPEG_FILTERS: tuple[str, ...] = (
     "eq",
     "adelay",
     "acrossfade",
+)
+OPTIONAL_V4_FFMPEG_FILTERS: tuple[str, ...] = (
+    "lutrgb",
+    "gblur",
+    "blend",
+    "alphamerge",
+    "overlay",
+    "fade",
+    "highpass",
+    "equalizer",
 )
 
 EXPECTED_MANIM_VERSION = "0.22.1"
@@ -270,12 +324,72 @@ def check_ffmpeg_toolchain(*, system: str) -> CheckResult:
             remediation=_ffmpeg_remediation(system),
         )
 
+    missing_v4_flt = [
+        flt
+        for flt in OPTIONAL_V4_FFMPEG_FILTERS
+        if not re.search(rf"\b{re.escape(flt)}\b", flt_out)
+    ]
+    v4_note = (
+        f"; optional V4 filters missing: {', '.join(missing_v4_flt)}"
+        if missing_v4_flt
+        else "; optional V4 postprod filters verified"
+    )
+
     return CheckResult(
         id="ffmpeg_toolchain",
         status="pass",
         detail=(
             f"ffmpeg {ver_label} + ffprobe found; "
             f"{', '.join(REQUIRED_FFMPEG_ENCODERS)}, {', '.join(REQUIRED_FFMPEG_FILTERS)} verified"
+            f"{v4_note}"
+        ),
+        remediation=None,
+    )
+
+
+def check_v4_postprod_filters(*, system: str) -> CheckResult:
+    """Advisory (non-blocking) check for optional V4 FFmpeg post-production filters."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return CheckResult(
+            id="v4_postprod_filters",
+            status="warn",
+            detail="ffmpeg not found; unable to verify optional V4 post-production filters",
+            remediation=_ffmpeg_remediation(system),
+        )
+
+    flt_proc = _run_cmd([ffmpeg_bin, "-hide_banner", "-filters"])
+    if not flt_proc or flt_proc.returncode != 0:
+        return CheckResult(
+            id="v4_postprod_filters",
+            status="warn",
+            detail="Failed to query ffmpeg filters for optional V4 post-production features",
+            remediation=_ffmpeg_remediation(system),
+        )
+
+    flt_out = flt_proc.stdout
+    missing_v4 = [
+        flt
+        for flt in OPTIONAL_V4_FFMPEG_FILTERS
+        if not re.search(rf"\b{re.escape(flt)}\b", flt_out)
+    ]
+    if missing_v4:
+        return CheckResult(
+            id="v4_postprod_filters",
+            status="warn",
+            detail=(
+                "Optional V4 FFmpeg post-production filters unavailable "
+                f"(bloom/overlay/SFX EQ may be limited): {', '.join(missing_v4)}"
+            ),
+            remediation=_ffmpeg_remediation(system),
+        )
+
+    return CheckResult(
+        id="v4_postprod_filters",
+        status="pass",
+        detail=(
+            f"All {len(OPTIONAL_V4_FFMPEG_FILTERS)} optional V4 post-production filters verified "
+            f"({', '.join(OPTIONAL_V4_FFMPEG_FILTERS)})"
         ),
         remediation=None,
     )
@@ -647,6 +761,173 @@ def check_bundled_fonts(*, plugin_root: Path) -> CheckResult:
     )
 
 
+def _read_png_dimensions(path: Path) -> tuple[int, int] | str:
+    """Validate PNG signature and IHDR chunk using stdlib struct; return (w, h) or error."""
+    try:
+        with path.open("rb") as fh:
+            header = fh.read(24)
+    except OSError as exc:
+        return f"unreadable ({exc})"
+    if len(header) < 24 or header[:8] != PNG_SIGNATURE or header[12:16] != b"IHDR":
+        return "invalid PNG/IHDR header"
+    width, height = struct.unpack(">II", header[16:24])
+    return width, height
+
+
+def check_bundled_v4_assets(*, plugin_root: Path) -> CheckResult:
+    """Validate bundled V4 backdrops, Lucide icons, micro-SFX WAVs, and motion templates (stdlib-only)."""
+    issues: list[str] = []
+
+    # 1. Obsidian mood backdrops (4x 1920x1080 PNGs)
+    bg_dir = plugin_root / "assets" / "backgrounds"
+    for filename in REQUIRED_V4_BACKGROUNDS:
+        bg_path = bg_dir / filename
+        if not bg_path.is_file():
+            issues.append(f"missing backdrop {filename}")
+            continue
+        dims = _read_png_dimensions(bg_path)
+        if isinstance(dims, str):
+            issues.append(f"backdrop {filename}: {dims}")
+        elif dims != EXPECTED_V4_BG_DIMENSIONS:
+            issues.append(
+                f"backdrop {filename}: {dims[0]}x{dims[1]} != "
+                f"{EXPECTED_V4_BG_DIMENSIONS[0]}x{EXPECTED_V4_BG_DIMENSIONS[1]}"
+            )
+
+    # 2. Curated Lucide stroke icon pack + ISC license
+    icons_dir = plugin_root / "assets" / "icons"
+    license_path = icons_dir / "LICENSE-Lucide-ISC.txt"
+    if not license_path.is_file() or license_path.stat().st_size == 0:
+        issues.append("missing or empty assets/icons/LICENSE-Lucide-ISC.txt")
+    else:
+        try:
+            lic_text = license_path.read_text(encoding="utf-8")
+            if "ISC" not in lic_text:
+                issues.append("assets/icons/LICENSE-Lucide-ISC.txt missing ISC notice")
+        except OSError as exc:
+            issues.append(f"assets/icons/LICENSE-Lucide-ISC.txt unreadable ({exc})")
+
+    icon_count = 0
+    icons_json_path = icons_dir / "lucide_paths.json"
+    if not icons_json_path.is_file():
+        issues.append("missing assets/icons/lucide_paths.json")
+    else:
+        try:
+            icon_data = json.loads(icons_json_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            issues.append(f"invalid assets/icons/lucide_paths.json ({exc})")
+        else:
+            if not isinstance(icon_data, dict):
+                issues.append("assets/icons/lucide_paths.json root must be a JSON object")
+            else:
+                if icon_data.get("license") != "ISC":
+                    issues.append(
+                        f"assets/icons/lucide_paths.json license={icon_data.get('license')!r} != 'ISC'"
+                    )
+                icons_map = icon_data.get("icons")
+                if not isinstance(icons_map, dict):
+                    issues.append("assets/icons/lucide_paths.json missing 'icons' object")
+                else:
+                    icon_count = len(icons_map)
+                    if icon_count < MIN_V4_ICON_COUNT:
+                        issues.append(
+                            f"assets/icons/lucide_paths.json has {icon_count} icons (< {MIN_V4_ICON_COUNT})"
+                        )
+                    missing_core: list[str] = []
+                    for core_name in CORE_V4_ICON_NAMES:
+                        entry = icons_map.get(core_name)
+                        if not isinstance(entry, dict):
+                            missing_core.append(core_name)
+                            continue
+                        primitives = entry.get("primitives")
+                        paths = entry.get("paths")
+                        has_geom = (isinstance(primitives, list) and len(primitives) > 0) or (
+                            isinstance(paths, list) and len(paths) > 0
+                        )
+                        if not has_geom:
+                            missing_core.append(core_name)
+                    if missing_core:
+                        issues.append(
+                            f"lucide_paths.json missing core icons: {', '.join(missing_core)}"
+                        )
+
+    # 3. Bundled D-minor micro-SFX WAV pack (8x 48 kHz mono 16-bit PCM)
+    sfx_dir = plugin_root / "assets" / "sfx"
+    total_sfx_bytes = 0
+    for filename in REQUIRED_V4_SFX:
+        sfx_path = sfx_dir / filename
+        if not sfx_path.is_file():
+            issues.append(f"missing sfx {filename}")
+            continue
+        file_size = sfx_path.stat().st_size
+        if file_size == 0:
+            issues.append(f"empty sfx {filename}")
+            continue
+        total_sfx_bytes += file_size
+        try:
+            with wave.open(str(sfx_path), "rb") as wf:
+                rate = wf.getframerate()
+                channels = wf.getnchannels()
+                sampwidth = wf.getsampwidth()
+                nframes = wf.getnframes()
+        except (wave.Error, EOFError, OSError) as exc:
+            issues.append(f"invalid WAV {filename} ({exc})")
+            continue
+        wav_errs: list[str] = []
+        if rate != EXPECTED_V4_SFX_SAMPLE_RATE:
+            wav_errs.append(f"{rate}Hz != {EXPECTED_V4_SFX_SAMPLE_RATE}Hz")
+        if channels != EXPECTED_V4_SFX_CHANNELS:
+            wav_errs.append(f"{channels}ch != {EXPECTED_V4_SFX_CHANNELS}ch")
+        if sampwidth != EXPECTED_V4_SFX_SAMPLE_WIDTH:
+            wav_errs.append(f"{sampwidth * 8}-bit != {EXPECTED_V4_SFX_SAMPLE_WIDTH * 8}-bit")
+        if nframes <= 0:
+            wav_errs.append("0 frames")
+        if wav_errs:
+            issues.append(f"sfx {filename}: {', '.join(wav_errs)}")
+
+    if total_sfx_bytes > MAX_SFX_PACK_BYTES:
+        issues.append(f"SFX pack size {total_sfx_bytes} B exceeds {MAX_SFX_PACK_BYTES} B cap")
+
+    # 4. Playwright deterministic motion templates (must expose __ctlSetTime)
+    motion_dir = plugin_root / "skills" / "chapter-to-lecture" / "templates" / "motion"
+    for filename in REQUIRED_V4_MOTION_TEMPLATES:
+        tpl_path = motion_dir / filename
+        if not tpl_path.is_file():
+            issues.append(f"missing motion template {filename}")
+            continue
+        try:
+            tpl_text = tpl_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            issues.append(f"motion template {filename} unreadable ({exc})")
+            continue
+        if "__ctlSetTime" not in tpl_text:
+            issues.append(f"motion template {filename} missing __ctlSetTime hook")
+
+    if issues:
+        return CheckResult(
+            id="bundled_v4_assets",
+            status="fail",
+            detail="Bundled V4 asset verification failed: " + "; ".join(issues),
+            remediation=(
+                "Reinstall the chapter-to-lecture plugin or run "
+                "`uv run python skills/chapter-to-lecture/scripts/build_tier1_assets.py` "
+                "to restore bundled V4 assets."
+            ),
+        )
+
+    return CheckResult(
+        id="bundled_v4_assets",
+        status="pass",
+        detail=(
+            f"Verified {len(REQUIRED_V4_BACKGROUNDS)} obsidian 1920x1080 backdrops, "
+            f"{icon_count} Lucide ISC icons + license, "
+            f"{len(REQUIRED_V4_SFX)} 48kHz mono 16-bit SFX WAVs ({total_sfx_bytes / 1024:.1f} KB), "
+            f"and {len(REQUIRED_V4_MOTION_TEMPLATES)} motion templates (__ctlSetTime)"
+        ),
+        remediation=None,
+    )
+
+
 def check_tex_free_info() -> CheckResult:
     latex_bin = shutil.which("latex")
     if latex_bin:
@@ -854,6 +1135,8 @@ def run_doctor(
     checks.append(check_tex_free_info())
 
     if mode == "full":
+        checks.append(check_v4_postprod_filters(system=sys_name))
+        checks.append(check_bundled_v4_assets(plugin_root=resolved_root))
         checks.append(check_python_runtime_smoke(plugin_root=resolved_root, venv_path=venv_path))
 
     overall_status = "fail" if any(c.status == "fail" for c in checks) else "ok"
@@ -907,7 +1190,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode_group.add_argument(
         "--full",
         action="store_true",
-        help="Run preflight checks plus Python runtime, Typst, tex2typst, D2, and Playwright smoke tests.",
+        help="Run preflight checks plus bundled V4 assets, optional V4 FFmpeg filters, Python runtime, Typst, tex2typst, D2, and Playwright smoke tests.",
     )
     parser.add_argument(
         "--json",

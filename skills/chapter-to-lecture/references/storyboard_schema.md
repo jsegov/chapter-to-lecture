@@ -11,8 +11,8 @@ Validate any JSON artifact on disk via:
 UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
   uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/schemas.py" validate <kind> <path> [--json]
 ```
-Supported `<kind>` values (`9` total):
-`project` | `book_memory` | `prep_report` | `chapter_knowledge` | `storyboard` | `audio_manifest` | `anchors` | `actual_beat_offsets` | `render_meta`.
+Supported `<kind>` values (`12` total):
+`project` | `book_memory` | `prep_report` | `chapter_knowledge` | `storyboard` | `audio_manifest` | `anchors` | `actual_beat_offsets` | `render_meta` | `visual_bible` | `video_overlays` | `sfx_events`.
 
 ### Locked Identifier & Value Regexes (`schemas.py`)
 | Type / Field | Exact Regex | Example |
@@ -149,10 +149,12 @@ Supported `<kind>` values (`9` total):
 ```
 
 ### 2.2 `../book_memory.json` (`BookMemory`)
-Lives at `./lectures/<book_id>/book_memory.json`. Carries `voice_config_ref` (canonical `"voice_config.json"` at `<BOOK_DIR>/voice_config.json`, with backwards-compatible fallback for legacy chapter-nested refs), `learner_profile` (`preferred_runtime_band_min` defaults to `(18, 26)`), `global_symbol_color_ledger` (`{symbol: {hex, color_name, meaning, spoken_as, first_chapter}}`), `notation_collisions[]`, and `completed_chapters[]`.
+Lives at `./lectures/<book_id>/book_memory.json`. Carries `voice_config_ref` (canonical `"voice_config.json"` at `<BOOK_DIR>/voice_config.json`, with backwards-compatible fallback for legacy chapter-nested refs), `visual_bible_ref: str | None = None` (canonical `"visual_bible.json"` at `<BOOK_DIR>/visual_bible.json`), `learner_profile` (`preferred_runtime_band_min` defaults to `(18, 26)`), `global_symbol_color_ledger` (`{symbol: {hex, color_name, meaning, spoken_as, first_chapter}}`), `notation_collisions[]`, and `completed_chapters[]`.
 
-### 2.3 `02_pedagogy/director_storyboard.json` (`DirectorStoryboard`)
+### 2.3 `02_pedagogy/director_storyboard.json` (`DirectorStoryboard`) & `ProjectConfig` V4 Fields
 Key strict invariants:
+- **`ProjectConfig` V4 fields (`project.json`, all backward-compatible defaults):** `visual_tier: "editorial_standard" | "deterministic_pro"` (default `"editorial_standard"`), `enable_ambient_canvas: bool = True`, `enable_bloom: bool = False`, `enable_sfx: bool = True`, `scene_edge_fade_s: float = 0.30` (`[0.0, 1.0]`).
+- **Expanded V4 Enums:** `VisualModality` adds `"manim_editorial"` and `"manim_motion"`; `AssetProducer` adds `"editorial_plate"`, `"icon_emblem"`, and `"html_motion"` (`HtmlMotionTemplate = "act_stinger" | "animated_code_diff"`).
 - `scenes[].scene_index` must be contiguous `1..N`; `audio_manifest_ref` must equal `"03_audio/<scene_id>_audio_manifest.json"`.
 - `ACT_ORDER` starts with optional `"act0_stage_setting"` followed by `"act1_hook"`..`"act7_synthesis_callback"` (`OPENING_ACTS = {"act0_stage_setting", "act1_hook"}`). Both opening acts ban `introduces_formalism: true` and `display_latex`, and cap `new_technical_terms` at `<= 2` plain-English framing terms in the first 150 spoken words.
 - `omitted_topics: list[OmittedTopic]` records strictly internal planning metadata for out-of-scope source material omitted silently from the lecture (`topic`, `source_blocks`, `source_pages >= 1`, `reason` in `routine_code_or_drill | sop_or_checklist | algebraic_proof_plumbing | secondary_sidebar_or_caveat | redundant_example_or_table | out_of_scope_tangent`). Items recorded here must NEVER be mentioned, teased, or signposted in narration or visuals.
@@ -320,8 +322,11 @@ Key strict invariants:
 ```
 
 ### 2.4 Downstream Stage 3–5 Schemas (Read-Only Contracts for Scene Authoring & Assembly)
+- **`BookVisualBible` (`../visual_bible.json`):** `schema_version: "1.0"`, `book_id`, `aesthetic_preset: "obsidian_isometric_minimal"`, `palette_hex: dict[str, HexColorStr]`, `style_lock` (`VisualBibleStyleLock`), `reference_plates.{ref_world_isometric, ref_metaphor_object, ref_human_silhouette, ref_backdrop_texture}` (`ReferencePlateRecord`), `style_contact_sheet_path: "visual_bible/style_contact_sheet.png"`, `approved: bool`, `model_id: "gemini-nano-banana-3"`, `created_at`, `updated_at`, `visual_bible_sha256`.
 - **`SceneAudioManifest` (`03_audio/<scene_id>_audio_manifest.json`):** `fps: 30`, `sample_rate: 24000`, `total_frames`, `total_scene_duration_s`, `pacing_summary.{spoken_words, active_speech_s, silence_s, silence_ratio, overall_wpm, active_wpm}`, and `beats[]` (`beat_id`, `tts_chunk_id`, `audio_file`, `style_cue`, `chunk_audio_start_s`, `chunk_audio_end_s`, `chunk_rms_dbfs`, `timeline_start_s`, `speech_start_s`, `speech_end_s`, `visual_hold_s`, `pause_and_ponder`, `timeline_end_s`, `spoken_text`, `caption_text`, `cues: {cue_id: float}`, `words[]`, `caption_words[{text, start_s, end_s}]`).
-- **`AssetAnchorsManifest` (`04_scenes/<scene_id>/assets/<asset_id>.anchors.json`):** `asset_id`, `producer`, `spec_hash`, `canvas_px.{width, height, dpr, physical_width, physical_height}`, `anchors.{key: {x, y, w, h}}`, `routes.{edge_id: [[u, v], ...]}`, `qa_checks.{overflow_x_px, overflow_y_px, missing_expected_anchors, missing_expected_routes}`.
+- **`AssetAnchorsManifest` (`04_scenes/<scene_id>/assets/<asset_id>.anchors.json`):** `asset_id`, `producer`, `spec_hash`, `canvas_px.{width, height, dpr, physical_width, physical_height}`, `anchors.{key: {x, y, w, h}}`, `routes.{edge_id: [[u, v], ...]}`, `qa_checks.{overflow_x_px, overflow_y_px, missing_expected_anchors, missing_expected_routes}`, plus V4 fields `layers: dict[str, str]`, `mp4_path: str | None`, `duration_s: float | None`, `frame_count: int | None`, `fallback_used: bool`, `cohesion_score: float | None`, `gate_b5_metrics: dict`.
+- **`VideoOverlayManifest` (`04_scenes/<scene_id>/video_overlays.json`):** `schema_version: "1.0"`, `scene_id`, `fps` (`[1, 120]`, default `30`), `resolution: [1920, 1080]`, `overlays[{asset_id, mp4_path, start_frame, end_frame (> start_frame), rect_px: [x, y, w, h], corner_radius_px (default 18, [0, 200]), fade_in_frames (8), fade_out_frames (8), apply_saturation_grade (false), strip_audio (true)}]`.
+- **`SfxEventManifest` (`04_scenes/<scene_id>/sfx_events.json`):** `schema_version: "1.0"`, `scene_id`, `fps` (`[1, 120]`, default `30`), `events[{frame (>= 0), cue_name (whoosh_in|whoosh_out|tick_soft|pop_reveal|bloom_formula|chime_ponder|thud_alert|lock_click), volume_db (default 0.0, [-24.0, 6.0]), beat_id?: str}]`.
 - **`ActualBeatOffsets` (`04_scenes/<scene_id>/actual_beat_offsets.json`):** `scene_id`, `fps` (`15` draft / `30` final), `planned_total_s`, `actual_total_s`, `has_overrun`, `total_overrun_s`, `max_overrun_s`, `beats[{beat_id, planned_start_s, planned_end_s, actual_start_s, actual_end_s, overrun_s, cue_misses}]`.
 - **`RenderMeta` (`04_scenes/<scene_id>/render_meta.json`):** `scene_id`, `quality` (`"draft_480p15"` | `"final_1080p30"`), `artifact_path`, `code_hash`, `render_input_hash`, `mp4_sha256`, `color_graded`, `saturation`, `stream_spec.{codec, profile, level: int, width, height, fps, pix_fmt, video_track_timescale, color_space, has_audio, duration_s, frame_count}`, `geometry_passed`, `geometry_error_count`, `has_timing_overrun`, `max_overrun_s`, `contact_sheet_paths`, `render_wall_s`.
 
@@ -333,13 +338,14 @@ Present this exact structure at **CP-1** before compiling `director_storyboard.j
 
 ```markdown
 # Lecture Outline — <Standalone Subject Title>
-> **HITL Checkpoint CP-1:** Review the Subject-First Title, Empowerment Promise, Essential Questions, runtime budget, Standalone Scope & Silent-Omission Triage, prerequisites, running example, and scene roadmap below. Reply to approve or adjust before TTS & scene generation begin.
+> **HITL Checkpoint CP-1:** Review the Subject-First Title, Empowerment Promise, Essential Questions, runtime budget, Standalone Scope & Silent-Omission Triage, prerequisites, running example, visual tier / Book Visual Bible, and scene roadmap below. Reply to approve or adjust before TTS & scene generation begin.
 
 - **Grounding Source (Internal Provenance):** <Book Title>, pp. <start>–<end> (<page_count> pages)
 - **Empowerment Promise:** <1 sentence stating what a cold viewer will be able to diagnose or build after watching>
 - **Essential Questions (3–4):** Q1 ... | Q2 ... | Q3 ...
 - **Learner Profile:** <background_level> | <goal> (from `../book_memory.json`)
 - **Narrator:** `Whiteboard Peer Educator` (auto-locked per book via `<BOOK_DIR>/voice_config.json`)
+- **Visual Tier & Book Visual Bible:** <editorial_standard (4-plate ref sheet approved at CP-1) | deterministic_pro ($0)>
 - **Adaptive Format & Runtime:** <Single Video (18–26 min, 6–9 scenes) | 2-Part Series> (<K> core pillars)
 - **Pacing Budget:** ~<W> words | 165–185 overall WPM (175–205 planned speech WPM) | 8–14% silence | ~<C> multi-beat TTS chunks (<= 90 RPD)
 - **Persistent Running Example:** <Single cold human scenario threaded Act 0/1 -> Act 7 (zero spoken internal IDs; optional muted HTML `.card-citation` / `source_citation` ONLY; zero spoken book/author shoutouts or `"Further Reading"` end cards — credit books in the YouTube description)>
@@ -366,13 +372,13 @@ Present this exact structure at **CP-1** before compiling `director_storyboard.j
 
 ---
 
-## 4. `lint_storyboard.py` Rules (`L01`–`L11`) & SHA-256 DAG Nodes
+## 4. `lint_storyboard.py` Rules (`L01`–`L12`) & SHA-256 DAG Nodes
 
 Run: `uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/lint_storyboard.py" --workspace "<CHAPTER_DIR>" [--strict] [--json]`
 - Exit codes: **`0`** pass (`0` errors, and `0` warnings under `--strict`), **`1`** lint failure, **`2`** file missing/unparseable.
 - Report written atomically to `02_pedagogy/storyboard_lint_report.json` (`{passed, error_count, warning_count, metrics, findings}`).
 
-| Rule | Enforced Invariant (V3) |
+| Rule | Enforced Invariant (V3 / V4) |
 |---|---|
 | `L01` | Valid `DirectorStoryboard` schema (`extra="forbid"`), contiguous `scene_index`, unique IDs, exact `audio_manifest_ref`, valid `source_grounding` & silent internal `omitted_topics[]` block/page refs against `chapter_knowledge.json` (`ERROR`); logs `block_coverage_ratio` & `omitted_topic_count` as informational telemetry (zero forced deferral penalty) |
 | `L02` | Overall WPM `165–185` warn / `150–200` error (`150–180` / `135–200` dense math); planned speech WPM `175–205` warn / `160–225` error (`160–200` / `145–225` dense math); per-beat WPM `[130, 210]` warn / `[110, 240]` error (`>= 15w` beats); silence ratio `8–14%` (`8–16%` dense math) warn / `6–20%` error; `pause_and_ponder=true` requires `visual_hold_s >= 3.0` (`ERROR`); non-ponder `visual_hold_s > 2.0s` warn / `> 3.0s` error; full-lecture pause variety `>= 50%` beats `<= 1.2s` warn |
@@ -384,6 +390,7 @@ Run: `uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/lint_storyboard.py" --wor
 | `L08` | Strict 1:1 parity between `<anchor id="..."/>` in `spoken_text` and `anchor:...` in `visual_events[]`; valid `asset_refs`, `target_asset`, and `target_anchor` |
 | `L09` | Canonical `_C` palette (`<= 4` `active_palette_keys` defined in `symbol_palette`), `bottom_caption_safe_zone == "RESERVED_EMPTY"`, `<= 25` non-card words, `<= 3` equation lines, `redraw_first`, HTML card rendered words `> 75w` warn / `> 100w` error (muted `spec.source_citation` excluded), **two-tier speech-vs-card content overlap warn (`> 45%` dense cards `> 65w` / `> 65%` slim cards `<= 65w`, `>= 12` content tokens; `source_citation` excluded)**, `manim_card` runtime `> 40%` warn / `> 55%` error (full lecture `>= 3` scenes), and consecutive `manim_card` scenes `> 2` error |
 | `L10` | Every `display_latex[].latex` dry-runs cleanly via `tex2typst` + `typst.compile()` (when `math_engine == "typst"`) |
-| `L11` | **Standalone YouTube Self-Containment Gate (`standalone_leak_count`):** `L11a` bans companion-handout / cheat-sheet mentions everywhere including `source_citation` & final beat (`ERROR`); `L11b` bans page-number homework, spoken book/author shoutouts/plugs, and `"Further Reading"` callouts across **ALL beats including the final beat of the final scene** (`ERROR`; credit books/authors in the YouTube description and muted HTML `.card-citation` / `spec.source_citation` footers ONLY); `L11c` bans chapter-index framing across titles, headers, and **ALL beats including the final beat** (`ERROR`); `L11d` bans book-internal figure/table/section/listing numbering outside `source_citation` (`ERROR`); `L11e` bans book-pointer/page/chapter and `"Further Reading"` visual banners/headers/end cards everywhere (`ERROR`); `L11f` warns on unexplained internal trace/exercise IDs outside `source_citation` (`WARNING`); `L11g` warns on unclosed sibling crowding when a scene introduces `>= 3` new technical terms with `< 100w/term` or `< 40s/term` (`WARNING`) |
+| `L11` | **Standalone YouTube Self-Containment Gate (`standalone_leak_count`):** Scans narration, cards, `html_motion` (`title`, `act_label`, `subtitle`, `before_badge`, `after_badge`, `before_text`, `after_text`), and `editorial_plate`/`icon_emblem` `fallback_card.{title,subtitle}`. `L11a` bans companion-handout / cheat-sheet mentions everywhere including `source_citation` & final beat (`ERROR`); `L11b` bans page-number homework, spoken book/author shoutouts/plugs, and `"Further Reading"` callouts across **ALL beats including the final beat of the final scene** (`ERROR`; credit books/authors in the YouTube description and muted HTML `.card-citation` / `spec.source_citation` footers ONLY); `L11c` bans chapter-index framing across titles, headers, and **ALL beats including the final beat** (`ERROR`); `L11d` bans book-internal figure/table/section/listing numbering outside `source_citation` (`ERROR`); `L11e` bans book-pointer/page/chapter and `"Further Reading"` visual banners/headers/end cards everywhere (`ERROR`); `L11f` warns on unexplained internal trace/exercise IDs outside `source_citation` (`WARNING`); `L11g` warns on unclosed sibling crowding when a scene introduces `>= 3` new technical terms with `< 100w/term` or `< 40s/term` (`WARNING`) |
+| `L12` | **Visual-Cadence Anti-Box-Spam Guard (`WARNING`-only):** `L12a` warns on consecutive multi-box / multi-column slide layouts (`> 1` consecutive beat) or repeated box-grid beats in one scene; `L12b` warns on static single-asset freezes (`>= 3` consecutive beats, `> 45s`, `< 2` distinct target anchors); `L12c` warns on monotone text-wall runs (`>= 4` consecutive text-heavy non-dynamic beats) |
 
-**SHA-256 DAG Nodes (`project.json`):** `N0 prep` -> `N1 ingestion` -> `N2 storyboard` -> `N3a tts_chunk_v1` (anchor-tag-invariant!) + `N3b audio_manifest` -> `N4 asset_spec` -> `N5 scene_render` -> `N6 assembly`. Editing one scene invalidates only that scene's downstream nodes.
+**SHA-256 DAG Nodes (`project.json`):** `N0 prep` -> `N1 ingestion` -> `N2 storyboard` -> `N3a tts_chunk_v1` (anchor-tag-invariant!) + `N3b audio_manifest` -> `N3c asset_spec` (`+ visual_bible_sha256, saturation_boost` for GenMedia) -> `N4 scene_render` (`+ enable_ambient_canvas, enable_bloom, scene_edge_fade_s, video_overlays_sha256`) -> `N5 assembly` (`+ sfx_events_hashes, enable_sfx` when `sfx_events.json` present). Editing one scene invalidates only that scene's downstream nodes.

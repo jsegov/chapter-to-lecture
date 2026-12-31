@@ -3,19 +3,20 @@ name: chapter-to-lecture
 description: >-
   Convert textbook chapter photos or PDFs into standalone 18-26 minute
   3Blue1Brown-style YouTube lecture videos locally (1080p30 H.264/AAC MP4 with
-  chapter markers and captions) using TeX-free ManimCE, Gemini 3.8 Flash TTS,
-  Playwright/D2/Matplotlib cards, and FFmpeg. Use when the user uploads textbook
-  pages or a PDF and asks to create, plan, inspect, edit, or re-render a video
-  lecture.
+  chapter markers and captions) using TeX-free ManimCE CinemaKit v2, Gemini 3.8 Flash TTS,
+  BookVisualBible / gemini-nano-banana-3 editorial plates, Playwright/D2/Matplotlib cards &
+  html_motion stingers, and FFmpeg. Use when the user uploads textbook pages or a PDF and asks
+  to create, plan, inspect, edit, or re-render a video lecture.
 license: MIT
 compatibility: >-
   Requires local uv, ffmpeg/ffprobe, local Chrome (or Playwright chromium-headless-shell),
-  GEMINI_API_KEY (for Stage 3 audio), and cairo/pango dev libraries on macOS/Linux.
+  GEMINI_API_KEY (for Stage 3 audio and optional Stage 4 gemini-nano-banana-3 editorial plates; zero GCP/MCP required),
+  and cairo/pango dev libraries on macOS/Linux.
 ---
 
 # Chapter-to-Lecture Execution Playbook
 
-Convert raw textbook chapter photos or PDFs into a standalone, YouTube-ready **`1920×1080 @ 30fps` H.264/AAC `.mp4`** subject lecture (`05_output/lecture_final.mp4`) with embedded `FFMETADATA1` chapter markers and `.srt`/`.vtt` captions — 100% locally with zero TeX Live, zero Docker, and zero separate CLI.
+Convert raw textbook chapter photos or PDFs into a standalone, YouTube-ready **`1920×1080 @ 30fps` H.264/AAC `.mp4`** subject lecture (`05_output/lecture_final.mp4`) with embedded `FFMETADATA1` chapter markers and `.srt`/`.vtt` captions — 100% locally with zero TeX Live, zero Docker, zero MCP, and zero separate CLI.
 
 ---
 
@@ -39,7 +40,7 @@ $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA "chapter-to-lecture\ve
 
 **Private Workspace Boundary (Strictly Gitignored):**
 - Per-chapter workspace: `./lectures/<book_id>/<chapter_id>/` (denoted `<CHAPTER_DIR>` below; NEVER inside `$PLUGIN_ROOT`).
-- Multi-chapter memory & canonical voice lock: `./lectures/<book_id>/book_memory.json` (`<CHAPTER_DIR>/../book_memory.json`) and canonical book-level `./lectures/<book_id>/voice_config.json` (+ `voice_preview.wav`), referenced by `book_memory.json.voice_config_ref` and mirrored into `<CHAPTER_DIR>/03_audio/`.
+- Multi-chapter memory, canonical voice lock & book style lock: `./lectures/<book_id>/book_memory.json` (`<CHAPTER_DIR>/../book_memory.json`), canonical `./lectures/<book_id>/voice_config.json` (+ `voice_preview.wav`, referenced by `book_memory.json.voice_config_ref` and mirrored into `<CHAPTER_DIR>/03_audio/`), and canonical `./lectures/<book_id>/visual_bible.json` + `./lectures/<book_id>/visual_bible/` (referenced by `book_memory.json.visual_bible_ref`).
 - Never expand bare `$PLUGIN_DATA/music` in shell commands — `music_bed.py` resolves persistent local app-data caching inside Python.
 
 ---
@@ -97,11 +98,11 @@ $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA "chapter-to-lecture\ve
 
 ---
 
-## Stage 2 — Pedagogical Direction (**HITL CP-1**) & Storyboard Compilation
+## Stage 2 — Pedagogical Direction (**HITL CP-1**), Book Visual Bible & Storyboard Compilation
 
-- Load [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md) and [`references/storyboard_schema.md`](./references/storyboard_schema.md).
-- Inspect `<CHAPTER_DIR>/../book_memory.json` (if present) for **`learner_profile`** (`background_level`, `goal`, `preferred_runtime_band_min` defaulting to `(18, 26)`, `known_concepts`, `focus_requests` — use it to calibrate depth/register, e.g., silently omit trivial Python boilerplate for `practitioner_engineer`), prior mastered concepts, `voice_config_ref`, and locked `global_symbol_color_ledger` hex colors (recording any notation collisions).
-- Draft `<CHAPTER_DIR>/02_pedagogy/lesson_outline.md` using the V3 CP-1 template:
+- Load [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md), [`references/storyboard_schema.md`](./references/storyboard_schema.md), and [`references/visual_craft_and_genmedia.md`](./references/visual_craft_and_genmedia.md) (when planning `editorial_standard` visuals).
+- Inspect `<CHAPTER_DIR>/../book_memory.json` (if present) for **`learner_profile`** (`background_level`, `goal`, `preferred_runtime_band_min` defaulting to `(18, 26)`, `known_concepts`, `focus_requests` — use it to calibrate depth/register, e.g., silently omit trivial Python boilerplate for `practitioner_engineer`), prior mastered concepts, `voice_config_ref`, `visual_bible_ref`, and locked `global_symbol_color_ledger` hex colors (recording any notation collisions).
+- Draft `<CHAPTER_DIR>/02_pedagogy/lesson_outline.md` using the V3/V4 CP-1 template:
   - **Subject-First Framing & Prerequisite Audit:** Extract a timeless **Subject Title** (never `"Chapter N"`), a 1-sentence **Winston Empowerment Promise**, **3–4 Essential Questions**, and prerequisite treatment (`KNOWN` / `RECAP_INLINE` / `PRE_TRAINING_PRIMER`).
   - **3-Tier Closure Triage (*Explain Completely OR Omit Silently*):**
     - **Tier 1 — Core Causal Link (`2.5–5.0 min` each):** Load-bearing spine taught via the **4-Beat Causal Link Law** (*Feel Naive Failure -> Derive Fix from Exact Crack -> Stress-Test to Breaking Point -> Extend to Sibling*, plus Muller refutation).
@@ -112,17 +113,31 @@ $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA "chapter-to-lecture\ve
     - **Formula -> Plain-Intuition Double-Read:** **EVERY formula introduced in a lecture MUST be read twice** — first in crisp natural symbols, then immediately translated part-by-part (numerator, denominator, and whole ratio/relationship) into plain everyday intuition so viewers internalize *what it means* without memorizing symbols.
     - **Unhurried Concrete Operational Scale Calibration:** When introducing scoring bands, decision thresholds, or metric cutoffs, **slow down and walk through each band on a visual ruler/gauge tied to concrete real-world engineering decisions** — never rattle off cutoffs in one rushed sentence.
     - **No Unpacked Name-Drops:** **Never drop a company, paper, or real-world case study in a throwaway 1-sentence clause.** Either unpack what they actually built/did and what they discovered (`>= 2–3` concrete sentences showing the mechanism) OR omit the name and teach the engineering phenomenon directly.
+- **Book Visual Bible Bootstrap (Once Per Book, `~$0.20` when `visual_tier == "editorial_standard"` & `GEMINI_API_KEY` set):**
+  - If `<BOOK_DIR>/visual_bible.json` does not yet exist and `visual_tier == "editorial_standard"` (with `GEMINI_API_KEY` exported), generate the 4-plate master style pack (`obsidian_isometric_minimal`) and inspect `<BOOK_DIR>/visual_bible/style_contact_sheet.png` via `view_file` for CP-1 review:
+    ```bash
+    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/visual_bible.py" \
+        --book-dir "<BOOK_DIR>" --init-book --json
+    ```
+  - *(Offline / `--no-genmedia` / `deterministic_pro` runs skip this at `$0.00`.)*
 - **HITL Checkpoint CP-1 (MANDATORY STOP — Highest Leverage):**
-  - Present `lesson_outline.md` (Subject Title, Empowerment Promise, runtime budget, Standalone Scope & Silent-Omission Table, prerequisites, running example, scene roadmap & palette) and wait for explicit approval or steering before compiling `director_storyboard.json` or spending TTS budget. **Do NOT present a narrator voice choice menu at CP-1** — the plugin automatically uses **`Whiteboard Peer Educator`** (`whiteboard-peer`), persisted per book.
+  - Present `lesson_outline.md` (Subject Title, Empowerment Promise, runtime budget, Standalone Scope & Silent-Omission Table, prerequisites, running example, scene roadmap, palette, and `<BOOK_DIR>/visual_bible/style_contact_sheet.png` if generated) and wait for explicit approval or steering before compiling `director_storyboard.json` or spending TTS/GenMedia budget. **Do NOT present a narrator voice choice menu at CP-1** — the plugin automatically uses **`Whiteboard Peer Educator`** (`whiteboard-peer`), persisted per book.
+  - On CP-1 approval of the visual bible, lock it at `$0`:
+    ```bash
+    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/visual_bible.py" \
+        --book-dir "<BOOK_DIR>" --approve --json
+    ```
 - After CP-1 approval:
   - Write `<CHAPTER_DIR>/02_pedagogy/director_storyboard.json` (populating silent internal `omitted_topics[]`, optional muted corner `source_citation` on HTML cards, and applying **Patrick Winston's Cold-Outsider Test** aloud so a cold YouTube viewer with no book understands every noun, example, and metric completely).
-  - Run deterministic pedagogical, pacing, schema, spoken-craft, anti-slide-deck, math, and standalone self-containment linter (**`L01`–`L11`**, writes `02_pedagogy/storyboard_lint_report.json`) and iterate until exit `0`:
+  - Run deterministic pedagogical, pacing, schema, spoken-craft, anti-slide-deck, visual-cadence, math, and standalone self-containment linter (**`L01`–`L12`**, writes `02_pedagogy/storyboard_lint_report.json`) and iterate until exit `0`:
     ```bash
     UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
       uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/lint_storyboard.py" \
         --workspace "<CHAPTER_DIR>" --strict --json
     ```
-    *(Enforces V3.1 standalone self-containment `L11` — including zero spoken book/author shoutouts and zero `"Further Reading"` end cards across all beats — silent `omitted_topics[]` provenance `L01`, multi-beat chunks, varied pause tiers, positive spoken-craft metrics, and anti-slide-deck card caps. Omit `--strict` only if intentional non-blocking warnings are documented.)*
+    *(Enforces V3.1 standalone self-containment `L11` — including zero spoken book/author shoutouts and zero `"Further Reading"` end cards across all beats — plus V4 `L12` anti-box-spam cadence warnings, silent `omitted_topics[]` provenance `L01`, multi-beat chunks, varied pause tiers, positive spoken-craft metrics, and anti-slide-deck card caps. Omit `--strict` only if intentional non-blocking warnings are documented.)*
 
 ---
 
@@ -151,25 +166,27 @@ Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
 
 ---
 
-## Stage 4 — Build-Time Local Asset Pre-Pass (`render_assets.py`)
+## Stage 4 — Unified Asset Pre-Pass (`render_assets.py` & Gate B.5)
 
-- Load [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) for exact HTML card, D2, and Matplotlib payload schemas.
-- Compile all declared `scenes[].assets[]` into SHA-256 cached 3× transparent RGBA PNGs + `AssetAnchorsManifest` (`<asset_id>.anchors.json` + `asset_index.json`) under `<CHAPTER_DIR>/04_scenes/<scene_id>/assets/`:
+- Load [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) and [`references/visual_craft_and_genmedia.md`](./references/visual_craft_and_genmedia.md) for all 6 `AssetProducer` payload schemas (`html_card`, `d2_diagram`, `mpl_chart`, plus V4 `editorial_plate`, `icon_emblem`, and `html_motion`).
+- Compile all declared `scenes[].assets[]` into SHA-256 cached 3× transparent RGBA PNGs / `30fps` CFR MP4 clips + `AssetAnchorsManifest` (`<asset_id>.anchors.json` + `asset_index.json`) under `<CHAPTER_DIR>/04_scenes/<scene_id>/assets/`:
   ```bash
   UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
     uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/render_assets.py" \
       --workspace "<CHAPTER_DIR>" --scenes all --json
   ```
-- Inspect JSON stdout for any `CardOverflowError` or `MissingAnchorError` and fix asset specs before writing Manim scenes.
+  - **`editorial_plate` / `icon_emblem`:** Style-locked native `gemini-nano-banana-3` (`v1beta`, `GEMINI_API_KEY`-only, zero GCP/MCP, zero baked text, single RGBA or 2–3 pixel-registered layers) -> 5-stage deterministic unification baker (pre-comp `1 / saturation_boost`) -> **Gate B.5** automated QA (`0` OCR words, gamut `>= 0.82`, `mean_luma <= 0.34`, `black_floor <= 0.045`, side-by-side VLM cohesion `>= 4.0 / 5.0`, max 2 critique retries -> deterministic `GlassCard + SafeIcon` fallback). Optional flags: `--batch` (`flex` 50% discount), `--no-genmedia` / `--visual-tier deterministic_pro` (`$0` visual API), `--skip-vlm-qa`, `--visual-bible <path>`.
+  - **`html_motion`:** Local Playwright Chrome/Edge CDP virtual-clock capture (`window.__ctlSetTime(t_s)`) producing `$0` `30fps` CFR H.264/bt709 MP4 clips (`act_stinger`, `animated_code_diff`) + RGBA keyframes for draft preview (zero Node/Remotion).
+- Inspect JSON stdout for any `CardOverflowError`, `MissingAnchorError`, or Gate B.5 fallback notices before writing Manim scenes.
 
 ---
 
-## Stage 5 — ManimCE Scene Authoring, Draft Visual QA (**HITL CP-2**) & Final 1080p30 Render
+## Stage 5 — `CinemaKit` v2 Scene Authoring, Draft Visual QA (**HITL CP-2**) & Final 1080p30 Render
 
-- Load [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) and [`references/qa_rubric.md`](./references/qa_rubric.md).
+- Load [`references/lecture_kit_api.md`](./references/lecture_kit_api.md), [`references/visual_craft_and_genmedia.md`](./references/visual_craft_and_genmedia.md), and [`references/qa_rubric.md`](./references/qa_rubric.md).
 - For each scene `<scene_id>`:
   1. Read `<CHAPTER_DIR>/03_audio/<scene_id>_audio_manifest.json` and `<CHAPTER_DIR>/04_scenes/<scene_id>/assets/*.anchors.json`.
-  2. Write `<CHAPTER_DIR>/04_scenes/<scene_id>/scene.py` subclassing `LectureScene` from `lecture_kit`.
+  2. Write `<CHAPTER_DIR>/04_scenes/<scene_id>/scene.py` subclassing `LectureScene` from `lecture_kit` — using obsidian ambient mood backdrops (`self.camera.background_image`), `CinemaKit` v2 (`GlassCard`, `MetricStatCard`, `CalloutBanner`, `HeaderBar`/`swap_header`, `EditorialFrame`/`load_editorial_frame`/`overlay_layer`, `SafeIcon` [96 Lucide `VMobject`s], `StageGlow`, `Ease.*`, `enter`/`exit_mob`/`stagger_enter`, `wait_to`, `camera_push`/`camera_reset`, `mount_video_slot`, and `self.sfx(...)`).
   3. **Automatic `PostToolUse` AST Gate (`hooks.json`):** Every write/edit to `04_scenes/<scene_id>/scene.py` automatically runs `lint_scene.py --hook` (`CTL001`–`CTL016`). Fix all reported errors immediately; optionally verify standalone with explicit manifest parity:
      ```bash
      uv run --no-project python "$SCRIPTS/lint_scene.py" \
@@ -187,7 +204,8 @@ Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
   - Use any `docstring_hint` returned by `render_scene.py` and the RITL-DOC recipes in [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) to repair layout, timing, or API issues and re-render only affected scenes.
 - **HITL Checkpoint CP-2 (Optional 480p15 Draft Review):**
   - Offer a fast preview assembly (`assemble.py --workspace "<CHAPTER_DIR>" --quality draft --fast-draft` -> `05_output/lecture_draft.mp4`) and contact-sheet summary before committing CPU to 1080p30.
-- **Final Production Render (`1080p30`, isolated `.manim_media/final_1080p30/`, single-pass `eq=saturation=1.30`):**
+- **Final Production Render (`1080p30`, isolated `.manim_media/final_1080p30/`, single-pass Step 4 post-production):**
+  - Step 4 runs in one canonical FFmpeg pass: `eq=saturation` (default `1.30`) -> opt-in `final`-only planar-RGB (`gbrp`) soft optical bloom (`--enable-bloom` / `project.config.enable_bloom`) -> `video_overlays.json` compositing at untouched `1.00×` saturation -> `#030509` edge dip fades (`--edge-dip-s` / `--edge-fade-in` / `--edge-fade-out`, default `0.30s`).
   ```bash
   UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
     uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/render_scene.py" \
@@ -196,19 +214,19 @@ Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
 
 ---
 
-## Stage 6 — Lossless FFmpeg Assembly, Memory Commit & **HITL CP-3**
+## Stage 6 — Micro-SFX Mixing, Lossless FFmpeg Assembly, Memory Commit & **HITL CP-3**
 
-1. **Overrun-reconciled audio mastering (`-14 LUFS`, sidechain ducking) + lossless `-c:v copy` concat + captions (`.srt`/`.vtt`) + `FFMETADATA1` chapters:**
+1. **Overrun-reconciled audio mastering (`-14 LUFS`, sidechain ducking, NumPy D-minor studio micro-SFX bus + D5+A5 Pause & Ponder chime) + lossless `-c:v copy` concat + captions (`.srt`/`.vtt`) + `FFMETADATA1` chapters:**
    ```bash
    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/assemble.py" \
        --workspace "<CHAPTER_DIR>" --quality final
    ```
-   *(Optional flags: `--no-music`, `--no-ponder-chime`, `--strict-timing`, `--dry-run`, `--target-lufs -14.0`, `--target-tp -1.0`.)*
+   *(Optional flags: `--no-music`, `--no-ponder-chime`, `--no-sfx`, `--strict-timing`, `--dry-run`, `--target-lufs -14.0`, `--target-tp -1.0`.)*
 
 2. **Gate C Audit & Multi-Chapter Memory Commit:**
-   - Audit `<CHAPTER_DIR>/05_output/assembly_report.json` against [`references/qa_rubric.md`](./references/qa_rubric.md) Gate C (`used_stream_copy == true`, loudness, sync delta, chapters, caption counts).
-   - Update `<CHAPTER_DIR>/../book_memory.json` with newly mastered concepts, visual metaphors, `voice_config_ref`, and locked symbol colors, then validate:
+   - Audit `<CHAPTER_DIR>/05_output/assembly_report.json` against [`references/qa_rubric.md`](./references/qa_rubric.md) Gate C (`used_stream_copy == true`, loudness, micro-SFX density/sync, chapters, caption counts).
+   - Update `<CHAPTER_DIR>/../book_memory.json` with newly mastered concepts, visual metaphors, `voice_config_ref`, `visual_bible_ref`, and locked symbol colors, then validate:
      ```bash
      UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
        uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/schemas.py" validate book_memory \
@@ -220,14 +238,15 @@ Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
    - For follow-up Q&A, resolve timestamps through `director_storyboard.json` + `source_grounding.source_pages`.
    - **Targeted Surgical Edits (SHA-256 Cache-Preserving):**
      - *Visual-only edit in Scene N:* edit `04_scenes/<scene_id>/scene.py` -> `render_scene.py --workspace "<CHAPTER_DIR>" --scenes <scene_id> --quality final` -> `assemble.py --workspace "<CHAPTER_DIR>" --quality final` (`0` TTS calls, `0` asset rebuilds).
-     - *Asset-card edit in Scene N:* update `assets[]` in `director_storyboard.json` -> `render_assets.py --workspace "<CHAPTER_DIR>" --scenes <scene_id>` -> `render_scene.py --scenes <scene_id> --quality final` -> `assemble.py --quality final`.
+     - *Asset-card / plate edit in Scene N:* update `assets[]` in `director_storyboard.json` -> `render_assets.py --workspace "<CHAPTER_DIR>" --scenes <scene_id>` -> `render_scene.py --scenes <scene_id> --quality final` -> `assemble.py --quality final`.
      - *Narration edit in Scene N:* update beat in `director_storyboard.json` -> `lint_storyboard.py --workspace "<CHAPTER_DIR>" --json` -> `tts_align.py --workspace "<CHAPTER_DIR>" --scenes <scene_id>` (regenerates ONLY modified SHA-256 chunks; anchor-only moves cost `$0`) -> `render_scene.py --scenes <scene_id> --quality final` -> `assemble.py --quality final`.
 
 ---
 
 ## Progressive-Disclosure References (Load On Demand)
 
-- [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md) — `style_spec_3b1b_v3`: Standalone YouTube Subject Contract (`18–26 min`, `6–9` scenes), Closure Principle (*Explain Completely OR Omit Silently*), 4-Beat Causal Link Law, **Mandatory Formula -> Plain-Intuition Double-Read**, **Unhurried Concrete Operational Scale Calibration**, **No Unpacked Name-Drops**, zero spoken book shoutouts / `"Further Reading"` end cards, Winston Cold-Outsider Test, Subject-First Stage-Setting, 5-Altitude Wave, 7-Act Inversion, anti-slide-deck rules, style maps & canonical `_C` palette (Stage 2, Stage 5)
-- [`references/storyboard_schema.md`](./references/storyboard_schema.md) — Locked Pydantic v2 `StrictModel` JSON contracts (`omitted_topics[]`, `act0_stage_setting`, `source_citation`), V3 CP-1 outline template, `L01`–`L11` lint codes (all-beat `L11b`/`L11e` ban on spoken book credits & `"Further Reading"` cards), SHA-256 DAG nodes (Stage 1, Stage 2)
-- [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) — `lecture_kit.py` full API (incl. arc-length-locked orthogonal D2 `card.trace_route(...)`), HTML/D2/Matplotlib `render_assets.py` payloads (incl. muted corner `source_citation` / `.card-citation`), `CTL001`–`CTL016` AST rules, RITL-DOC recipes (Stage 4, Stage 5)
-- [`references/qa_rubric.md`](./references/qa_rubric.md) — 3-Gate QA pass/fail rubric (Pedagogy & Standalone Self-Containment `L01`–`L11`, Mandatory Formula Double-Read / Scale Calibration / No Name-Drops audit, `CTL001`–`CTL016` + BBox + 3×3 VLM Contact Sheet w/ orthogonal D2 `trace_route` check, Stage 3 Audio QA w/ Check #4b & `<= -36 dBFS` split quietness) and repair decision tree (Stage 5, Stage 6)
+- [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md) — `style_spec_3b1b_v3`: Standalone YouTube Subject Contract (`18–26 min`, `6–9` scenes), Closure Principle (*Explain Completely OR Omit Silently*), 4-Beat Causal Link Law, **Mandatory Formula -> Plain-Intuition Double-Read**, **Unhurried Concrete Operational Scale Calibration**, **No Unpacked Name-Drops**, zero spoken book shoutouts / `"Further Reading"` end cards, Winston Cold-Outsider Test, Subject-First Stage-Setting, 5-Altitude Wave, 7-Act Inversion, anti-slide-deck & V4 obsidian surface/cadence rules, style maps & canonical `_C` palette (Stage 2, Stage 5)
+- [`references/storyboard_schema.md`](./references/storyboard_schema.md) — Locked Pydantic v2 `StrictModel` JSON contracts (`BookVisualBible`, `VideoOverlayManifest`, `SfxEventManifest`, V4 `ProjectConfig` fields, `omitted_topics[]`, `act0_stage_setting`, `source_citation`), CP-1 outline template, `L01`–`L12` lint codes, SHA-256 DAG nodes (Stage 1, Stage 2)
+- [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) — `lecture_kit.py` & `CinemaKit` v2 full API (`SafeIcon`, `GlassCard`, `MetricStatCard`, `CalloutBanner`, `HeaderBar`, `EditorialFrame`, `StageGlow`, `Ease.*`, `mount_video_slot`, `sfx`, orthogonal D2 `card.trace_route(...)`), HTML/D2/Matplotlib/GenMedia/Motion `render_assets.py` payloads, `CTL001`–`CTL016` AST rules, RITL-DOC recipes (Stage 4, Stage 5)
+- [`references/visual_craft_and_genmedia.md`](./references/visual_craft_and_genmedia.md) — V4 `editorial_standard` & `deterministic_pro` visual craft guide: `BookVisualBible` (`visual_bible.py`), native `gemini-nano-banana-3` single/multi-layer recipes & 5-stage unification baker, Gate B.5 QA & deterministic fallback, `CinemaKit` v2 + 96 Lucide `SafeIcon`s, Playwright `html_motion` & `video_overlays.json`, planar-RGB `gbrp` bloom, `#030509` edge dips, and D-minor studio micro-SFX bus (Stage 2, Stage 4, Stage 5)
+- [`references/qa_rubric.md`](./references/qa_rubric.md) — Multi-Gate QA pass/fail rubric (Gate A `L01`–`L12` + Pedagogical Craft, Gate B.5 GenMedia telemetry/OCR/VLM cohesion `>= 4.0`, Gate B `CTL001`–`CTL016` + BBox + 3×3 VLM Contact Sheet, Gate C Stage 3 Audio QA + Stage 6 Micro-SFX & Lossless Stream Audit) and repair decision tree (Stage 4, Stage 5, Stage 6)

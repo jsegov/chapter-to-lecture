@@ -1,6 +1,6 @@
 # 3Blue1Brown Pedagogical & Visual Style Specification (`style_spec_3b1b_v3`)
 
-Load this reference during **Stage 2 (Pedagogical Direction & Storyboard)** and **Stage 5 (Scene Authoring)**. Every numeric threshold here is enforced deterministically by `scripts/lint_storyboard.py` (`L01`–`L11`), `scripts/tts_align.py` (Gate C), and `scripts/lecture_kit.py`.
+Load this reference during **Stage 2 (Pedagogical Direction & Storyboard)** and **Stage 5 (Scene Authoring)**. Every numeric threshold here is enforced deterministically by `scripts/lint_storyboard.py` (`L01`–`L12`), `scripts/tts_align.py` (Gate C), and `scripts/lecture_kit.py`. For V4 `editorial_standard` GenMedia, `CinemaKit` v2, and micro-SFX details, pair with [`references/visual_craft_and_genmedia.md`](./visual_craft_and_genmedia.md).
 
 ---
 
@@ -41,6 +41,7 @@ style_spec_3b1b_v3:
       slim_le_65w: 0.65                 # warn > 65% when card rendered words <= 65
     max_manim_card_runtime_share: 0.40  # warn > 40%; hard error > 55% (full lectures >= 3 scenes)
     max_consecutive_card_scenes: 2      # hard error > 2 consecutive manim_card scenes
+    max_consecutive_multi_column_cards: 1  # L12 visual cadence warning (> 1 consecutive multi-box/column beat)
     max_active_equation_lines: 3
     max_active_semantic_colors: 4
     spoken_craft_full_lecture:          # >= 1,000w full lectures (L03/L04 warnings)
@@ -112,25 +113,26 @@ Textbooks present `Definition -> Theorem -> Proof -> Example`. Lectures invert t
 
 ---
 
-## 3. Seven-Domain Translation Matrix & Anti-Slide-Deck Rules
+## 3. Seven-Domain Translation Matrix, Anti-Slide-Deck & V4 Visual Cadence Rules
 
-Map `ChapterKnowledge.domain` to primary visual metaphors and `VisualModality` (`manim`, `manim_card`, `manim_diagram`, `manim_chart`, `manim_figure_overlay`):
+Map `ChapterKnowledge.domain` to primary visual metaphors and `VisualModality` (`manim`, `manim_card`, `manim_diagram`, `manim_chart`, `manim_figure_overlay`, plus V4 `manim_editorial` [split-stage `EditorialFrame` + Manim/card] and `manim_motion` [Playwright `html_motion` kinetic stinger / animated diff]):
 
 | `domain` | Signature Visual Metaphors | Primary Architecture B Modalities |
 |---|---|---|
 | `pure_math` | Moving grid/basis transforms, area/volume dissections, dynamic `SafeAxes` & `SafeNumberLine` sweeps, `morph_formula` derivations | `manim` (85%), `manim_chart` (15%) |
-| `cs_ml_engineering` | Native Manim failure-mode animations, D2 TALA workflow swimlanes, metric heatmaps/charts, sparse slim trace/diff cards | `manim`, `manim_diagram`, `manim_chart`, `manim_card` |
+| `cs_ml_engineering` | Native Manim failure-mode animations, dark-obsidian isometric editorial plates, D2 TALA workflow swimlanes, metric heatmaps/charts, kinetic code-diff stingers, sparse slim trace/diff cards | `manim`, `manim_editorial`, `manim_motion`, `manim_diagram`, `manim_chart`, `manim_card` |
 | `physics_ee` | Vector/field lines, phase-space trajectories, conservation balances, circuit/signal block diagrams | `manim`, `manim_diagram`, `manim_chart` |
-| `economics_finance` | Supply/demand equilibrium shifts, payoff matrices (`SafeMatrix`), game trees, empirical distribution CIs | `manim`, `manim_chart`, `manim_card` |
-| `biology_chem` | Pathway swimlanes (D2), concentration kinetics curves, state-transition networks, comparative tables | `manim_diagram`, `manim_chart`, `manim` |
-| `history_law_humanities` | Causal timelines, primary-source excerpt spotlight cards, multi-factor comparison cards, institutional flow diagrams | `manim_card`, `manim_diagram` |
+| `economics_finance` | Supply/demand equilibrium shifts, payoff matrices (`SafeMatrix`), game trees, empirical distribution CIs | `manim`, `manim_editorial`, `manim_chart`, `manim_card` |
+| `biology_chem` | Pathway swimlanes (D2), concentration kinetics curves, state-transition networks, comparative tables | `manim_diagram`, `manim_chart`, `manim`, `manim_editorial` |
+| `history_law_humanities` | Causal timelines, primary-source excerpt spotlight cards, multi-factor comparison cards, institutional flow diagrams | `manim_card`, `manim_editorial`, `manim_diagram` |
 | `mixed` | Blend domain metaphors consistently; lock one running example across all acts | Hybrid per scene |
 
-**Anti-Slide-Deck Rules (`L09`):**
+**Anti-Slide-Deck & Visual Cadence Discipline (`L09` + `L12`):**
 - Keep `manim_card` runtime `<= 40%` of the lecture (hard error `> 55%`) and **never** schedule `> 2` consecutive `manim_card` scenes (hard error `> 2`).
-- Open with native Manim motion from **`0:00`** (even in a `manim_card` opening scene, stage-set in Manim first before mounting the card).
+- Open with native Manim motion or a kinetic `act_stinger` from **`0:00`** (even in a `manim_card` opening scene, stage-set dynamically before mounting static cards).
 - Cap every `html_card` at **`<= 75` rendered words** (hard error `> 100w`; aim `<= 55–65w` of crisp visual shorthand while narration tells the conversational story; muted corner `spec.source_citation` is auto-excluded).
 - Two-tier speech-vs-card content-token overlap cap (cards with `>= 12` content tokens, excluding `spec.source_citation`): warn `> 45%` on dense cards (`> 65w`) and `> 65%` on slim cards (`<= 65w`).
+- **V4 Surface & Motion Discipline (`L12`):** Avoid repeating multi-column/multi-box layouts across consecutive beats (`L12a`), avoid freezing one static asset `> 45s` without interactive spotlights/overlays (`L12b`), and avoid `>= 4` consecutive monotone text-wall beats (`L12c`). Prefer dark-glass `GlassCard` surfaces (muted `#30363D` structural border + single semantic accent edge) with kinetic `Ease.out_cubic` / `stagger_enter` / shared-element morphs over neon wireframe box-spam and default `smooth` `FadeIn`/`FadeOut`.
 
 ---
 
@@ -166,17 +168,17 @@ Every beat carries **triple-track text** (`spoken_text`, `caption_text`, `displa
 
 ---
 
-## 5. Canonical `_C` Palette & Frame Geometry
+## 5. Canonical `_C` Palette, Obsidian Surfaces, Post-Production & Frame Geometry
 
 Lock symbol-to-color bindings globally across chapters in `../book_memory.json` (`global_symbol_color_ledger`). Use at most **4 active semantic hues per frame** (`active_palette_keys <= 4`):
 
 | Token (`_C.*`) | Hex | Canonical Role |
 |---|---|---|
-| `BLACK` / `CANVAS_BG` | `#000000` | Pure black Manim stage background |
+| `BLACK` / `CANVAS_BG` | `#000000` / obsidian mood canvas | Pure black fallback or pre-baked `1920×1080` obsidian mood backdrop (`obsidian_{curiosity,build,derivation,resolution}.png`: `#0B111C -> #030509` radial vignette + 3.5% dot matrix via `CTL_AMBIENT_CANVAS=1`) |
 | `DARK_INK` | `#010101` | **Mandatory** dark text ink inside bright `Typst` / `Formula` pills (prevents `Typst.init_colors()` white-flip bug) |
-| `CARD_BG` | `#0D1117` | Primary dark HTML/D2 card surface |
+| `CARD_BG` | `#0D1117` | Primary dark-glass HTML/D2/`GlassCard` surface |
 | `CARD_BG_ELEVATED` | `#161B22` | Elevated sub-panel / pill surface |
-| `CARD_BORDER` | `#30363D` | Subtle card border stroke |
+| `CARD_BORDER` | `#30363D` | Subtle structural dark-glass card border stroke (pair with one semantic accent edge) |
 | `BLUE` | `#58C4DD` | Primary concept / input / baseline |
 | `YELLOW` | `#FFFF00` | Active spotlight / focal insight / key result |
 | `TEAL` | `#5CD0B3` | Secondary structure / helper mechanism |
@@ -188,6 +190,9 @@ Lock symbol-to-color bindings globally across chapters in `../book_memory.json` 
 | `GREY_B` | `#BBBBBB` | Secondary labels / axes / muted metadata |
 | `GREY_D` | `#444444` | Dividers / dimmed context / subtle guides |
 
+- **Matplotlib dark charts (`mpl_chart`):** Use `cmap="ctl_dark_viridis"` (calibrated to dark-obsidian surfaces) and `masked_hatch: true` for clean masked/N/A cells on `3b1b_dark.mplstyle`.
+- **Single-pass Step 4 post-production (`render_scene.py`):** Applies `eq=saturation` (default `1.30`) -> opt-in `final`-only **planar-RGB (`gbrp`) soft optical bloom** (zero YUV purple black-floor shift!) -> `video_overlays.json` compositing at untouched `1.00×` saturation -> **obsidian `#030509` edge dip fades** (`scene_edge_fade_s = 0.30s` default) -> canonical `bt709` H.264 normalization.
+- **Harmonic D-minor micro-SFX & Pause & Ponder chime (`assemble.py`):** Eight bundled D-minor studio cues (`assets/sfx/*.wav`) + **D5 + A5** open-fifth Pause & Ponder chime pre-mixed in NumPy before `-14 LUFS` mastering (`<= 12 cues/min`, `450 ms` refractory spacing, `--no-sfx` override).
 - **Safe frame:** `x ∈ [-6.60, 6.60]`, `y ∈ [-2.85, 3.55]` (`SAFE_FRAME`).
 - **Caption safe band:** `y ∈ [-4.00, -2.90]` (`BOTTOM_CAPTION_SAFE`, bottom 14%) — strictly `RESERVED_EMPTY`.
 - **Legibility floor:** `>= 26pt` equivalent at 1080p (`fit_in_zone` min glyph height `0.22` Manim units).

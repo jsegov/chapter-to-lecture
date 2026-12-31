@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 import subprocess
 import tomllib
+import wave
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -35,6 +37,35 @@ EXPECTED_OFL_FILES = (
     "OFL-CMU.txt",
     "OFL-Inter.txt",
     "OFL-JetBrainsMono.txt",
+)
+
+EXPECTED_V4_BACKGROUNDS = (
+    "obsidian_curiosity.png",
+    "obsidian_build.png",
+    "obsidian_derivation.png",
+    "obsidian_resolution.png",
+)
+
+EXPECTED_V4_SFX = (
+    "whoosh_in.wav",
+    "whoosh_out.wav",
+    "tick_soft.wav",
+    "pop_reveal.wav",
+    "bloom_formula.wav",
+    "chime_ponder.wav",
+    "thud_alert.wav",
+    "lock_click.wav",
+)
+
+EXPECTED_V4_SCRIPTS = (
+    "visual_bible.py",
+    "genmedia_assets.py",
+    "build_tier1_assets.py",
+)
+
+EXPECTED_V4_MOTION_TEMPLATES = (
+    "act_stinger.html",
+    "animated_code_diff.html",
 )
 
 EXPECTED_RUNTIME_DEPS = (
@@ -291,6 +322,7 @@ def test_skill_md_frontmatter_and_skeleton() -> None:
     assert "schemas.py" in text and "validate chapter_knowledge" in text
     assert "lint_storyboard.py" in text
     assert "music_bed.py" in text
+    assert "visual_bible.py" in text
     assert "--music-dir" not in text, "Stale --music-dir flag must not appear in SKILL.md"
     assert "M0 Skeleton Notice" not in text, "Finalized SKILL.md must remove M0 skeleton notice"
 
@@ -299,6 +331,7 @@ def test_skill_md_frontmatter_and_skeleton() -> None:
         "3b1b_style_spec.md",
         "storyboard_schema.md",
         "lecture_kit_api.md",
+        "visual_craft_and_genmedia.md",
         "qa_rubric.md",
     ):
         ref_path = refs_dir / ref_name
@@ -324,6 +357,12 @@ def test_license_file() -> None:
     assert "assets/fonts/" in notices_text
     for ofl_name in EXPECTED_OFL_FILES:
         assert ofl_name in notices_text, f"Missing {ofl_name} attribution in THIRD_PARTY_NOTICES.md"
+    assert "ISC License" in notices_text
+    assert "assets/icons/LICENSE-Lucide-ISC.txt" in notices_text
+
+    lucide_lic = REPO_ROOT / "assets" / "icons" / "LICENSE-Lucide-ISC.txt"
+    assert lucide_lic.is_file() and lucide_lic.stat().st_size > 0
+    assert "ISC" in lucide_lic.read_text(encoding="utf-8", errors="replace")
 
 
 def test_bundled_static_ttf_fonts_and_ofl_licenses() -> None:
@@ -360,13 +399,74 @@ def test_bundled_static_ttf_fonts_and_ofl_licenses() -> None:
         )
 
 
+def test_bundled_v4_assets_scripts_and_templates() -> None:
+    skill_dir = REPO_ROOT / "skills" / "chapter-to-lecture"
+    scripts_dir = skill_dir / "scripts"
+    for script_name in EXPECTED_V4_SCRIPTS:
+        script_path = scripts_dir / script_name
+        assert script_path.is_file() and script_path.stat().st_size > 0, (
+            f"Missing/empty V4 script {script_name}"
+        )
+
+    motion_dir = skill_dir / "templates" / "motion"
+    assert motion_dir.is_dir()
+    for tmpl_name in EXPECTED_V4_MOTION_TEMPLATES:
+        tmpl_path = motion_dir / tmpl_name
+        assert tmpl_path.is_file() and tmpl_path.stat().st_size > 0, (
+            f"Missing/empty V4 motion template {tmpl_name}"
+        )
+        assert "__ctlSetTime" in tmpl_path.read_text(encoding="utf-8")
+
+    # 4 obsidian 1920x1080 PNG mood backdrops
+    bg_dir = REPO_ROOT / "assets" / "backgrounds"
+    assert bg_dir.is_dir()
+    for bg_name in EXPECTED_V4_BACKGROUNDS:
+        bg_path = bg_dir / bg_name
+        assert bg_path.is_file(), f"Missing obsidian backdrop {bg_name}"
+        hdr = bg_path.read_bytes()[:24]
+        assert hdr[:8] == b"\x89PNG\r\n\x1a\n", f"Invalid PNG signature in {bg_name}"
+        w, h = struct.unpack(">II", hdr[16:24])
+        assert (w, h) == (1920, 1080), f"Expected 1920x1080 in {bg_name}, got {(w, h)}"
+
+    # 96 curated ISC Lucide vector icons
+    icons_dir = REPO_ROOT / "assets" / "icons"
+    lucide_json = icons_dir / "lucide_paths.json"
+    assert lucide_json.is_file()
+    lucide_data = json.loads(lucide_json.read_text(encoding="utf-8"))
+    assert lucide_data.get("license") == "ISC"
+    icons_map = lucide_data.get("icons", {})
+    assert isinstance(icons_map, dict) and len(icons_map) == 96
+    for icon_name, spec in icons_map.items():
+        assert isinstance(icon_name, str) and icon_name
+        assert spec, f"Empty icon path spec for {icon_name}"
+
+    # 8 D-minor 48 kHz studio micro-SFX WAVs
+    sfx_dir = REPO_ROOT / "assets" / "sfx"
+    assert sfx_dir.is_dir()
+    total_sfx_bytes = 0
+    for sfx_name in EXPECTED_V4_SFX:
+        sfx_path = sfx_dir / sfx_name
+        assert sfx_path.is_file(), f"Missing micro-SFX WAV {sfx_name}"
+        total_sfx_bytes += sfx_path.stat().st_size
+        with wave.open(str(sfx_path), "rb") as wf:
+            assert wf.getframerate() == 48_000, f"Expected 48 kHz in {sfx_name}"
+            assert wf.getnframes() > 0, f"Empty WAV frames in {sfx_name}"
+    assert total_sfx_bytes <= 512 * 1024, f"SFX pack too large: {total_sfx_bytes} bytes"
+
+
 @pytest.mark.parametrize(
     "ignored_path",
     [
         "lectures/evals_for_ai_engineers/ch04_collaborative_eval/project.json",
         "lectures/evals_for_ai_engineers/book_memory.json",
         "lectures/evals_for_ai_engineers/voice_config.json",
+        "lectures/evals_for_ai_engineers/visual_bible.json",
+        "lectures/evals_for_ai_engineers/visual_bible/ref_world_isometric.png",
         "voice_config.json",
+        "visual_bible.json",
+        "visual_bible/style_contact_sheet.png",
+        "04_scenes/scene_01_team_eval_and_duplex/video_overlays.json",
+        "04_scenes/scene_01_team_eval_and_duplex/sfx_events.json",
         "inputs/page1.heic",
         "inputs/photo_01.jpg",
         "chapter4_scan.pdf",
@@ -399,7 +499,17 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "rules/AGENTS.md",
         "assets/logo.svg",
         "assets/fonts/cmunrm.ttf",
+        "assets/backgrounds/obsidian_curiosity.png",
+        "assets/icons/lucide_paths.json",
+        "assets/icons/LICENSE-Lucide-ISC.txt",
+        "assets/sfx/chime_ponder.wav",
         "skills/chapter-to-lecture/SKILL.md",
+        "skills/chapter-to-lecture/references/visual_craft_and_genmedia.md",
+        "skills/chapter-to-lecture/templates/motion/act_stinger.html",
+        "skills/chapter-to-lecture/templates/motion/animated_code_diff.html",
+        "skills/chapter-to-lecture/scripts/visual_bible.py",
+        "skills/chapter-to-lecture/scripts/genmedia_assets.py",
+        "skills/chapter-to-lecture/scripts/build_tier1_assets.py",
     ],
 )
 def test_gitignore_does_not_ignore_plugin_files(tracked_path: str) -> None:
