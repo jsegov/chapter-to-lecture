@@ -21,7 +21,7 @@ Key responsibilities:
      - Stage 5: Tight non-empty alpha bounding box (``alpha >= 16``) as ``NormalizedBox``.
   3. Gate B.5 automated cohesion QA & clean fallback (``run_gate_b5_qa``):
      - Free deterministic NumPy telemetry short-circuit first.
-     - Fast ``gemini-3-flash`` zero-text OCR check + side-by-side VLM cohesion rubric against
+     - Fast ``gemini-3.8-flash`` zero-text OCR check + side-by-side VLM cohesion rubric against
        ``style_contact_sheet.png`` (``>= 4.0 / 5.0`` + BAS/DSG/GQM binary checks).
      - Up to 2 targeted retries; clean ``fallback_used=True`` sentinel on exhaustion, missing
        ``GEMINI_API_KEY``, ``--no-genmedia``, or ``visual_tier == "deterministic_pro"``.
@@ -64,7 +64,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 GENMEDIA_MODEL = "gemini-nano-banana-3"
-VLM_QA_MODEL = "gemini-3-flash"
+VLM_QA_MODEL = "gemini-3.8-flash"
 GENMEDIA_TIMEOUT_MS = 300_000
 MAX_NB3_REFERENCE_IMAGES = 14
 
@@ -1015,7 +1015,7 @@ def run_ocr_hygiene_check(
     model_id: str = VLM_QA_MODEL,
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> OcrHygieneResult:
-    """Gate B.5 Check 1: Fast ``gemini-3-flash`` zero-text OCR hygiene audit."""
+    """Gate B.5 Check 1: Fast ``gemini-3.8-flash`` zero-text OCR hygiene audit."""
     prompt = (
         "Inspect this technical illustration carefully for ANY visible text, words, letters, "
         "numerals, labels, UI strings, symbols resembling text, or watermarks. "
@@ -1060,13 +1060,14 @@ def run_vlm_cohesion_check(
     model_id: str = VLM_QA_MODEL,
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> CohesionAuditResult:
-    """Gate B.5 Check 3: Side-by-side ``gemini-3-flash`` VLM cohesion audit (BAS/DSG/GQM)."""
+    """Gate B.5 Check 3: Side-by-side ``gemini-3.8-flash`` VLM cohesion audit (BAS/DSG/GQM)."""
     contents: list[Any] = [
         (
             "You are a strict visual art director auditing a newly generated technical lecture "
             "illustration against the Book Visual Bible style contact sheet.\n"
-            "Score cohesion_score from 1.0 to 5.0 (require >= 4.0 to pass) and evaluate all 5 "
-            "binary checks strictly:\n"
+            "Score cohesion_score from 1.0 to 5.0 (require >= 4.0 to pass; rubric: 4.5-5.0 = museum-grade "
+            "match, 4.0-4.4 = strong cohesive match passing all 5 checks, <=3.5 = noticeable style/subject "
+            "mismatch or artifact) and evaluate all 5 binary checks strictly:\n"
             "- bas_obsidian_palette_match: matches matte dark-obsidian #06090F/#0D1117/#161B22 world\n"
             "- bas_accent_restraint: restrained highlights strictly in cyan/emerald/amber/coral/teal/purple\n"
             "- bas_no_uncanny_faces: zero photorealistic human faces or uncanny skin/eyes\n"

@@ -5,7 +5,7 @@ Covers:
   2. Verified ``gemini-nano-banana-3`` Interactions API request builder (single RGBA, custom
      ``WIDTHxHEIGHT``, multi-layer ``layers=2|3``, ``<= 14`` ref cap, banned param guard, ``--batch``).
   3. Multi-layer ``interaction.steps`` extraction (inline base64 + URI download) & per-layer billing.
-  4. Gate B.5 automated cohesion QA (free NumPy short-circuit, ``gemini-3-flash`` OCR surgical
+  4. Gate B.5 automated cohesion QA (free NumPy short-circuit, ``gemini-3.8-flash`` OCR surgical
      retry chaining ``previous_interaction_id``, VLM cohesion rubric, safety-filter rewrite).
   5. Zero-crash clean fallback on retry exhaustion, missing ``GEMINI_API_KEY``, ``--no-genmedia``,
      ``visual_tier="deterministic_pro"``, and missing ``BookVisualBible``, plus schema round-trip

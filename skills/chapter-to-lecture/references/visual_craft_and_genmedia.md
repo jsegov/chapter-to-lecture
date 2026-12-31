@@ -127,7 +127,7 @@ Every `editorial_plate` and `icon_emblem` runs through **Gate B.5** inside `genm
 1. **Deterministic NumPy Telemetry (Always On — even with `--skip-vlm-qa`):**
    - Pre-bake sanity: gamut share `>= 0.65`, mean luma `<= 0.62`, RGBA opaque coverage within `[0.02, 0.92]` for transparent cutouts.
    - Post-bake thresholds: canonical `_C` / obsidian gamut share **`>= 0.82`** (`GATE_B5_POST_GAMUT_MIN`), mean luminance **`<= 0.34`** (`GATE_B5_POST_LUMA_MAX`), peak luminance **`<= 0.86`** (`GATE_B5_POST_PEAK_MAX`), and black-floor median **`<= 0.045`** (`GATE_B5_BLACK_FLOOR_MAX`).
-2. **Zero-Baked-Text OCR & Side-by-Side VLM Cohesion Audit (`gemini-3-flash`, `~$0.002`/call):**
+2. **Zero-Baked-Text OCR & Side-by-Side VLM Cohesion Audit (`gemini-3.8-flash`, `~$0.002`/call):**
    - Verifies **`0` readable words or numbers** baked into generated pixels (hard fail if any text appears).
    - Compares the candidate side-by-side against `<BOOK_DIR>/visual_bible/style_contact_sheet.png` across 5 binary rubric flags (`bas_obsidian_palette_match`, `bas_accent_restraint`, `bas_no_uncanny_faces`, `dsg_subject_matches_prompt`, `gqm_clean_edges_no_artifacts`) and requires overall **cohesion score `>= 4.0 / 5.0`** (`GATE_B5_COHESION_MIN`).
 3. **Critique Retry & Clean Fallback Contract:**

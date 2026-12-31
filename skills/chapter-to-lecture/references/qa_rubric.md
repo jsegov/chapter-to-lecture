@@ -40,7 +40,7 @@ Runs automatically inside `genmedia_assets.py` (via `render_assets.py`) for ever
 |---|---|
 | **1. Zero-Baked-Text OCR Audit** | **`0` readable words or numbers** baked inside generated pixels (hard fail on any AI typography; all labels must be rendered deterministically in Manim or HTML) |
 | **2. Deterministic NumPy Telemetry** | Post-bake canonical `_C` / obsidian gamut share **`>= 0.82`** (pre-bake `>= 0.65`), mean luminance **`<= 0.34`** (pre-bake `<= 0.62`), peak luminance **`<= 0.86`**, black-floor median **`<= 0.045`**, and RGBA opaque coverage in **`[0.02, 0.92]`** for transparent cutouts (runs even under `--skip-vlm-qa`) |
-| **3. Side-by-Side VLM Style Cohesion (`gemini-3-flash`)** | Candidate inspected side-by-side against `<BOOK_DIR>/visual_bible/style_contact_sheet.png` across 5 binary rubric flags (`bas_obsidian_palette_match`, `bas_accent_restraint`, `bas_no_uncanny_faces`, `dsg_subject_matches_prompt`, `gqm_clean_edges_no_artifacts`) with overall cohesion score **`>= 4.0 / 5.0`** |
+| **3. Side-by-Side VLM Style Cohesion (`gemini-3.8-flash`)** | Candidate inspected side-by-side against `<BOOK_DIR>/visual_bible/style_contact_sheet.png` across 5 binary rubric flags (`bas_obsidian_palette_match`, `bas_accent_restraint`, `bas_no_uncanny_faces`, `dsg_subject_matches_prompt`, `gqm_clean_edges_no_artifacts`) with overall cohesion score **`>= 4.0 / 5.0`** |
 | **Retry & Clean Fallback Contract** | Up to **2 critique-guided retries** appending failure feedback to the NB3 prompt; if still failing (or under `--no-genmedia` / `deterministic_pro`), emits `fallback_used: true` so `LectureScene.load_editorial_frame()` renders a deterministic `GlassCard + SafeIcon` cleanly |
 
 ---
