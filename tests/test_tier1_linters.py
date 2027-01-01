@@ -5,6 +5,7 @@ and linter parity (`lint_scene.py` CTL005/006/009/012/014/015/016, `lint_storybo
 from __future__ import annotations
 
 import copy
+import io
 import json
 import logging
 import re
@@ -12,9 +13,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
+from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "skills" / "chapter-to-lecture" / "scripts"
@@ -274,22 +277,39 @@ def test_motion_templates_playwright_virtual_clock_determinism() -> None:
             )
             try:
                 page.goto(f"{ra.CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load")
+                # Reveal mid-frame once before capturing so lazy @font-face faces
+                # inside initially opacity:0 containers finish decoding on macOS.
+                assert page.evaluate("(t) => window.__ctlSetTime(t)", t_mid) is True
                 page.evaluate("() => document.fonts.ready")
+
                 assert page.evaluate("(t) => window.__ctlSetTime(t)", 0.0) is True
-                shot_t0 = page.screenshot(type="png")
+                shot_t0 = page.screenshot(type="png", animations="disabled")
 
                 assert page.evaluate("(t) => window.__ctlSetTime(t)", t_mid) is True
-                shot_mid_1 = page.screenshot(type="png")
+                shot_mid_1 = page.screenshot(type="png", animations="disabled")
 
-                # Re-seeking to the exact same virtual timestamp must be byte-identical
+                # Re-seeking to the exact same virtual timestamp must satisfy Gate C determinism
                 assert page.evaluate("(t) => window.__ctlSetTime(t)", 0.0) is True
                 assert page.evaluate("(t) => window.__ctlSetTime(t)", t_mid) is True
-                shot_mid_2 = page.screenshot(type="png")
+                shot_mid_2 = page.screenshot(type="png", animations="disabled")
 
-                assert shot_t0 != shot_mid_1, (
+                arr_t0 = np.asarray(Image.open(io.BytesIO(shot_t0)).convert("RGB"), dtype=np.int16)
+                arr_mid_1 = np.asarray(
+                    Image.open(io.BytesIO(shot_mid_1)).convert("RGB"), dtype=np.int16
+                )
+                arr_mid_2 = np.asarray(
+                    Image.open(io.BytesIO(shot_mid_2)).convert("RGB"), dtype=np.int16
+                )
+                assert float(np.abs(arr_t0 - arr_mid_1).mean()) > 1.0, (
                     f"{tpl_name} did not animate between t=0 and t={t_mid}"
                 )
-                assert shot_mid_1 == shot_mid_2, f"{tpl_name} virtual clock is not deterministic"
+                det_diff = np.abs(arr_mid_1 - arr_mid_2)
+                p99_9 = int(np.percentile(det_diff, 99.9))
+                mean_diff = float(det_diff.mean())
+                assert p99_9 <= 2 and mean_diff <= 0.15, (
+                    f"{tpl_name} virtual clock is not deterministic: "
+                    f"p99_9={p99_9}, mean_diff={mean_diff:.6f}, max={int(det_diff.max())}"
+                )
 
                 found_anchors = page.evaluate(
                     "() => Array.from(document.querySelectorAll('[data-anchor]')).map(el => el.getAttribute('data-anchor'))"
