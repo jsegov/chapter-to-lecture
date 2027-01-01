@@ -228,7 +228,6 @@ def test_motion_templates_playwright_virtual_clock_determinism() -> None:
     import render_assets as ra
 
     env = _make_jinja_env(with_icon=True)
-    fonts = _font_uris()
     renderer = ra.PlaywrightCardRenderer()
     try:
         browser = renderer._ensure_browser()
@@ -264,14 +263,18 @@ def test_motion_templates_playwright_virtual_clock_determinism() -> None:
                 spec=spec,
                 width_px=1280,
                 height_px=720,
-                font_uris=fonts,
             )
             ctx = browser.new_context(
                 viewport={"width": 1280, "height": 720}, device_scale_factor=1
             )
             page = ctx.new_page()
+            ra.PlaywrightCardRenderer._install_ctl_virtual_route(
+                page,
+                html=html,
+            )
             try:
-                page.set_content(html, wait_until="load")
+                page.goto(f"{ra.CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load")
+                page.evaluate("() => document.fonts.ready")
                 assert page.evaluate("(t) => window.__ctlSetTime(t)", 0.0) is True
                 shot_t0 = page.screenshot(type="png")
 
