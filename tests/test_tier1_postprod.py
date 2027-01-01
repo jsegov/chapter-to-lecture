@@ -513,8 +513,20 @@ def test_filtergraph_exact_stage_order_single_pass(tmp_path: Path) -> None:
     idx_overlay = fc.index("overlay=40:40")
     idx_fade_in = fc.index("fade=t=in:st=0:")
     idx_fade_out = fc.rindex("fade=t=out:st=")
-    idx_yuv = fc.rindex("format=yuv420p[vout]")
-    assert idx_sat < idx_bloom < idx_blend < idx_overlay < idx_fade_in < idx_fade_out < idx_yuv
+    idx_yuv = fc.rindex("format=yuv420p")
+    idx_setparams = fc.rindex(
+        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vout]"
+    )
+    assert (
+        idx_sat
+        < idx_bloom
+        < idx_blend
+        < idx_overlay
+        < idx_fade_in
+        < idx_fade_out
+        < idx_yuv
+        < idx_setparams
+    )
     assert ":color=0x030509" in fc[idx_fade_out:idx_yuv]
     assert fc.count("eq=saturation=") == 1, "Overlay must NOT receive Manim eq=saturation grade"
 

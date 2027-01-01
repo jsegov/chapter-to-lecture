@@ -494,6 +494,9 @@ def build_step4_filtergraph(
                 f"fade=t=out:st={fo_st:.6f}:d={fo_d:.6f}:color={OBSIDIAN_EDGE_FADE_HEX}"
             )
         yuv_chain.append("format=yuv420p")
+        yuv_chain.append(
+            "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+        )
         return extra_inputs, f"[0:v]{','.join(yuv_chain)}[vout]"
 
     parts: list[str] = []
@@ -598,6 +601,7 @@ def build_step4_filtergraph(
         )
     tail_filters.append("scale=out_color_matrix=bt709:out_range=tv")
     tail_filters.append("format=yuv420p")
+    tail_filters.append("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv")
     parts.append(f"[{cur}]{','.join(tail_filters)}[vout]")
 
     return extra_inputs, ";".join(parts)

@@ -2524,7 +2524,9 @@ def build_fallback_video_filtergraph(timeline: ReconciledTimeline) -> str:
         parts.append(
             f"[{idx}:v]{grade_prefix}"
             f"scale={target_w}:{target_h}:flags=bicubic,"
-            f"fps={timeline.fps},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[{out_pad}]"
+            f"fps={timeline.fps},setsar=1,format=yuv420p,"
+            f"setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,"
+            f"setpts=PTS-STARTPTS[{out_pad}]"
         )
     if n_scenes > 1:
         v_inputs = "".join(f"[v{idx}]" for idx in range(n_scenes))
