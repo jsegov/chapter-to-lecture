@@ -436,12 +436,13 @@ def test_build_nb3_request_kwargs_single_rgba_custom_size_multilayer_and_batch()
         "image_size": "1K",
         "background": "transparent",
     }
-    assert kw_single["generation_config"] == {"thinking_level": "high"}
+    assert kw_single["generation_config"] == {"thinking_level": "medium"}
     assert "service_tier" not in kw_single
     assert not (genmedia_assets.BANNED_NB3_PARAMS & set(kw_single))
     assert not (genmedia_assets.BANNED_NB3_PARAMS & set(kw_single["generation_config"]))
 
     # Custom WIDTHxHEIGHT: image_size in generation_config.image_config, omitted from response_format
+    # batch=True on Interactions API warns & stays Standard (never emits banned service_tier="flex")
     kw_custom = genmedia_assets.build_nb3_request_kwargs(
         prompt="Widescreen editorial cutaway",
         ref_images_bytes=ref_blobs[:3],
@@ -458,13 +459,20 @@ def test_build_nb3_request_kwargs_single_rgba_custom_size_multilayer_and_batch()
     assert "aspect_ratio" not in kw_custom["response_format"]
     assert "image_size" not in kw_custom["response_format"]
     assert kw_custom["generation_config"] == {
-        "thinking_level": "high",
+        "thinking_level": "medium",
         "image_config": {"image_size": "1920x1080"},
     }
-    assert kw_custom["service_tier"] == "flex"
+    assert "service_tier" not in kw_custom
 
-    # Multi-layer (layers=2, layers=3): OMIT background from response_format
-    for n_layers in (2, 3):
+    # Explicit service_tier="flex" is hard-banned on NB3
+    with pytest.raises(ValueError, match="flex"):
+        genmedia_assets.build_nb3_request_kwargs(
+            prompt="Forbidden flex",
+            service_tier="flex",
+        )
+
+    # Multi-layer (layers=2..6): OMIT background from response_format
+    for n_layers in (2, 3, 4, 5, 6):
         kw_multi = genmedia_assets.build_nb3_request_kwargs(
             prompt="Layered diagram",
             ref_images_bytes=ref_blobs[:3],
@@ -476,8 +484,9 @@ def test_build_nb3_request_kwargs_single_rgba_custom_size_multilayer_and_batch()
         assert kw_multi["response_format"]["mime_type"] == "image/png"
         assert kw_multi["response_format"]["image_size"] == "2K"
 
-    with pytest.raises(ValueError, match="layers"):
-        genmedia_assets.build_nb3_request_kwargs(prompt="Bad", layers=4)
+    for bad_layers in (0, 7):
+        with pytest.raises(ValueError, match="layers"):
+            genmedia_assets.build_nb3_request_kwargs(prompt="Bad", layers=bad_layers)
 
 
 def test_extract_all_image_payloads_steps_and_uri_download() -> None:
@@ -552,8 +561,10 @@ def test_render_genmedia_asset_single_rgba_emblem_and_schema_roundtrip(tmp_path:
     assert raw_out["billing"]["genmedia_images_generated"] == 1
     assert raw_out["billing"]["genmedia_layers_billed"] == 1
     assert raw_out["billing"]["genmedia_vlm_qa_calls"] == 2
-    # 1K standard = 0.0336 + 0.010 thinking + 2 * 0.002 VLM = 0.0476
-    assert raw_out["billing"]["estimated_api_cost_usd"] == pytest.approx(0.0476, abs=1e-6)
+    assert raw_out["billing"]["thinking_level"] == "medium"
+    assert raw_out["billing"]["cost_source"] == "estimate"
+    # 1K standard = 0.0336 + 0.018 medium thinking + 2 * 0.002 Helium VLM = 0.0556
+    assert raw_out["billing"]["estimated_api_cost_usd"] == pytest.approx(0.0556, abs=1e-6)
 
     # Verify request injected 3 Bible reference images + strict zero-text ban + background="transparent"
     assert len(client.interaction_calls) == 1
@@ -626,7 +637,8 @@ def test_render_genmedia_asset_multilayer_extraction_and_batch_billing(
 
     assert raw_out["fallback_used"] is False
     assert "background" not in client.interaction_calls[0]["response_format"]
-    assert client.interaction_calls[0]["service_tier"] == "flex"
+    # Multi-layer plates never use banned service_tier="flex"; they fall back to Standard Interactions
+    assert "service_tier" not in client.interaction_calls[0]
 
     # Verify all layer files exist + Layer 0 opaque, Layers 1..N-1 retain alpha
     assert len(raw_out["layers"]) == n_layers
@@ -647,11 +659,14 @@ def test_render_genmedia_asset_multilayer_extraction_and_batch_billing(
     # Composite preview exists
     assert (out_dir / "duplex_cutaway.png").is_file()
 
-    # Exact 50% off per-layer billing: N * $0.0252 + $0.010 thinking + 2 * $0.002 VLM
-    expected_cost = round(n_layers * 0.0252 + 0.010 + 0.004, 6)
+    # Standard per-layer billing (multi-layer fallback): N * $0.0504 + $0.018 medium + 2 * $0.002 VLM
+    expected_cost = round(n_layers * 0.0504 + 0.018 + 0.004, 6)
     assert raw_out["billing"]["genmedia_layers_billed"] == n_layers
-    assert raw_out["billing"]["service_tier"] == "flex"
-    assert raw_out["billing"]["unit_layer_cost_usd"] == pytest.approx(0.0252, abs=1e-6)
+    assert raw_out["billing"]["service_tier"] == "standard"
+    assert (
+        raw_out["billing"]["batch_fallback_reason"] == "multilayer_requires_standard_interactions"
+    )
+    assert raw_out["billing"]["unit_layer_cost_usd"] == pytest.approx(0.0504, abs=1e-6)
     assert raw_out["billing"]["estimated_api_cost_usd"] == pytest.approx(expected_cost, abs=1e-6)
 
 
@@ -989,10 +1004,10 @@ def test_render_genmedia_asset_custom_1920x1080_and_2k_billing(tmp_path: Path) -
     assert "image_size" not in call0["response_format"]
     assert "aspect_ratio" not in call0["response_format"]
     assert call0["response_format"]["background"] == "opaque"
-    # 1920x1080 bills at 2K standard tier: $0.0504 + $0.010 thinking = $0.0604
+    # 1920x1080 bills at 2K standard tier: $0.0504 + $0.018 medium thinking = $0.0684
     assert raw_out["billing"]["image_size_tier"] == "2K"
     assert raw_out["billing"]["unit_layer_cost_usd"] == pytest.approx(0.0504, abs=1e-6)
-    assert raw_out["billing"]["estimated_api_cost_usd"] == pytest.approx(0.0604, abs=1e-6)
+    assert raw_out["billing"]["estimated_api_cost_usd"] == pytest.approx(0.0684, abs=1e-6)
 
 
 def test_transport_retry_429_succeeds_while_400_fails_fast(tmp_path: Path) -> None:
@@ -1036,6 +1051,10 @@ def test_submit_nb3_batch_job_uploads_jsonl_and_cleans_temp_file() -> None:
         assert Path(file).is_file()
         lines = Path(file).read_text(encoding="utf-8").splitlines()
         assert len(lines) == 2
+        parsed0 = json.loads(lines[0])
+        assert parsed0["key"] == "a1"
+        assert "contents" in parsed0["request"]
+        assert parsed0["request"]["generationConfig"]["responseModalities"] == ["IMAGE"]
         assert config["mime_type"] == "application/jsonl"
         return SimpleNamespace(name="files/batch_001")
 
@@ -1048,7 +1067,16 @@ def test_submit_nb3_batch_job_uploads_jsonl_and_cleans_temp_file() -> None:
         batches=SimpleNamespace(create=_create_batch),
     )
     job = genmedia_assets.submit_nb3_batch_job(
-        [{"key": "a1", "prompt": "p1"}, {"key": "a2", "prompt": "p2"}],
+        [
+            {
+                "key": "a1",
+                "request": genmedia_assets.build_nb3_generate_content_request(prompt="p1"),
+            },
+            {
+                "key": "a2",
+                "request": genmedia_assets.build_nb3_generate_content_request(prompt="p2"),
+            },
+        ],
         client=mock_client,
     )
     assert job.name == "batches/job_001"

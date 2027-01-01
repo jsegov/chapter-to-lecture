@@ -31,7 +31,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -41,6 +41,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import gemini_qa
 import schemas
 
 logger = logging.getLogger(__name__)
@@ -51,8 +52,11 @@ logger = logging.getLogger(__name__)
 
 GENMEDIA_MODEL = "gemini-nano-banana-3"
 GENMEDIA_TIMEOUT_MS = 300_000
+DEFAULT_NB3_THINKING_LEVEL: Literal["minimal", "medium", "high"] = "medium"
+VALID_NB3_THINKING_LEVELS: frozenset[str] = frozenset({"minimal", "medium", "high"})
 NB3_2K_IMAGE_COST_USD = 0.0504
-NB3_THINKING_OVERHEAD_USD = 0.010
+NB3_THINKING_ESTIMATE_USD: dict[str, float] = dict(gemini_qa.NB3_THINKING_ESTIMATE_USD)
+NB3_THINKING_OVERHEAD_USD = 0.018
 NB3_PER_PLATE_ESTIMATED_USD = round(NB3_2K_IMAGE_COST_USD + NB3_THINKING_OVERHEAD_USD, 4)
 
 BACKDROP_WIDTH = 1920
@@ -263,18 +267,13 @@ def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
 
 def make_genmedia_client(*, timeout_ms: int = GENMEDIA_TIMEOUT_MS) -> Any:
     """Construct a ``google.genai.Client`` pinned to ``v1beta`` with 300s timeout."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
+    try:
+        return gemini_qa.make_v1beta_client(timeout_ms=timeout_ms)
+    except gemini_qa.GeminiQAConfigError as exc:
         raise VisualBibleConfigError(
             "GEMINI_API_KEY is unset. Export a Paid-tier Gemini API key to generate "
             "Book Visual Bible reference plates (or pass --dry-run)."
-        )
-    from google import genai
-
-    return genai.Client(
-        api_key=api_key,
-        http_options={"api_version": "v1beta", "timeout": timeout_ms},
-    )
+        ) from exc
 
 
 def _status_code_from_exc(exc: BaseException) -> int | None:
@@ -395,17 +394,29 @@ def _extract_image_bytes(interaction: Any, *, client: Any | None = None) -> byte
     raise VisualBibleError("gemini-nano-banana-3 response contained no image payload.")
 
 
+def _normalize_thinking_level(thinking_level: str) -> Literal["minimal", "medium", "high"]:
+    norm = str(thinking_level).strip().lower()
+    if norm not in VALID_NB3_THINKING_LEVELS:
+        raise ValueError(
+            f"Invalid NB3 thinking_level {thinking_level!r}; expected one of "
+            f"{sorted(VALID_NB3_THINKING_LEVELS)}."
+        )
+    return norm  # type: ignore[return-value]
+
+
 def build_plate_interaction_kwargs(
     plate_id: schemas.VisualBiblePlateId,
     *,
     ref_images_bytes: Sequence[bytes] = (),
     model_id: str = GENMEDIA_MODEL,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
 ) -> dict[str, Any]:
     """Construct verified ``interactions.create`` kwargs for a single NB3 reference plate."""
     spec = MASTER_PLATE_SPECS[plate_id]
     if spec.deterministic:
         raise ValueError(f"Plate {plate_id!r} is deterministic and does not use NB3.")
 
+    norm_thinking = _normalize_thinking_level(thinking_level)
     prompt = MASTER_PLATE_PROMPTS[plate_id]
     if not ref_images_bytes:
         req_input: Any = prompt
@@ -431,7 +442,7 @@ def build_plate_interaction_kwargs(
             "image_size": spec.image_size,
             "background": spec.background,
         },
-        "generation_config": {"thinking_level": "high"},
+        "generation_config": {"thinking_level": norm_thinking},
     }
 
 
@@ -778,6 +789,8 @@ def _generate_single_plate(
     *,
     client: Any | None,
     model_id: str = GENMEDIA_MODEL,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
+    usage_ledger: gemini_qa.UsageLedger | None = None,
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> Path:
     spec = MASTER_PLATE_SPECS[plate_id]
@@ -788,6 +801,7 @@ def _generate_single_plate(
     if client is None:
         raise VisualBibleConfigError("GenMedia client is required to generate NB3 plates.")
 
+    norm_thinking = _normalize_thinking_level(thinking_level)
     ref_bytes: list[bytes] = []
     for ref_id in spec.reference_plate_ids:
         ref_path = plates_dir / MASTER_PLATE_SPECS[ref_id].filename
@@ -801,11 +815,27 @@ def _generate_single_plate(
         plate_id,
         ref_images_bytes=ref_bytes,
         model_id=model_id,
+        thinking_level=norm_thinking,
     )
+    t0 = time.monotonic()
     interaction = _call_with_transport_retry(
         lambda: client.interactions.create(**req_kwargs),
         sleep_fn=sleep_fn,
     )
+    wall_s = time.monotonic() - t0
+    if usage_ledger is not None:
+        usage_ledger.record(
+            gemini_qa.extract_usage_telemetry(
+                interaction,
+                model_id=model_id,
+                endpoint="interactions",
+                is_batch=False,
+                fallback_image_count=1,
+                fallback_image_size=spec.image_size,
+                fallback_thinking_level=norm_thinking,
+                wall_s=wall_s,
+            )
+        )
     png_bytes = _extract_image_bytes(interaction, client=client)
 
     # Verify the payload decodes as a valid image before writing atomically
@@ -901,7 +931,10 @@ def _plan_plates(
     target_plates: Sequence[schemas.VisualBiblePlateId],
     force: bool,
     model_id: str = GENMEDIA_MODEL,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
 ) -> tuple[list[dict[str, Any]], float]:
+    norm_thinking = _normalize_thinking_level(thinking_level)
+    per_plate_est = round(NB3_2K_IMAGE_COST_USD + NB3_THINKING_ESTIMATE_USD[norm_thinking], 4)
     plates_dir = book_dir / "visual_bible"
     planned: list[dict[str, Any]] = []
     est_cost = 0.0
@@ -915,7 +948,7 @@ def _plan_plates(
             if cached
             else ("synthesize_local" if spec.deterministic else "generate_nb3")
         )
-        plate_cost = 0.0 if (cached or spec.deterministic) else NB3_PER_PLATE_ESTIMATED_USD
+        plate_cost = 0.0 if (cached or spec.deterministic) else per_plate_est
         est_cost += plate_cost
 
         entry: dict[str, Any] = {
@@ -934,7 +967,7 @@ def _plan_plates(
         if not spec.deterministic:
             entry["model"] = model_id
             entry["prompt"] = MASTER_PLATE_PROMPTS[plate_id]
-            entry["generation_config"] = {"thinking_level": "high"}
+            entry["generation_config"] = {"thinking_level": norm_thinking}
         planned.append(entry)
 
     return planned, round(est_cost, 4)
@@ -948,10 +981,12 @@ def init_book_visual_bible(
     dry_run: bool = False,
     client: Any | None = None,
     model_id: str = GENMEDIA_MODEL,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
     fonts_dir: Path | None = None,
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> dict[str, Any]:
     """Initialize (or update missing plates for) a book's Visual Bible."""
+    norm_thinking = _normalize_thinking_level(thinking_level)
     resolved_dir = Path(book_dir).resolve()
     resolved_book_id = _infer_book_id(resolved_dir, book_id)
     planned, est_cost = _plan_plates(
@@ -959,6 +994,7 @@ def init_book_visual_bible(
         target_plates=PLATE_ORDER,
         force=force,
         model_id=model_id,
+        thinking_level=norm_thinking,
     )
 
     if dry_run:
@@ -970,6 +1006,7 @@ def init_book_visual_bible(
             "book_id": resolved_book_id,
             "aesthetic_preset": "obsidian_isometric_minimal",
             "model_id": model_id,
+            "thinking_level": norm_thinking,
             "api_calls_planned": sum(1 for p in planned if p["action"] == "generate_nb3"),
             "estimated_cost_usd": est_cost,
             "plates": planned,
@@ -995,6 +1032,7 @@ def init_book_visual_bible(
     if needs_nb3 and active_client is None:
         active_client = make_genmedia_client()
 
+    usage_ledger = gemini_qa.UsageLedger()
     generated_plates: list[str] = []
     for item in planned:
         plate_id: schemas.VisualBiblePlateId = item["plate_id"]
@@ -1004,6 +1042,8 @@ def init_book_visual_bible(
                 plates_dir,
                 client=active_client,
                 model_id=model_id,
+                thinking_level=norm_thinking,
+                usage_ledger=usage_ledger,
                 sleep_fn=sleep_fn,
             )
             generated_plates.append(plate_id)
@@ -1028,6 +1068,7 @@ def init_book_visual_bible(
         "dry_run": False,
         "book_dir": str(resolved_dir),
         "book_id": bible.book_id,
+        "thinking_level": norm_thinking,
         "visual_bible_path": str(saved_bible_path),
         "style_contact_sheet_path": str(sheet_path),
         "visual_bible_sha256": bible.visual_bible_sha256,
@@ -1035,6 +1076,8 @@ def init_book_visual_bible(
         "generated_plates": generated_plates,
         "book_memory_linked": book_memory_linked,
         "estimated_cost_usd": est_cost,
+        "actual_api_cost_usd": usage_ledger.total_cost_usd,
+        "usage_summary": usage_ledger.summary(),
         "plates": planned,
     }
 
@@ -1047,6 +1090,7 @@ def regenerate_plate(
     dry_run: bool = False,
     client: Any | None = None,
     model_id: str = GENMEDIA_MODEL,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
     fonts_dir: Path | None = None,
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> dict[str, Any]:
@@ -1056,6 +1100,7 @@ def regenerate_plate(
             f"Unknown plate_id {plate_id!r}. Expected one of: {', '.join(PLATE_ORDER)}"
         )
 
+    norm_thinking = _normalize_thinking_level(thinking_level)
     resolved_dir = Path(book_dir).resolve()
     resolved_book_id = _infer_book_id(resolved_dir, book_id)
     planned, est_cost = _plan_plates(
@@ -1063,6 +1108,7 @@ def regenerate_plate(
         target_plates=(plate_id,),
         force=True,
         model_id=model_id,
+        thinking_level=norm_thinking,
     )
 
     if dry_run:
@@ -1073,6 +1119,7 @@ def regenerate_plate(
             "dry_run": True,
             "book_dir": str(resolved_dir),
             "book_id": resolved_book_id,
+            "thinking_level": norm_thinking,
             "api_calls_planned": sum(1 for p in planned if p["action"] == "generate_nb3"),
             "estimated_cost_usd": est_cost,
             "plates": planned,
@@ -1091,11 +1138,14 @@ def regenerate_plate(
     if not spec.deterministic and active_client is None:
         active_client = make_genmedia_client()
 
+    usage_ledger = gemini_qa.UsageLedger()
     _generate_single_plate(
         plate_id,
         plates_dir,
         client=active_client,
         model_id=model_id,
+        thinking_level=norm_thinking,
+        usage_ledger=usage_ledger,
         sleep_fn=sleep_fn,
     )
 
@@ -1115,11 +1165,14 @@ def regenerate_plate(
         "dry_run": False,
         "book_dir": str(resolved_dir),
         "book_id": bible.book_id,
+        "thinking_level": norm_thinking,
         "visual_bible_path": str(saved_bible_path),
         "style_contact_sheet_path": str(sheet_path),
         "visual_bible_sha256": bible.visual_bible_sha256,
         "approved": bible.approved,
         "estimated_cost_usd": est_cost,
+        "actual_api_cost_usd": usage_ledger.total_cost_usd,
+        "usage_summary": usage_ledger.summary(),
     }
 
 
@@ -1214,6 +1267,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="With --init-book, regenerate all 4 plates even if already cached.",
     )
     parser.add_argument(
+        "--thinking-level",
+        choices=("minimal", "medium", "high"),
+        default=DEFAULT_NB3_THINKING_LEVEL,
+        help="NB3 reasoning depth for master style plates (default: medium).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Zero API calls; emit planned actions, prompts, and estimated cost.",
@@ -1289,6 +1348,7 @@ def main(argv: list[str] | None = None) -> int:
                 book_id=args.book_id,
                 force=args.force,
                 dry_run=args.dry_run,
+                thinking_level=args.thinking_level,
             )
         elif args.regenerate is not None:
             report = regenerate_plate(
@@ -1296,6 +1356,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.regenerate,
                 book_id=args.book_id,
                 dry_run=args.dry_run,
+                thinking_level=args.thinking_level,
             )
         else:
             report = approve_visual_bible(book_dir)

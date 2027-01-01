@@ -39,9 +39,11 @@ import re
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import wave
 from collections import deque
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1840,6 +1842,630 @@ def write_ffmetadata(title: str, chapters: list[ChapterMarker], path: Path) -> N
 
 
 # ---------------------------------------------------------------------------
+# Stage 4b: YouTube Publish Pack (`05_output/youtube_publish_pack.md`)
+# ---------------------------------------------------------------------------
+
+YOUTUBE_MIN_CHAPTER_S = 10.0
+YOUTUBE_FULL_LECTURE_MIN_S = 300.0
+YOUTUBE_MIN_CHAPTER_COUNT = 3
+YOUTUBE_MAX_TITLE_LEN = 100
+
+_YT_SPOKEN_NUM_PAT = (
+    r"(?:"
+    r"\d+"
+    r"|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+    r"(?:[-\s](?:one|two|three|four|five|six|seven|eight|nine))?"
+    r"|(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
+    r"|(?:one|two|three|four|five|six|seven|eight|nine)"
+    r")"
+)
+_YT_VOCAL_TAG_RE = re.compile(r"<(?:short pause|breath|chuckle)>", re.IGNORECASE)
+_YT_CHAPTER_PREFIX_RE = re.compile(
+    rf"^\s*(?:chapter\s+{_YT_SPOKEN_NUM_PAT}|ch\.?\s*\d+)\s*[:\-–—|]*\s*",
+    re.IGNORECASE,
+)
+_YT_CHAPTER_PAREN_RE = re.compile(
+    rf"\s*[\(\[]\s*(?:chapter\s+{_YT_SPOKEN_NUM_PAT}|ch\.?\s*\d+)\s*[\)\]]\s*",
+    re.IGNORECASE,
+)
+_YT_CHAPTER_INLINE_RE = re.compile(
+    rf"\b(?:chapter\s+{_YT_SPOKEN_NUM_PAT}|ch\.?\s*\d+)\b\s*[:\-–—|]*",
+    re.IGNORECASE,
+)
+_YT_LATEX_FRAC_RE = re.compile(r"\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
+_YT_LATEX_SQRT_RE = re.compile(r"\\sqrt\s*\{([^{}]*)\}")
+_YT_LATEX_WRAP_RE = re.compile(
+    r"\\(?:text|mathrm|mathbf|mathit|mathsf|mathcal|mathbb|operatorname|boldsymbol)\s*\{([^{}]*)\}"
+)
+_YT_LATEX_FORMAT_NOOP_RE = re.compile(
+    r"\\(?:left|right|big|Big|bigg|Bigg|quad|qquad|displaystyle|textstyle)\b"
+)
+_YT_LATEX_SYMBOL_MAP: dict[str, str] = {
+    "times": "×",
+    "cdot": "·",
+    "leq": "≤",
+    "le": "≤",
+    "geq": "≥",
+    "ge": "≥",
+    "neq": "≠",
+    "ne": "≠",
+    "approx": "≈",
+    "pm": "±",
+    "infty": "∞",
+    "to": "→",
+    "rightarrow": "→",
+    "leftarrow": "←",
+    "leftrightarrow": "↔",
+    "Rightarrow": "⇒",
+}
+_YT_LATEX_CMD_RE = re.compile(r"\\([A-Za-z]+)")
+_YT_SUPERSCRIPT_DIGITS: dict[str, str] = {
+    "0": "⁰",
+    "1": "¹",
+    "2": "²",
+    "3": "³",
+    "4": "⁴",
+    "5": "⁵",
+    "6": "⁶",
+    "7": "⁷",
+    "8": "⁸",
+    "9": "⁹",
+}
+
+
+def format_youtube_timestamp(start_ms: int, *, include_hours: bool = False) -> str:
+    """Format a millisecond offset as a YouTube chapter timestamp (``MM:SS`` or ``H:MM:SS``)."""
+    total_seconds = max(0, int(start_ms)) // 1000
+    if include_hours or total_seconds >= 3600:
+        hrs, rem = divmod(total_seconds, 3600)
+        mins, secs = divmod(rem, 60)
+        return f"{hrs}:{mins:02d}:{secs:02d}"
+    mins, secs = divmod(total_seconds, 60)
+    return f"{mins:02d}:{secs:02d}"
+
+
+def validate_youtube_chapters(
+    chapters: Sequence[ChapterMarker],
+    total_duration_s: float,
+) -> tuple[list[ChapterMarker], list[str]]:
+    """Validate YouTube chapter markers against YouTube Help 9884579 constraints.
+
+    Guarantees entry 0 starts at ``0 ms`` (``00:00``), preserves exact
+    ``ReconciledTimeline`` frame-aligned start times for all chapters, warns on
+    any chapter shorter than ``10.0s``, and warns when fewer than 3 chapters
+    exist on full lectures (``>= 300.0s``).
+    """
+    warnings: list[str] = []
+    total_ms = max(0, round(float(total_duration_s) * 1000))
+    include_hours = total_duration_s >= 3600.0 or any(ch.start_ms >= 3_600_000 for ch in chapters)
+
+    if not chapters:
+        warnings.append("No chapters provided; synthesized default 00:00 chapter.")
+        validated = [
+            ChapterMarker(
+                title="Introduction",
+                start_frame=0,
+                end_frame=0,
+                start_ms=0,
+                end_ms=total_ms,
+            )
+        ]
+    else:
+        validated = list(chapters)
+        first = validated[0]
+        if first.start_ms != 0 or first.start_frame != 0:
+            warnings.append(
+                f"YouTube chapters must start at 00:00; adjusted first chapter "
+                f"{first.title!r} start_ms from {first.start_ms} to 0."
+            )
+            validated[0] = ChapterMarker(
+                title=first.title,
+                start_frame=0,
+                end_frame=first.end_frame,
+                start_ms=0,
+                end_ms=first.end_ms,
+            )
+
+    for idx, ch in enumerate(validated):
+        if idx > 0 and ch.start_ms <= validated[idx - 1].start_ms:
+            warnings.append(
+                f"YouTube chapter {ch.title!r} start_ms ({ch.start_ms}) is not strictly "
+                f"after previous chapter start_ms ({validated[idx - 1].start_ms})."
+            )
+        if ch.end_ms > ch.start_ms:
+            dur_ms = ch.end_ms - ch.start_ms
+        elif idx + 1 < len(validated):
+            dur_ms = max(0, validated[idx + 1].start_ms - ch.start_ms)
+        else:
+            dur_ms = max(0, total_ms - ch.start_ms)
+        dur_s = dur_ms / 1000.0
+        if dur_s < YOUTUBE_MIN_CHAPTER_S:
+            ts = format_youtube_timestamp(ch.start_ms, include_hours=include_hours)
+            warnings.append(
+                f"YouTube chapter {ch.title!r} at {ts} is {dur_s:.1f}s "
+                f"(< {YOUTUBE_MIN_CHAPTER_S:.1f}s YouTube minimum chapter length)."
+            )
+
+    if (
+        total_duration_s >= YOUTUBE_FULL_LECTURE_MIN_S
+        and len(validated) < YOUTUBE_MIN_CHAPTER_COUNT
+    ):
+        warnings.append(
+            f"YouTube requires at least {YOUTUBE_MIN_CHAPTER_COUNT} chapters for seek-bar "
+            f"chapters; found {len(validated)} chapter(s) across {total_duration_s:.1f}s lecture."
+        )
+
+    return validated, warnings
+
+
+def _strip_raw_latex(text: str) -> str:
+    """Convert any raw LaTeX/math syntax into clean plain prose for YouTube metadata."""
+    cleaned = text.replace("$$", "").replace("$", "")
+    # Unwrap \text{...}, \mathrm{...}, \frac{a}{b}, \sqrt{x} iteratively for simple nesting
+    for _ in range(3):
+        cleaned = _YT_LATEX_WRAP_RE.sub(r"\1", cleaned)
+        cleaned = _YT_LATEX_FRAC_RE.sub(r"(\1) / (\2)", cleaned)
+        cleaned = _YT_LATEX_SQRT_RE.sub(r"sqrt(\1)", cleaned)
+    cleaned = _YT_LATEX_FORMAT_NOOP_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\\[,;:! ]", " ", cleaned)
+
+    def _replace_cmd(match: re.Match[str]) -> str:
+        cmd = match.group(1)
+        return _YT_LATEX_SYMBOL_MAP.get(cmd, cmd)
+
+    cleaned = _YT_LATEX_CMD_RE.sub(_replace_cmd, cleaned)
+    cleaned = cleaned.replace("\\", "")
+    # Clean superscripts and subscripts before removing braces
+    cleaned = re.sub(
+        r"\^\{?([0-9])\}?",
+        lambda m: _YT_SUPERSCRIPT_DIGITS.get(m.group(1), m.group(1)),
+        cleaned,
+    )
+    cleaned = re.sub(r"\^\{?([A-Za-z0-9+-]+)\}?", r" to the \1", cleaned)
+    cleaned = re.sub(r"([A-Za-z])_\{?([0-9]+)\}?", r"\1\2", cleaned)
+    cleaned = re.sub(r"([A-Za-z])_\{?([A-Za-z][A-Za-z0-9]*)\}?", r"\1 \2", cleaned)
+    cleaned = cleaned.replace("{", "").replace("}", "").replace("^", "").replace("_", " ")
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned
+
+
+def _sanitize_standalone_text(text: str) -> str:
+    """Strip anchor/vocal tags, raw LaTeX, and ``Chapter N`` / ``Ch. N`` leaks."""
+    cleaned = schemas.strip_anchor_tags(text)
+    cleaned = _YT_VOCAL_TAG_RE.sub(" ", cleaned)
+    cleaned = _strip_raw_latex(cleaned)
+    cleaned = _YT_CHAPTER_PAREN_RE.sub(" ", cleaned)
+    cleaned = _YT_CHAPTER_PREFIX_RE.sub("", cleaned)
+    cleaned = _YT_CHAPTER_INLINE_RE.sub("", cleaned)
+    cleaned = re.sub(r"[\r\n]+", " ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    cleaned = cleaned.strip(" :-–—|")
+    return cleaned
+
+
+def _truncate_youtube_title(title: str, max_len: int = YOUTUBE_MAX_TITLE_LEN) -> str:
+    text = re.sub(r"\s{2,}", " ", title).strip()
+    if len(text) <= max_len:
+        return text
+    cut = text[: max_len - 1].rsplit(" ", 1)[0].rstrip(" :-–—,;")
+    return f"{cut}…" if cut else text[: max_len - 1] + "…"
+
+
+def _extract_youtube_key_concepts(storyboard: schemas.DirectorStoryboard) -> list[str]:
+    """Collect deduplicated plain-text key concepts with zero raw LaTeX."""
+    seen: set[str] = set()
+    concepts: list[str] = []
+
+    def _push(raw: str) -> None:
+        item = _sanitize_standalone_text(raw)
+        key = item.lower()
+        if item and key not in seen:
+            seen.add(key)
+            concepts.append(item)
+
+    for scene in storyboard.scenes:
+        for term in scene.new_technical_terms:
+            _push(term)
+    for entry in storyboard.symbol_palette.values():
+        meaning = _sanitize_standalone_text(entry.meaning)
+        spoken = _sanitize_standalone_text(entry.spoken_as)
+        if meaning and spoken and spoken.lower() not in meaning.lower():
+            _push(f"{meaning} ({spoken})")
+        elif meaning:
+            _push(meaning)
+        elif spoken:
+            _push(spoken)
+    if not concepts:
+        for scene in storyboard.scenes:
+            _push(scene.title)
+    return concepts[:10]
+
+
+def _build_youtube_title_candidates(
+    core_title: str,
+    key_concepts: Sequence[str],
+    running_example: str,
+) -> list[str]:
+    """Build 3 distinct standalone YouTube-safe title candidates (zero ``Chapter N`` leaks)."""
+    lead_concept = next(
+        (c for c in key_concepts if c.lower() not in core_title.lower()),
+        key_concepts[0] if key_concepts else "",
+    )
+    second_concept = next(
+        (c for c in key_concepts if c != lead_concept and c.lower() not in core_title.lower()),
+        "",
+    )
+
+    raw_candidates: list[str] = []
+    if lead_concept and len(core_title) + len(lead_concept) + 22 <= YOUTUBE_MAX_TITLE_LEN:
+        raw_candidates.append(f"{core_title}: {lead_concept} Explained Visually")
+    else:
+        raw_candidates.append(f"{core_title} — Visual Intuition")
+
+    if lead_concept and second_concept:
+        raw_candidates.append(f"How {lead_concept} & {second_concept} Really Work")
+    elif lead_concept:
+        raw_candidates.append(f"Why {lead_concept} Matters in {core_title}")
+    else:
+        raw_candidates.append(f"Understanding {core_title} from First Principles")
+
+    if (
+        running_example
+        and len(running_example) <= 45
+        and running_example.lower() not in core_title.lower()
+    ):
+        raw_candidates.append(f"{core_title} Explained Through {running_example}")
+    else:
+        raw_candidates.append(f"The Visual Intuition Behind {core_title}")
+
+    fallbacks = [
+        f"{core_title} — Visual Deep Dive",
+        f"Building Intuition for {core_title}",
+        f"{core_title}: Step-by-Step Visual Breakdown",
+    ]
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for raw in [*raw_candidates, *fallbacks]:
+        clean = _truncate_youtube_title(_sanitize_standalone_text(raw))
+        if clean and clean.lower() not in seen:
+            seen.add(clean.lower())
+            candidates.append(clean)
+        if len(candidates) == 3:
+            break
+    return candidates
+
+
+def _extract_first_pause_and_ponder(
+    storyboard: schemas.DirectorStoryboard,
+    timeline: ReconciledTimeline,
+    *,
+    include_hours: bool,
+) -> tuple[str | None, str | None]:
+    """Return ``(clean_prompt, timestamp_str)`` for the first ``pause_and_ponder=True`` beat."""
+    beat_time_ms: dict[str, int] = {}
+    for rs in timeline.scenes:
+        for rb in rs.beats:
+            beat_time_ms[rb.beat_id] = max(
+                0, round((rs.global_start_s + rb.effective_timeline_start_s) * 1000)
+            )
+
+    for scene in storyboard.scenes:
+        for beat in scene.beats:
+            if beat.audio_track.pause_and_ponder:
+                raw_text = beat.audio_track.caption_text.strip() or beat.audio_track.spoken_text
+                prompt = _sanitize_standalone_text(raw_text)
+                if prompt:
+                    ts_ms = beat_time_ms.get(beat.beat_id)
+                    ts_str = (
+                        format_youtube_timestamp(ts_ms, include_hours=include_hours)
+                        if ts_ms is not None
+                        else None
+                    )
+                    return prompt, ts_str
+    return None, None
+
+
+def _write_text_atomic(path: Path, content: str) -> Path:
+    """Atomically write UTF-8 text to ``path`` via tmp file + ``fsync`` + ``os.replace``."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if content and not content.endswith("\n"):
+        content += "\n"
+    tmp_path = target.with_name(f"{target.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def _load_book_attribution(
+    workspace: Path,
+    storyboard: schemas.DirectorStoryboard,
+) -> dict[str, str] | None:
+    """Resolve optional book/author attribution from ``book_memory.json`` or ``chapter_knowledge.json``."""
+    attribution: dict[str, str] = {}
+
+    book_memory_candidates: list[Path] = []
+    proj_path = workspace / "project.json"
+    if proj_path.is_file():
+        try:
+            proj = schemas.load_project_manifest(proj_path)
+            book_memory_candidates.append((workspace / proj.book_memory_path).resolve())
+        except (OSError, ValueError, ValidationError):
+            pass
+    default_bm = (workspace.parent / "book_memory.json").resolve()
+    if default_bm not in book_memory_candidates:
+        book_memory_candidates.append(default_bm)
+
+    for bm_path in book_memory_candidates:
+        if not bm_path.is_file():
+            continue
+        try:
+            bm = schemas.load_book_memory(bm_path)
+            if bm.book_title.strip():
+                attribution["book_title"] = bm.book_title.strip()
+            if bm.authors:
+                attribution["authors"] = ", ".join(a.strip() for a in bm.authors if a.strip())
+            break
+        except (OSError, ValueError, ValidationError):
+            continue
+
+    if "book_title" not in attribution:
+        ck_path = workspace / "01_ingested" / "chapter_knowledge.json"
+        if ck_path.is_file():
+            try:
+                ck_data = json.loads(ck_path.read_text(encoding="utf-8"))
+                bt = str(ck_data.get("book_title") or "").strip()
+                if bt:
+                    attribution["book_title"] = bt
+            except (OSError, ValueError, json.JSONDecodeError):
+                pass
+
+    return attribution or None
+
+
+def write_youtube_publish_pack(
+    storyboard: schemas.DirectorStoryboard,
+    timeline: ReconciledTimeline,
+    chapters: Sequence[ChapterMarker],
+    path: Path,
+    *,
+    quality: Literal["final", "draft"] = "final",
+    book_attribution: Mapping[str, str] | None = None,
+    loudness_info: Mapping[str, Any] | None = None,
+) -> Path:
+    """Atomically write ``05_output/youtube_publish_pack.md`` with YouTube-ready chapters & metadata."""
+    validated_chapters, chapter_warnings = validate_youtube_chapters(
+        chapters, timeline.total_duration_s
+    )
+    include_hours = timeline.total_duration_s >= 3600.0 or any(
+        ch.start_ms >= 3_600_000 for ch in validated_chapters
+    )
+
+    core_title = _sanitize_standalone_text(storyboard.title)
+    if not core_title:
+        for scene in storyboard.scenes:
+            candidate = _sanitize_standalone_text(scene.title)
+            if candidate:
+                core_title = candidate
+                break
+    if not core_title:
+        core_title = "Visual Concept Explainer"
+
+    running_example = _sanitize_standalone_text(storyboard.running_example)
+    key_concepts = _extract_youtube_key_concepts(storyboard)
+    title_candidates = _build_youtube_title_candidates(core_title, key_concepts, running_example)
+
+    # Opening 2-sentence standalone hook summary
+    if running_example:
+        if running_example[-1] in ".!?":
+            hook_s1 = (
+                f"{running_example} This visual lecture unpacks {core_title} from first principles."
+            )
+        else:
+            hook_s1 = (
+                f"Starting with {running_example}, this visual lecture builds intuition for "
+                f"{core_title} from the ground up."
+            )
+    else:
+        hook_s1 = (
+            f"This visual lecture builds deep intuition for {core_title} from first principles."
+        )
+
+    if key_concepts:
+        preview_concepts = ", ".join(key_concepts[:3])
+        hook_s2 = (
+            f"Step by step, we connect concrete examples to the core ideas behind "
+            f"{preview_concepts}."
+        )
+    else:
+        hook_s2 = (
+            "Step by step, we move from a concrete puzzle to clear visual intuition and formalism."
+        )
+
+    chapter_lines = [
+        f"{format_youtube_timestamp(ch.start_ms, include_hours=include_hours)} "
+        f"{' '.join(ch.title.split())}"
+        for ch in validated_chapters
+    ]
+    concept_lines = [f"- {concept}" for concept in key_concepts] or [f"- {core_title}"]
+
+    # Source Attribution block (the ONLY permitted location for book/author credit)
+    attr_lines: list[str] = []
+    if book_attribution:
+        book_title = (
+            book_attribution.get("book_title")
+            or book_attribution.get("title")
+            or book_attribution.get("book")
+            or ""
+        ).strip()
+        authors = (book_attribution.get("authors") or book_attribution.get("author") or "").strip()
+        publisher = (book_attribution.get("publisher") or "").strip()
+        year = (book_attribution.get("year") or "").strip()
+        url = (book_attribution.get("url") or "").strip()
+        note = (book_attribution.get("note") or "").strip()
+
+        if book_title and authors:
+            line = f'Adapted from concepts in "{book_title}" by {authors}.'
+        elif book_title:
+            line = f'Adapted from concepts in "{book_title}".'
+        elif authors:
+            line = f"Adapted from source material by {authors}."
+        else:
+            line = f"Adapted from source material in `{storyboard.book_id}`."
+        attr_lines.append(line)
+        pub_parts = [p for p in (publisher, year) if p]
+        if pub_parts:
+            attr_lines.append(f"Publication: {', '.join(pub_parts)}")
+        if url:
+            attr_lines.append(f"Reference: {url}")
+        if note:
+            attr_lines.append(note)
+        known_keys = {
+            "book_title",
+            "title",
+            "book",
+            "authors",
+            "author",
+            "publisher",
+            "year",
+            "url",
+            "note",
+        }
+        for k, v in book_attribution.items():
+            if k not in known_keys and str(v).strip():
+                attr_lines.append(f"{k}: {str(v).strip()}")
+    else:
+        attr_lines.append(
+            f"Adapted from source material in `{storyboard.book_id}` "
+            "(add book title, author(s), and publisher link here before publishing)."
+        )
+
+    description_lines = [
+        f"{hook_s1} {hook_s2}",
+        "",
+        "Chapters:",
+        *chapter_lines,
+        "",
+        "Key Concepts:",
+        *concept_lines,
+        "",
+        "Source Attribution:",
+        *attr_lines,
+        "",
+        "<!-- CTL_SPEC3_EXPLORABLE_LINK -->",
+        "<!-- CTL_SPEC3_SHORTS_LINKS -->",
+    ]
+
+    # Pinned Comment Draft from first pause_and_ponder=True beat
+    ponder_prompt, ponder_ts = _extract_first_pause_and_ponder(
+        storyboard, timeline, include_hours=include_hours
+    )
+    if ponder_prompt:
+        ts_prefix = f"Pause & Ponder ({ponder_ts}): " if ponder_ts else "Pause & Ponder: "
+        pinned_comment = (
+            f"{ts_prefix}{ponder_prompt}\n"
+            "Drop your prediction or reasoning in the replies before jumping ahead!"
+        )
+    else:
+        pinned_comment = (
+            f"Which visual step or intuition clicked most for you in this breakdown of "
+            f"{core_title}? Share your questions or edge cases below!"
+        )
+
+    # Upload Verification Checklist metadata
+    total_dur_fmt = format_youtube_timestamp(
+        round(timeline.total_duration_s * 1000), include_hours=include_hours
+    )
+    zero_ts = format_youtube_timestamp(0, include_hours=include_hours)
+    quality_note = (
+        "final (1080p30 — release candidate)"
+        if quality == "final"
+        else "draft (480p15 — preview only; re-assemble with --quality final before uploading)"
+    )
+
+    lufs_summary = "Target -14.0 LUFS / -1.0 dBTP (verify with two-pass loudnorm in final mode)"
+    if loudness_info:
+        mode = str(loudness_info.get("mode") or "")
+        pass2 = loudness_info.get("pass2")
+        target_lufs_val = loudness_info.get("target_lufs")
+        target_tp_val = loudness_info.get("target_tp")
+        if isinstance(pass2, Mapping) and "output_i" in pass2:
+            out_i = pass2.get("output_i")
+            out_tp = pass2.get("output_tp", target_tp_val)
+            lufs_summary = f"Measured {out_i} LUFS / {out_tp} dBTP ({mode})"
+        elif target_lufs_val is not None:
+            lufs_summary = f"Target {target_lufs_val} LUFS / {target_tp_val} dBTP ({mode})"
+
+    chapters_status = (
+        f"{len(validated_chapters)} chapter(s), starts at `{zero_ts}`, 0 warnings"
+        if not chapter_warnings
+        else f"{len(validated_chapters)} chapter(s), starts at `{zero_ts}`, "
+        f"{len(chapter_warnings)} warning(s) — review warnings above"
+    )
+    duration_line = (
+        f"> **Total Duration:** `{total_dur_fmt}` ({timeline.total_duration_s:.2f}s, "
+        f"{timeline.total_frames} frames @ {timeline.fps} fps)"
+    )
+
+    md_lines: list[str] = [
+        f"# YouTube Publish Pack — {core_title}",
+        "",
+        f"> **Render Quality:** `{quality}` — {quality_note}",
+        duration_line,
+        "",
+        "## 1. Title Candidates",
+        "",
+        *(f"{idx}. {cand}" for idx, cand in enumerate(title_candidates, start=1)),
+        "",
+        "## 2. Copy-Paste YouTube Description",
+        "",
+        "```text",
+        *description_lines,
+        "```",
+        "",
+    ]
+
+    if chapter_warnings:
+        md_lines.extend(
+            [
+                "### YouTube Chapter Warnings",
+                "",
+                *(f"- {w}" for w in chapter_warnings),
+                "",
+            ]
+        )
+
+    md_lines.extend(
+        [
+            "## 3. Pinned Comment Draft",
+            "",
+            "```text",
+            pinned_comment,
+            "```",
+            "",
+            "## 4. Upload Verification Checklist",
+            "",
+            f"- [ ] **Quality:** `{quality}` (`05_output/lecture_{quality}.mp4`)",
+            f"- [ ] **Duration:** `{total_dur_fmt}` ({timeline.total_duration_s:.2f}s)",
+            f"- [ ] **Audio Loudness (LUFS):** {lufs_summary}",
+            "- [ ] **Caption Sidecars:** Upload `05_output/captions.vtt` (or `05_output/captions.srt`) in YouTube Studio Subtitles",
+            f"- [ ] **YouTube Chapters:** {chapters_status}",
+            "- [ ] **Standalone Audio Check:** Confirm zero spoken/visual book, chapter, page, or study-sheet leaks; keep attribution strictly in the Source Attribution block above",
+            "",
+        ]
+    )
+
+    return _write_text_atomic(Path(path), "\n".join(md_lines))
+
+
+# ---------------------------------------------------------------------------
 # Stage 5: Stream Parity Gate, Lossless `-c:v copy` Concat & Post-Mux Verify
 # ---------------------------------------------------------------------------
 
@@ -2295,6 +2921,7 @@ def assemble_lecture(
     srt_path = out_dir / "captions.srt"
     vtt_path = out_dir / "captions.vtt"
     ffmeta_path = out_dir / "chapters.ffmetadata"
+    publish_pack_path = out_dir / "youtube_publish_pack.md"
     report_path = out_dir / "assembly_report.json"
 
     cues = build_caption_cues(timeline)
@@ -2370,9 +2997,18 @@ def assemble_lecture(
         fast_draft=(fast_draft and quality == "draft"),
     )
 
-    # Stage 4: Captions & FFMETADATA1 chapters
+    # Stage 4: Captions, FFMETADATA1 chapters & YouTube Publish Pack
     write_captions(cues, srt_path, vtt_path)
     write_ffmetadata(storyboard.title, chapters, ffmeta_path)
+    write_youtube_publish_pack(
+        storyboard,
+        timeline,
+        chapters,
+        publish_pack_path,
+        quality=quality,
+        book_attribution=_load_book_attribution(workspace, storyboard),
+        loudness_info=loudness_info,
+    )
 
     # Stage 5: Stream parity gate -> atomic mux to tmp -> verify -> os.replace
     tmp_mp4 = output_mp4_path.with_name(f"{output_mp4_path.stem}.tmp.{os.getpid()}.mp4")
@@ -2406,6 +3042,9 @@ def assemble_lecture(
         "captions_srt": srt_path.resolve().relative_to(workspace.resolve()).as_posix(),
         "captions_vtt": vtt_path.resolve().relative_to(workspace.resolve()).as_posix(),
         "chapters_ffmetadata": ffmeta_path.resolve().relative_to(workspace.resolve()).as_posix(),
+        "youtube_publish_pack": publish_pack_path.resolve()
+        .relative_to(workspace.resolve())
+        .as_posix(),
         "used_stream_copy": used_stream_copy,
         "fallback_reasons": fallback_reasons,
         "use_soxr": use_soxr,

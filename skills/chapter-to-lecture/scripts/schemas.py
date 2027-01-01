@@ -127,6 +127,7 @@ VisualModality = Literal[
     "manim_figure_overlay",
     "manim_editorial",
     "manim_motion",
+    "web_scene",
 ]
 
 ActName = Literal[
@@ -166,6 +167,11 @@ HtmlCardTemplate = Literal[
 HtmlMotionTemplate = Literal[
     "act_stinger",
     "animated_code_diff",
+    "act_stinger_v2",
+    "world_3d_orbit",
+    "data_morph_katex",
+    "terminal_notebook_replay",
+    "trace_stream_panel",
 ]
 
 AssetProducer = Literal[
@@ -193,6 +199,52 @@ VisualBiblePlateId = Literal[
     "ref_metaphor_object",
     "ref_human_silhouette",
     "ref_backdrop_texture",
+]
+
+# --- V5 Seam A Closed Literals ---
+
+ShotType = Literal[
+    "FULL_BLEED_DIORAMA",
+    "PARALLAX_PUSH",
+    "RACK_FOCUS_DETAIL",
+    "CONCRETE_TO_SYMBOL_MORPH",
+    "LIVE_PARAM_EXPLORER",
+    "KINETIC_TYPO_BEAT",
+    "THREE_D_ORBIT",
+    "SPLIT_STAGE_COMPARE",
+]
+
+TransitionIn = Literal[
+    "carry_morph",
+    "spatial_pan",
+    "dolly_through",
+    "match_cut",
+    "rack_handoff",
+    "beat_cut",
+    "fade_clear",
+]
+
+CameraMove = Literal[
+    "static",
+    "micro_drift",
+    "dolly_push",
+    "dolly_pull",
+    "lateral_pan",
+    "parallax_push",
+    "orbit_3d",
+]
+
+HudHeaderMode = Literal["shown", "auto_hide", "hidden"]
+
+SceneEngine = Literal["manim", "web"]
+
+WebSceneArchetype = Literal[
+    "world_3d_orbit",
+    "data_morph_katex",
+    "terminal_notebook_replay",
+    "trace_stream_panel",
+    "act_stinger_v2",
+    "custom",
 ]
 
 
@@ -229,6 +281,9 @@ class ProjectConfig(StrictModel):
     enable_bloom: bool = False
     enable_sfx: bool = True
     scene_edge_fade_s: float = Field(0.30, ge=0.0, le=1.0)
+    # --- V5 additions (Seam A — all defaulted for 100% v1.0-v4 compatibility) ---
+    web_scene_workers: int = Field(4, ge=1, le=8)
+    enable_web_gate_c: bool = True
 
 
 class CheckpointState(StrictModel):
@@ -307,7 +362,7 @@ class SceneManifestEntry(StrictModel):
     audio_manifest_hash: Sha256Str | None = None
     assets: dict[str, AssetCacheRecord] = Field(default_factory=dict)
     assets_bundle_hash: Sha256Str | None = None
-    code_path: str  # "04_scenes/<scene_id>/scene.py"
+    code_path: str  # "04_scenes/<scene_id>/scene.py" or "04_scenes/<scene_id>/scene.html"
     code_hash: Sha256Str | None = None
     render_input_hash: Sha256Str | None = None
     draft_mp4_path: str | None = None
@@ -319,6 +374,8 @@ class SceneManifestEntry(StrictModel):
     geometry_passed: bool = False
     vlm_qa_passed: bool = False
     qa_attempts: int = 0
+    # --- V5 additions (Seam A — defaulted for 100% v1.0-v4 compatibility) ---
+    scene_engine: SceneEngine = "manim"
 
 
 class TelemetrySummary(StrictModel):
@@ -331,6 +388,11 @@ class TelemetrySummary(StrictModel):
     genmedia_vlm_qa_calls: int = 0
     genmedia_estimated_usd: float = 0.0
     estimated_api_cost_usd: float = 0.0
+    # --- V5 additions (2027 NB3 & Seam C QA telemetry — all defaulted) ---
+    nb3_thought_tokens: int = 0
+    decision_qa_calls: int = 0
+    helium_qa_calls: int = 0
+    genmedia_actual_usd: float | None = None
 
 
 class ProjectManifest(StrictModel):
@@ -804,6 +866,13 @@ class VisualEvent(StrictModel):
     duration_hint_sec: float | None = Field(None, ge=0.0, le=15.0)
 
 
+class WordCueSpec(StrictModel):
+    word: str = Field(..., min_length=1)
+    occurrence: int = Field(1, ge=1)
+    action: str = Field(..., min_length=1)
+    offset_s: float = Field(0.0, ge=-1.0, le=2.0)
+
+
 class BeatVisualTrack(StrictModel):
     layout_zones: LayoutZones = Field(default_factory=LayoutZones)
     on_screen_text_max_words: int = Field(..., ge=0, le=25)
@@ -811,6 +880,18 @@ class BeatVisualTrack(StrictModel):
     display_latex: list[DisplayEquationRef] = Field(default_factory=list)
     asset_refs: list[str] = Field(default_factory=list)
     visual_events: list[VisualEvent] = Field(..., min_length=1)
+    # --- V5 Motion Grammar (Seam A — all defaulted for v1.0-v4 compatibility) ---
+    shot_type: ShotType | None = None
+    transition_in: TransitionIn | None = None
+    camera_move: CameraMove | None = None
+    carry_objects: list[str] = Field(default_factory=list)
+    hud_header_mode: HudHeaderMode | None = None
+    word_cues: list[WordCueSpec] = Field(default_factory=list)
+    # --- Seam A Forward Slots (Spec 2 & Spec 3) ---
+    experiment_ref: str | None = None
+    world_state_ref: str | None = None
+    short_clip_eligible: bool = False
+    explorable_widget: str | None = None
 
 
 class StoryboardBeat(StrictModel):
@@ -839,6 +920,14 @@ class StoryboardScene(StrictModel):
     assets: list[AssetSpec] = Field(default_factory=list)
     audio_manifest_ref: str
     beats: list[StoryboardBeat] = Field(..., min_length=1)
+    # --- V5 Engine & Seam A Forward Slots (all defaulted for v1.0-v4 compatibility) ---
+    scene_engine: SceneEngine = "manim"
+    web_scene_template: WebSceneArchetype | str | None = None
+    web_scene_spec: dict[str, Any] | None = None
+    experiment_ref: str | None = None
+    world_state_ref: str | None = None
+    short_clip_eligible: bool = False
+    explorable_widget: str | None = None
 
 
 OmittedReason = Literal[
@@ -1520,6 +1609,8 @@ def compute_asset_spec_hash(
     fonts_sha256: str | None = None,
     visual_bible_sha256: str = "",
     saturation_boost: float | None = None,
+    tokens_sha256: str | None = None,
+    vendor_sha256: str | None = None,
 ) -> str:
     """Node N3c (`asset(s, a)`): canonical hash over asset spec, template, palette & fonts."""
     data = asset.model_dump(mode="json") if isinstance(asset, BaseModel) else dict(asset)
@@ -1545,6 +1636,10 @@ def compute_asset_spec_hash(
         payload["visual_bible_sha256"] = visual_bible_sha256
     if saturation_boost is not None:
         payload["saturation_boost"] = round(float(saturation_boost), 4)
+    if tokens_sha256:
+        payload["tokens_sha256"] = tokens_sha256
+    if vendor_sha256:
+        payload["vendor_sha256"] = vendor_sha256
     return canonical_sha256(payload)
 
 
@@ -1573,8 +1668,14 @@ def compute_render_input_hash(
     enable_bloom: bool | None = None,
     scene_edge_fade_s: float | tuple[float, float] | None = None,
     video_overlays_sha256: str | None = None,
+    scene_engine: SceneEngine | None = None,
+    web_kit_sha256: str | None = None,
+    tokens_sha256: str | None = None,
+    data_payload_sha256: str | None = None,
 ) -> str:
     """Node N4 (`render(s)`): canonical hash over code, audio manifest, assets & render config."""
+    if scene_engine is not None and scene_engine not in ("manim", "web"):
+        raise ValueError(f"Unsupported scene_engine: {scene_engine!r}")
     render_cfg: dict[str, Any] = {
         "fps": int(fps),
         "resolution": [int(resolution[0]), int(resolution[1])],
@@ -1601,6 +1702,8 @@ def compute_render_input_hash(
             )
         else:
             render_cfg["scene_edge_fade_s"] = round(float(scene_edge_fade_s), 4)
+    if scene_engine == "web":
+        render_cfg["scene_engine"] = "web"
 
     payload: dict[str, Any] = {
         "code": code_sha256,
@@ -1611,6 +1714,12 @@ def compute_render_input_hash(
     }
     if video_overlays_sha256 is not None:
         payload["video_overlays"] = video_overlays_sha256
+    if web_kit_sha256 is not None:
+        payload["web_kit_sha256"] = web_kit_sha256
+    if tokens_sha256 is not None:
+        payload["tokens_sha256"] = tokens_sha256
+    if data_payload_sha256 is not None:
+        payload["data_payload_sha256"] = data_payload_sha256
     return canonical_sha256(payload)
 
 

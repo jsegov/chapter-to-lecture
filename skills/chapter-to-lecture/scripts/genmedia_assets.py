@@ -1,16 +1,19 @@
 """Native ``gemini-nano-banana-3`` GenMedia producer, 5-stage unification baker & Gate B.5 QA.
 
-Imported by ``render_assets.py`` for V4 ``editorial_standard`` assets
+Imported by ``render_assets.py`` for V4/V5 ``editorial_standard`` assets
 (``producer in ("editorial_plate", "icon_emblem")``).
 
 Key responsibilities:
-  1. Verified ``google-genai==3.12.0`` Interactions API client (``v1beta``, ``timeout=300_000``):
+  1. Verified ``google-genai>=3.0`` (``3.12.0``) ``v1beta`` NB3 client (``timeout=300_000``):
      - Single-plate RGBA cutouts & opaque plates (``layers == 1``), including custom ``WIDTHxHEIGHT``
        via ``generation_config.image_config.image_size``.
-     - Pixel-registered multi-layer decomposition (``layers in (2, 3)``) omitting ``background``
-       and iterating ``interaction.steps`` to extract every layer PNG + alpha-composited preview.
+     - Pixel-registered multi-layer decomposition (``layers in range(1, 7)`` / ``MAX_NB3_LAYERS = 6``)
+       omitting ``background`` and iterating ``interaction.steps`` to extract every layer PNG +
+       alpha-composited preview.
      - Book Visual Bible reference injection (``<= 14`` ref limit), strict zero-text negative
-       clause, ``thinking_level="high"``, and ``--batch`` 50%-off ``service_tier="flex"``.
+       clause, default ``thinking_level="medium"``, hard ban on ``service_tier="flex"`` for NB3,
+       and stateless ``generateContent`` JSONL Batch API helpers (50% off).
+     - Real post-call modality-split billing via ``gemini_qa.extract_usage_telemetry()``.
   2. 5-stage deterministic unification baker (``postprocess_genmedia_plate``, pure Pillow + NumPy):
      - Stage 1: Opaque dark-floor toe (``RGB < 14 -> #06090F``) + 44px feathered edge vignette
        (``#080C14``), OR RGBA micro-alpha fringe cleanup (``alpha < 8 -> 0``) + matte de-fringing.
@@ -20,9 +23,10 @@ Key responsibilities:
      - Stage 4: Dynamic saturation pre-compensation (``1.0 / saturation_boost``).
      - Stage 5: Tight non-empty alpha bounding box (``alpha >= 16``) as ``NormalizedBox``.
   3. Gate B.5 automated cohesion QA & clean fallback (``run_gate_b5_qa``):
-     - Free deterministic NumPy telemetry short-circuit first.
-     - Fast ``gemini-3.8-flash`` zero-text OCR check + side-by-side VLM cohesion rubric against
-       ``style_contact_sheet.png`` (``>= 4.0 / 5.0`` + BAS/DSG/GQM binary checks).
+     - Stage 1: Free deterministic NumPy telemetry short-circuit (``$0.00``).
+     - Stage 2: Fast zero-output ``gemini-decision-2`` 7-question typed triage auto-accept path.
+     - Stage 3: Selective ``gemini-helium`` (``thinking_level="low"``) OCR token extraction &
+       side-by-side VLM cohesion rubric escalation only on failure / low confidence.
      - Up to 2 targeted retries; clean ``fallback_used=True`` sentinel on exhaustion, missing
        ``GEMINI_API_KEY``, ``--no-genmedia``, or ``visual_tier == "deterministic_pro"``.
 """
@@ -44,7 +48,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from PIL import Image
@@ -54,6 +58,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import gemini_qa
 import schemas
 import visual_bible as visual_bible_mod
 
@@ -63,24 +68,25 @@ logger = logging.getLogger(__name__)
 # Constants, Pricing & Locked Aesthetic Parameters
 # ---------------------------------------------------------------------------
 
-GENMEDIA_MODEL = "gemini-nano-banana-3"
-VLM_QA_MODEL = "gemini-3.8-flash"
+GENMEDIA_MODEL = gemini_qa.GEMINI_NB3_MODEL
+VLM_QA_MODEL = gemini_qa.GEMINI_CRITIC_MODEL
+DECISION_QA_MODEL = gemini_qa.GEMINI_DECISION_MODEL
 GENMEDIA_TIMEOUT_MS = 300_000
 MAX_NB3_REFERENCE_IMAGES = 14
+MAX_NB3_LAYERS = 6
+
+DEFAULT_NB3_THINKING_LEVEL: Literal["minimal", "medium", "high"] = "medium"
+VALID_NB3_THINKING_LEVELS: frozenset[str] = frozenset({"minimal", "medium", "high"})
 
 BANNED_NB3_PARAMS: frozenset[str] = frozenset({"seed", "temperature", "top_p", "top_k"})
 STANDARD_NB3_IMAGE_SIZES: frozenset[str] = frozenset({"512", "1K", "2K", "4K", "8K"})
 _CUSTOM_SIZE_RE = re.compile(r"^\d+x\d+$", re.IGNORECASE)
 
-NB3_IMAGE_COST_USD: dict[str, float] = {
-    "512": 0.0168,
-    "1K": 0.0336,
-    "2K": 0.0504,
-    "4K": 0.1134,
-    "8K": 0.3402,
-}
-NB3_THINKING_OVERHEAD_USD = 0.010
-VLM_QA_CALL_COST_USD = 0.002
+NB3_IMAGE_COST_USD: dict[str, float] = dict(gemini_qa.NB3_IMAGE_COST_USD)
+NB3_THINKING_ESTIMATE_USD: dict[str, float] = dict(gemini_qa.NB3_THINKING_ESTIMATE_USD)
+NB3_THINKING_OVERHEAD_USD = 0.018
+DECISION_QA_CALL_COST_USD = gemini_qa.DECISION_FALLBACK_COST_USD
+VLM_QA_CALL_COST_USD = gemini_qa.CRITIC_FALLBACK_COST_USD
 
 # Canonical 6 _C accent target hues in degrees [0, 360):
 # coral #FC6255, amber #FFFF00, emerald #83C167, teal #5CD0B3, cyan #58C4DD, purple #9A72AC
@@ -97,7 +103,7 @@ STRICT_ZERO_TEXT_CLAUSE = (
     "zero captions, zero logos, zero watermarks."
 )
 
-# Gate B.5 thresholds (locked to V4 Tier 2 spec)
+# Gate B.5 thresholds (locked to V4/V5 Tier 2 spec)
 GATE_B5_POST_GAMUT_MIN = 0.82
 GATE_B5_PRE_GAMUT_MIN = 0.65
 GATE_B5_PRE_LUMA_MAX = 0.62
@@ -107,6 +113,13 @@ GATE_B5_BLACK_FLOOR_MAX = 0.045
 GATE_B5_RGBA_OPAQUE_MIN = 0.02
 GATE_B5_RGBA_OPAQUE_MAX = 0.92
 GATE_B5_COHESION_MIN = 4.0
+
+# Gate B.5 Stage 2 `gemini-decision-2` auto-accept fast-path thresholds (Spec 1 §2.3)
+DECISION_TEXT_NOUL_MAX = 0.20
+DECISION_TEXT_CONF_MIN = 0.80
+DECISION_BINARY_NOUL_MIN = 0.75
+DECISION_BINARY_CONF_MIN = 0.70
+DECISION_COHESION_SCORE_MIN = GATE_B5_COHESION_MIN
 
 _COHESION_BINARY_FLAGS: tuple[str, ...] = (
     "bas_obsidian_palette_match",
@@ -151,14 +164,14 @@ class BakerTelemetry:
 
 
 class OcrHygieneResult(BaseModel):
-    """Strict structured response for Gate B.5 Check 1 (zero-text OCR hygiene)."""
+    """Strict structured response for Gate B.5 OCR hygiene audit."""
 
     has_text: bool = False
     detected_tokens: list[str] = Field(default_factory=list)
 
 
 class CohesionAuditResult(BaseModel):
-    """Strict structured response for Gate B.5 Check 3 (side-by-side VLM cohesion)."""
+    """Strict structured response for Gate B.5 side-by-side VLM cohesion audit."""
 
     cohesion_score: float = Field(..., ge=0.0, le=5.0)
     bas_obsidian_palette_match: bool = True
@@ -184,6 +197,9 @@ class GateB5Result:
     vlm_qa_calls: int
     only_ocr_failed: bool
     metrics: dict[str, Any]
+    decision_qa_calls: int = 0
+    helium_qa_calls: int = 0
+    qa_cost_usd: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -259,19 +275,41 @@ def resolve_image_size_tier(image_size: str) -> str:
     return "2K"
 
 
+def _normalize_thinking_level(thinking_level: str) -> Literal["minimal", "medium", "high"]:
+    norm = str(thinking_level).strip().lower()
+    if norm not in VALID_NB3_THINKING_LEVELS:
+        raise ValueError(
+            f"Invalid NB3 thinking_level {thinking_level!r}; expected one of "
+            f"{sorted(VALID_NB3_THINKING_LEVELS)}."
+        )
+    return norm  # type: ignore[return-value]
+
+
 def estimate_nb3_call_cost_usd(
     *,
     image_size: str = "2K",
     layer_count: int = 1,
     batch: bool = False,
     service_tier: str | None = None,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
 ) -> float:
-    """Estimate USD cost for one ``gemini-nano-banana-3`` call with per-layer billing."""
+    """Estimate USD cost for one ``gemini-nano-banana-3`` call with per-layer billing.
+
+    Used strictly as a fallback when a response lacks ``usage`` / ``usage_metadata``.
+    Halves both per-layer image cost and thinking estimate under ``generateContent`` Batch.
+    """
+    if isinstance(service_tier, str) and service_tier.strip().lower() == "flex":
+        raise ValueError(
+            "gemini-nano-banana-3 does not support service_tier='flex'; "
+            "use stateless generateContent Batch API (batch=True) or Standard Interactions."
+        )
     tier = resolve_image_size_tier(image_size)
-    is_discounted = batch or (service_tier == "flex")
-    unit_layer_cost = NB3_IMAGE_COST_USD[tier] * (0.5 if is_discounted else 1.0)
+    norm_thinking = _normalize_thinking_level(thinking_level)
+    discount = 0.5 if batch else 1.0
+    unit_layer_cost = NB3_IMAGE_COST_USD[tier] * discount
+    thinking_est = NB3_THINKING_ESTIMATE_USD[norm_thinking] * discount
     billed_layers = max(1, int(layer_count))
-    return round(billed_layers * unit_layer_cost + NB3_THINKING_OVERHEAD_USD, 6)
+    return round(billed_layers * unit_layer_cost + thinking_est, 6)
 
 
 # ---------------------------------------------------------------------------
@@ -419,20 +457,20 @@ def build_genmedia_prompt(
             "ALPHA ISOLATION: render a clean isolated subject on a fully transparent alpha canvas "
             "with NO floor plane, NO backdrop box, and NO cast shadow."
         )
-    elif layers in (2, 3):
+    elif 2 <= layers <= MAX_NB3_LAYERS:
         layer_descs = spec.get("layer_descriptions") or []
         if layer_descs:
             desc_str = " | ".join(str(d) for d in layer_descs)
         else:
             desc_str = (
                 "Layer 0: matte dark-obsidian environment backdrop; "
-                f"Layer 1..{layers - 1}: isolated foreground subject layers on transparent alpha"
+                f"Layer 1..Layer {layers - 1}: isolated foreground subject layers on transparent alpha"
             )
         sections.append(
             f"MULTI-LAYER DECOMPOSITION: Decompose this illustration into exactly {layers} "
-            f"pixel-registered layers at identical canvas dimensions: Layer 0 = clean matte "
-            f"dark-obsidian environment/backdrop with foreground subjects removed; "
-            f"Layer 1..{layers - 1} = isolated foreground subject layers on transparent alpha "
+            f"pixel-registered layers at identical canvas dimensions (Layer 0 .. Layer {layers - 1}): "
+            f"Layer 0 = clean matte dark-obsidian environment/backdrop with foreground subjects removed; "
+            f"Layer 1..Layer {layers - 1} = isolated foreground subject layers on transparent alpha "
             f"matching the exact layer descriptions below: {desc_str}."
         )
 
@@ -454,24 +492,62 @@ def build_nb3_request_kwargs(
     aspect_ratio: str = "4:3",
     image_size: str = "2K",
     custom_size: str | None = None,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
     batch: bool = False,
     service_tier: str | None = None,
     previous_interaction_id: str | None = None,
     model_id: str = GENMEDIA_MODEL,
 ) -> dict[str, Any]:
-    """Construct verified ``google-genai==3.12.0`` ``interactions.create`` kwargs for NB3.
+    """Construct verified ``google-genai>=3.0`` ``interactions.create`` kwargs for NB3.
 
-    Enforces verified API contracts:
+    Enforces verified 2027 API contracts:
+      - ``layers in range(1, 7)`` (``MAX_NB3_LAYERS = 6``).
       - ``layers == 1``: sets ``response_format["background"]`` to ``"transparent"`` or ``"opaque"``.
-      - ``layers in (2, 3)``: OMITS ``background`` so Layer 0 stays opaque obsidian while
+      - ``2 <= layers <= 6``: OMITS ``background`` so Layer 0 stays opaque obsidian while
         Layers ``1..N-1`` return full-canvas transparent RGBA cutouts.
       - Custom ``WIDTHxHEIGHT``: places ``image_size`` inside ``generation_config["image_config"]``
         and OMITS both ``aspect_ratio`` and ``image_size`` from ``response_format``.
+      - Defaults ``thinking_level="medium"`` (configurable ``minimal`` / ``medium`` / ``high``).
+      - Hard-bans ``service_tier="flex"`` (unsupported on ``gemini-nano-banana-3``); ``batch=True``
+        warns and executes on Standard Interactions (stateless ``generateContent`` Batch uses
+        ``build_nb3_generate_content_request`` + ``submit_nb3_batch_job``).
       - Caps reference images strictly at ``<= 14``.
       - Never emits banned NB3 params (``seed``, ``temperature``, ``top_p``, ``top_k``).
     """
-    if layers not in (1, 2, 3):
-        raise ValueError(f"NB3 layers must be 1, 2, or 3; got {layers!r}")
+    if (
+        isinstance(layers, bool)
+        or not isinstance(layers, int)
+        or not (1 <= layers <= MAX_NB3_LAYERS)
+    ):
+        raise ValueError(f"NB3 layers must be between 1 and {MAX_NB3_LAYERS}; got {layers!r}")
+
+    if isinstance(service_tier, str) and service_tier.strip().lower() == "flex":
+        raise ValueError(
+            "gemini-nano-banana-3 does not support service_tier='flex'; "
+            "use stateless generateContent Batch API (batch=True) or Standard Interactions."
+        )
+
+    norm_thinking = _normalize_thinking_level(thinking_level)
+
+    if batch:
+        if layers > 1:
+            logger.warning(
+                "NB3 batch=True requested with layers=%d on Interactions API; "
+                "multi-layer decomposition executes on Standard Interactions.",
+                layers,
+            )
+        elif previous_interaction_id:
+            logger.warning(
+                "NB3 batch=True requested with previous_interaction_id=%s; "
+                "stateful chains execute on Standard Interactions.",
+                previous_interaction_id,
+            )
+        else:
+            logger.warning(
+                "NB3 Interactions API does not support Batch/Flex; falling back to Standard "
+                "Interactions (use build_nb3_generate_content_request + submit_nb3_batch_job "
+                "for 50%%-off stateless Batch)."
+            )
 
     capped_refs = list(ref_images_bytes)[:MAX_NB3_REFERENCE_IMAGES]
     parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
@@ -490,7 +566,7 @@ def build_nb3_request_kwargs(
     if effective_custom is None and _CUSTOM_SIZE_RE.match(image_size.strip()):
         effective_custom = image_size.strip().lower()
 
-    generation_config: dict[str, Any] = {"thinking_level": "high"}
+    generation_config: dict[str, Any] = {"thinking_level": norm_thinking}
     response_format: dict[str, Any] = {
         "type": "image",
         "mime_type": "image/png",
@@ -514,7 +590,7 @@ def build_nb3_request_kwargs(
 
     if layers == 1:
         response_format["background"] = "transparent" if transparent_rgba else "opaque"
-    # When layers in (2, 3), OMIT `background` per verified NB3 multi-layer contract!
+    # When 2 <= layers <= 6, OMIT `background` per verified NB3 multi-layer contract!
 
     kwargs: dict[str, Any] = {
         "model": model_id,
@@ -523,9 +599,8 @@ def build_nb3_request_kwargs(
         "generation_config": generation_config,
     }
 
-    resolved_tier = service_tier if service_tier is not None else ("flex" if batch else None)
-    if resolved_tier is not None:
-        kwargs["service_tier"] = resolved_tier
+    if service_tier is not None:
+        kwargs["service_tier"] = service_tier
 
     if previous_interaction_id:
         kwargs["previous_interaction_id"] = previous_interaction_id
@@ -534,6 +609,71 @@ def build_nb3_request_kwargs(
     assert not (BANNED_NB3_PARAMS & set(kwargs)), "Banned parameter leaked into NB3 kwargs"
     assert not (BANNED_NB3_PARAMS & set(generation_config)), "Banned parameter in generation_config"
     return kwargs
+
+
+def build_nb3_generate_content_request(
+    *,
+    prompt: str,
+    ref_images_bytes: Sequence[bytes] = (),
+    transparent_rgba: bool = False,
+    aspect_ratio: str = "4:3",
+    image_size: str = "2K",
+    custom_size: str | None = None,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
+) -> dict[str, Any]:
+    """Construct a canonical stateless ``generateContent`` payload for NB3 JSONL Batch (50% off).
+
+    For custom ``WIDTHxHEIGHT`` dimensions, omits ``aspectRatio`` and sets
+    ``imageSize: "<width>x<height>"`` per verified Gemini API ``ImageConfig`` contract.
+    """
+    norm_thinking = _normalize_thinking_level(thinking_level)
+    capped_refs = list(ref_images_bytes)[:MAX_NB3_REFERENCE_IMAGES]
+
+    parts: list[dict[str, Any]] = [{"text": prompt}]
+    for raw_png in capped_refs:
+        parts.append(
+            {
+                "inlineData": {
+                    "mimeType": "image/png",
+                    "data": base64.b64encode(raw_png).decode("ascii"),
+                }
+            }
+        )
+
+    effective_custom = (
+        custom_size.strip() if isinstance(custom_size, str) and custom_size.strip() else None
+    )
+    if effective_custom is None and _CUSTOM_SIZE_RE.match(image_size.strip()):
+        effective_custom = image_size.strip().lower()
+
+    background = "TRANSPARENT" if transparent_rgba else "OPAQUE"
+    image_config: dict[str, Any] = {"background": background}
+    if effective_custom is not None:
+        if not _CUSTOM_SIZE_RE.match(effective_custom):
+            raise ValueError(
+                f"Invalid custom_size {effective_custom!r}; expected 'WIDTHxHEIGHT' (e.g. '1920x1080')."
+            )
+        image_config["imageSize"] = effective_custom.lower()
+    else:
+        norm_size = image_size.strip().upper()
+        if norm_size not in STANDARD_NB3_IMAGE_SIZES:
+            raise ValueError(
+                f"Invalid standard NB3 image_size {image_size!r}; expected one of "
+                f"{sorted(STANDARD_NB3_IMAGE_SIZES)} or 'WIDTHxHEIGHT'."
+            )
+        image_config["aspectRatio"] = aspect_ratio
+        image_config["imageSize"] = norm_size
+
+    generation_config: dict[str, Any] = {
+        "responseModalities": ["IMAGE"],
+        "thinkingConfig": {"thinkingLevel": norm_thinking.upper()},
+        "imageConfig": image_config,
+    }
+    assert not (BANNED_NB3_PARAMS & set(generation_config)), "Banned parameter in generationConfig"
+    return {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": generation_config,
+    }
 
 
 def extract_all_image_payloads(interaction: Any, *, client: Any | None = None) -> list[bytes]:
@@ -570,10 +710,97 @@ def extract_all_image_payloads(interaction: Any, *, client: Any | None = None) -
     return payloads
 
 
+def extract_generate_content_image_payloads(
+    response: Any,
+    *,
+    client: Any | None = None,
+) -> list[bytes]:
+    """Extract all inline/file image PNG payloads from a ``generateContent`` or Batch response."""
+    payloads: list[bytes] = []
+    candidates = visual_bible_mod._extract_attr_or_key(response, "candidates") or []
+    for cand in candidates:
+        content = visual_bible_mod._extract_attr_or_key(cand, "content")
+        parts = visual_bible_mod._extract_attr_or_key(content, "parts") or []
+        for part in parts:
+            inline = visual_bible_mod._extract_attr_or_key(
+                part, "inlineData"
+            ) or visual_bible_mod._extract_attr_or_key(part, "inline_data")
+            if inline is not None:
+                mime = str(
+                    visual_bible_mod._extract_attr_or_key(inline, "mimeType")
+                    or visual_bible_mod._extract_attr_or_key(inline, "mime_type")
+                    or "image/png"
+                )
+                raw = visual_bible_mod._extract_attr_or_key(inline, "data")
+                if mime.startswith("image/") and raw:
+                    if isinstance(raw, (bytes, bytearray)):
+                        payloads.append(bytes(raw))
+                    elif isinstance(raw, str) and raw.strip():
+                        payloads.append(base64.b64decode(raw))
+                continue
+
+            file_data = visual_bible_mod._extract_attr_or_key(
+                part, "fileData"
+            ) or visual_bible_mod._extract_attr_or_key(part, "file_data")
+            if file_data is not None and client is not None:
+                uri = visual_bible_mod._extract_attr_or_key(
+                    file_data, "fileUri"
+                ) or visual_bible_mod._extract_attr_or_key(file_data, "file_uri")
+                files_api = getattr(client, "files", None)
+                if uri and files_api is not None and hasattr(files_api, "download"):
+                    downloaded = files_api.download(file=str(uri))
+                    if isinstance(downloaded, (bytes, bytearray)) and len(downloaded) > 0:
+                        payloads.append(bytes(downloaded))
+    return payloads
+
+
 def extract_interaction_id(interaction: Any) -> str | None:
     """Return ``interaction.id`` when present, else ``None``."""
     ix_id = visual_bible_mod._extract_attr_or_key(interaction, "id")
     return str(ix_id) if ix_id else None
+
+
+def _validate_batch_generate_content_line(idx: int, entry: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate and normalize one JSONL line wrapping a ``generateContent`` request."""
+    if not isinstance(entry, Mapping):
+        raise TypeError(f"Batch request {idx} must be a mapping; got {type(entry).__name__}.")
+
+    if "request" in entry and isinstance(entry["request"], Mapping):
+        key = str(entry.get("key") or f"req_{idx:04d}")
+        req_body = dict(entry["request"])
+    elif "contents" in entry:
+        key = str(entry.get("key") or f"req_{idx:04d}")
+        req_body = {k: v for k, v in entry.items() if k != "key"}
+    else:
+        raise ValueError(
+            f"Batch request {idx} must wrap a generateContent request "
+            f"({{'key': asset_id, 'request': {{'contents': ...}}}}); got keys={sorted(entry.keys())}."
+        )
+
+    forbidden_interactions_keys = {
+        "input",
+        "service_tier",
+        "previous_interaction_id",
+        "response_format",
+    }
+    leaked = forbidden_interactions_keys & set(req_body)
+    if leaked:
+        raise ValueError(
+            f"Batch request {idx} ({key!r}) contains Interactions API keys {sorted(leaked)}; "
+            "Gemini Batch API supports stateless generateContent payloads only."
+        )
+
+    contents = req_body.get("contents")
+    if (
+        not isinstance(contents, Sequence)
+        or isinstance(contents, (str, bytes))
+        or len(contents) == 0
+    ):
+        raise ValueError(
+            f"Batch request {idx} ({key!r}) missing non-empty generateContent 'contents'."
+        )
+
+    return {"key": key, "request": req_body}
 
 
 def submit_nb3_batch_job(
@@ -582,30 +809,154 @@ def submit_nb3_batch_job(
     client: Any | None = None,
     display_name: str = "ctl-nb3-batch",
     model_id: str = GENMEDIA_MODEL,
+    sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> Any:
-    """Optional bulk JSONL batch helper mirroring ``tts_align.py`` for offline pre-warming."""
+    """Submit a 50%-off stateless ``generateContent`` JSONL Batch job for NB3.
+
+    Validates that every line wraps a canonical ``generateContent`` request
+    (``{"key": asset_id, "request": {"contents": [...], "generationConfig": {...}}}``),
+    uploads the JSONL via ``client.files.upload(..., config={"mime_type": "application/jsonl"})``,
+    and starts ``client.batches.create(...)``.
+    """
     if not requests:
         raise ValueError("submit_nb3_batch_job requires at least one request.")
+    validated_lines = [
+        _validate_batch_generate_content_line(idx, req) for idx, req in enumerate(requests)
+    ]
     active_client = client if client is not None else make_genmedia_client()
     with tempfile.NamedTemporaryFile(
         mode="w", suffix=".jsonl", encoding="utf-8", delete=False
     ) as tf:
         tmp_path = Path(tf.name)
-        for idx, req in enumerate(requests):
-            line = {"key": str(req.get("key", f"req_{idx:04d}")), "request": dict(req)}
+        for line in validated_lines:
             tf.write(json.dumps(line, ensure_ascii=False) + "\n")
     try:
-        uploaded = active_client.files.upload(
-            file=str(tmp_path),
-            config={"mime_type": "application/jsonl"},
+        uploaded = gemini_qa.call_with_transport_retry(
+            lambda: active_client.files.upload(
+                file=str(tmp_path),
+                config={"mime_type": "application/jsonl"},
+            ),
+            sleep_fn=sleep_fn,
         )
-        return active_client.batches.create(
-            model=model_id,
-            src=getattr(uploaded, "name", uploaded),
-            config={"display_name": display_name},
+        return gemini_qa.call_with_transport_retry(
+            lambda: active_client.batches.create(
+                model=model_id,
+                src=getattr(uploaded, "name", uploaded),
+                config={"display_name": display_name},
+            ),
+            sleep_fn=sleep_fn,
         )
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+def poll_and_collect_nb3_batch_job(
+    batch_job: Any,
+    *,
+    client: Any,
+    poll_interval_s: float = 5.0,
+    timeout_s: float = 1800.0,
+    model_id: str = GENMEDIA_MODEL,
+    fallback_image_size: str = "2K",
+    sleep_fn: Callable[[float], Any] = time.sleep,
+) -> dict[str, tuple[list[bytes], gemini_qa.CallTelemetry]]:
+    """Poll a submitted NB3 ``generateContent`` Batch job and collect PNGs + real telemetry.
+
+    Returns ``{asset_key: (image_png_bytes_list, CallTelemetry)}`` billed at 50%-off Batch rates.
+    """
+    terminal_states = {
+        "JOB_STATE_SUCCEEDED",
+        "JOB_STATE_PARTIALLY_SUCCEEDED",
+        "JOB_STATE_FAILED",
+        "JOB_STATE_CANCELLED",
+        "JOB_STATE_EXPIRED",
+    }
+
+    if isinstance(batch_job, str):
+        job_name = batch_job
+        job = gemini_qa.call_with_transport_retry(
+            lambda: client.batches.get(name=job_name),
+            sleep_fn=sleep_fn,
+        )
+    else:
+        job = batch_job
+        job_name = str(visual_bible_mod._extract_attr_or_key(job, "name") or "")
+
+    waited_s = 0.0
+    while True:
+        raw_state = visual_bible_mod._extract_attr_or_key(job, "state")
+        cur_state = str(getattr(raw_state, "value", raw_state) or "")
+        if "." in cur_state:
+            cur_state = cur_state.split(".")[-1]
+
+        if cur_state in terminal_states:
+            break
+        if waited_s >= timeout_s:
+            raise TimeoutError(
+                f"NB3 batch job {job_name!r} did not finish within {timeout_s:.1f}s "
+                f"(last state: {cur_state or 'UNKNOWN'})."
+            )
+        sleep_fn(poll_interval_s)
+        waited_s += max(poll_interval_s, 1e-6)
+        job = gemini_qa.call_with_transport_retry(
+            lambda: client.batches.get(name=job_name),
+            sleep_fn=sleep_fn,
+        )
+
+    if cur_state not in {"JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED"}:
+        err = visual_bible_mod._extract_attr_or_key(job, "error")
+        raise GenMediaError(f"NB3 batch job {job_name!r} terminated with {cur_state}: {err}")
+
+    records: list[Any] = []
+    dest = visual_bible_mod._extract_attr_or_key(job, "dest")
+    result_file = visual_bible_mod._extract_attr_or_key(dest, "file_name")
+    inlined = visual_bible_mod._extract_attr_or_key(dest, "inlined_responses")
+
+    if result_file:
+        raw_jsonl = gemini_qa.call_with_transport_retry(
+            lambda: client.files.download(file=result_file),
+            sleep_fn=sleep_fn,
+        )
+        text = (
+            raw_jsonl.decode("utf-8")
+            if isinstance(raw_jsonl, (bytes, bytearray))
+            else str(raw_jsonl)
+        )
+        for line in text.splitlines():
+            if line.strip():
+                records.append(json.loads(line))
+    elif inlined:
+        for item in inlined:
+            if hasattr(item, "model_dump"):
+                records.append(item.model_dump(mode="json"))
+            else:
+                records.append(item)
+
+    collected: dict[str, tuple[list[bytes], gemini_qa.CallTelemetry]] = {}
+    for idx, rec in enumerate(records):
+        key = str(visual_bible_mod._extract_attr_or_key(rec, "key") or f"req_{idx:04d}")
+        err_item = visual_bible_mod._extract_attr_or_key(rec, "error")
+        resp = visual_bible_mod._extract_attr_or_key(rec, "response")
+        if err_item is not None and resp is None:
+            logger.warning("NB3 batch item %r failed: %s", key, err_item)
+            continue
+        if resp is None:
+            continue
+        payloads = extract_generate_content_image_payloads(resp, client=client)
+        if not payloads:
+            logger.warning("NB3 batch item %r returned no image payloads.", key)
+            continue
+        telemetry = gemini_qa.extract_usage_telemetry(
+            resp,
+            model_id=model_id,
+            endpoint="batch_generate_content",
+            is_batch=True,
+            fallback_image_count=len(payloads),
+            fallback_image_size=fallback_image_size,
+        )
+        collected[key] = (payloads, telemetry)
+
+    return collected
 
 
 # ---------------------------------------------------------------------------
@@ -982,16 +1333,10 @@ def evaluate_baker_telemetry(
 
 
 def _parse_structured_vlm_response(response: Any, model_cls: type[BaseModel]) -> Any:
-    parsed = getattr(response, "parsed", None)
-    if parsed is not None:
-        if isinstance(parsed, model_cls):
-            return parsed
-        if isinstance(parsed, Mapping):
-            return model_cls.model_validate(parsed)
-    text = getattr(response, "text", None)
-    if isinstance(text, str) and text.strip():
-        return model_cls.model_validate_json(text.strip())
-    raise GenMediaError(f"VLM QA response could not be parsed as {model_cls.__name__}.")
+    try:
+        return gemini_qa._parse_structured_response(response, model_cls)
+    except gemini_qa.GeminiQAError as exc:
+        raise GenMediaError(str(exc)) from exc
 
 
 def _make_vlm_image_part(png_bytes: bytes) -> Any:
@@ -1008,14 +1353,165 @@ def _make_vlm_image_part(png_bytes: bytes) -> Any:
         }
 
 
-def run_ocr_hygiene_check(
+def build_gate_b5_decision_questions(subject_prompt: str) -> dict[str, dict[str, Any]]:
+    """Construct the 7 parallel typed questions for Gate B.5 Stage 2 (``gemini-decision-2``)."""
+    return {
+        "has_visible_text": {
+            "type": "noul",
+            "instructions": (
+                "Does the candidate image contain ANY visible text, words, letters, numerals, "
+                "labels, symbols resembling text, or watermarks?"
+            ),
+            "criteria": {
+                "true_description": (
+                    "Any visible text, letters, numbers, typography, labels, UI strings, "
+                    "or watermarks appear anywhere in the candidate image."
+                ),
+                "false_description": (
+                    "Zero visible text, zero letters, zero numbers, and zero watermarks anywhere."
+                ),
+            },
+        },
+        "bas_obsidian_palette_match": {
+            "type": "noul",
+            "instructions": (
+                "Does the candidate illustration match the matte dark-obsidian "
+                "(#06090F / #0D1117 / #161B22) visual world of the Book Visual Bible contact sheet?"
+            ),
+            "criteria": {
+                "true_description": (
+                    "Matte dark-obsidian palette and controlled dark ambient lighting matching "
+                    "the style contact sheet."
+                ),
+                "false_description": (
+                    "Bright, glossy, white-background, washed-out, or off-palette color world."
+                ),
+            },
+        },
+        "bas_accent_restraint": {
+            "type": "noul",
+            "instructions": (
+                "Are luminous highlights in the candidate illustration restrained and restricted "
+                "to canonical cyan, emerald, amber, coral, teal, or purple accents?"
+            ),
+            "criteria": {
+                "true_description": "Restrained canonical palette accents with clean negative space.",
+                "false_description": "Garish neon overload or off-brand highlight hues.",
+            },
+        },
+        "bas_no_uncanny_faces": {
+            "type": "noul",
+            "instructions": (
+                "Is the candidate illustration completely free of photorealistic human faces, "
+                "uncanny eyes, or realistic human skin?"
+            ),
+            "criteria": {
+                "true_description": (
+                    "Zero photorealistic human faces or uncanny anatomy (only abstract silhouettes "
+                    "or non-human geometry)."
+                ),
+                "false_description": "Contains photorealistic human faces, eyes, or uncanny skin.",
+            },
+        },
+        "dsg_subject_matches_prompt": {
+            "type": "noul",
+            "instructions": (
+                f"Does the candidate illustration faithfully depict the requested subject: "
+                f"{subject_prompt}?"
+            ),
+            "criteria": {
+                "true_description": "Clearly and accurately depicts the requested technical subject.",
+                "false_description": "Off-topic, missing the core subject, or unrecognizable.",
+            },
+        },
+        "gqm_clean_edges_no_artifacts": {
+            "type": "noul",
+            "instructions": (
+                "Does the candidate illustration have crisp geometry, clean edges/alpha, and "
+                "zero visual glitches or generative artifacts?"
+            ),
+            "criteria": {
+                "true_description": "Crisp geometry, clean edges, and zero glitches or smearing.",
+                "false_description": "Blurry edges, ragged cutouts, clipping, or visual artifacts.",
+            },
+        },
+        "cohesion_score": {
+            "type": "score",
+            "instructions": (
+                "Rate overall visual cohesion of the candidate illustration against the Book "
+                "Visual Bible style contact sheet from 1 (lowest) to 5 (highest)."
+            ),
+            "criteria": [
+                "1 - Severe mismatch: wrong palette, broken geometry, or completely off-style.",
+                "2 - Weak match: noticeable palette drift, glossy artifacts, or poor fidelity.",
+                "3 - Borderline: partially matches dark obsidian style but fails cohesion or crispness.",
+                "4 - Strong cohesive match: passes all 5 BAS/DSG/GQM checks cleanly on dark obsidian.",
+                "5 - Museum-grade match: seamless Book Visual Bible unity and crisp editorial craft.",
+            ],
+        },
+    }
+
+
+def _build_decision_shared_input(
+    baked_png_bytes: bytes,
+    contact_sheet_bytes: bytes | None,
+    *,
+    subject_prompt: str,
+) -> list[dict[str, Any]]:
+    """Build Decisions API multimodal shared input prefix (contact sheet + candidate + prompt)."""
+    blocks: list[dict[str, Any]] = []
+    if contact_sheet_bytes is not None:
+        blocks.append({"type": "text", "text": "Image 1 (Master Style Contact Sheet):\n"})
+        blocks.append(
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "data": base64.b64encode(contact_sheet_bytes).decode("ascii"),
+            }
+        )
+        blocks.append({"type": "text", "text": "\nImage 2 (Candidate Illustration to Audit):\n"})
+    else:
+        blocks.append({"type": "text", "text": "Candidate Illustration to Audit:\n"})
+    blocks.append(
+        {
+            "type": "image",
+            "mime_type": "image/png",
+            "data": base64.b64encode(baked_png_bytes).decode("ascii"),
+        }
+    )
+    blocks.append({"type": "text", "text": f"\nRequested subject: {subject_prompt}"})
+    return blocks
+
+
+def _resolve_decision_cohesion_score(score_answer: Mapping[str, Any]) -> float:
+    """Resolve ``cohesion_score`` on the 1.0..5.0 Gate B.5 scale from a Decisions ``ScoreAnswer``.
+
+    The live Decisions API indexes 5 criteria levels ``0..4`` so ``answer.score`` lies in
+    ``[0.0, 4.0]``; when 0-based ``probabilities`` or ``legend`` keys (``"0".."4"``) are
+    present, shifts cleanly to ``[1.0, 5.0]``. Direct scalar mocks in ``[1.0, 5.0]`` without
+    0-based keys pass through directly.
+    """
+    probs = score_answer.get("probabilities")
+    legend = score_answer.get("legend")
+    if isinstance(probs, Mapping) and "0" in probs and "5" not in probs:
+        expected = sum((int(k) + 1) * float(v) for k, v in probs.items())
+        return round(expected, 3)
+    if isinstance(legend, Mapping) and "0" in legend and "5" not in legend:
+        return round(float(score_answer.get("score", 0.0)) + 1.0, 3)
+    if isinstance(probs, Mapping) and "1" in probs and "0" not in probs:
+        expected = sum(int(k) * float(v) for k, v in probs.items())
+        return round(expected, 3)
+    return round(float(score_answer.get("score", 0.0)), 3)
+
+
+def _run_ocr_hygiene_check_with_telemetry(
     client: Any,
     baked_png_bytes: bytes,
     *,
     model_id: str = VLM_QA_MODEL,
     sleep_fn: Callable[[float], Any] = time.sleep,
-) -> OcrHygieneResult:
-    """Gate B.5 Check 1: Fast ``gemini-3.8-flash`` zero-text OCR hygiene audit."""
+) -> tuple[OcrHygieneResult, gemini_qa.CallTelemetry]:
+    """Gate B.5 Stage 3: ``gemini-helium`` zero-text OCR token extraction + telemetry."""
     prompt = (
         "Inspect this technical illustration carefully for ANY visible text, words, letters, "
         "numerals, labels, UI strings, symbols resembling text, or watermarks. "
@@ -1023,35 +1519,35 @@ def run_ocr_hygiene_check(
         "if there is ZERO text/letters/numbers anywhere in the image."
     )
     img_part = _make_vlm_image_part(baked_png_bytes)
-
-    config: Any
     try:
-        from google.genai import types
-
-        config = types.GenerateContentConfig(
+        return gemini_qa.run_helium_structured_audit(
+            client,
+            [prompt, img_part],
+            OcrHygieneResult,
+            model_id=model_id,
+            thinking_level="low",
             temperature=0.0,
-            response_mime_type="application/json",
-            response_schema=OcrHygieneResult,
+            sleep_fn=sleep_fn,
         )
-    except Exception:  # noqa: BLE001
-        config = {
-            "temperature": 0.0,
-            "response_mime_type": "application/json",
-            "response_schema": OcrHygieneResult,
-        }
+    except gemini_qa.GeminiQAError as exc:
+        raise GenMediaError(str(exc)) from exc
 
-    response = visual_bible_mod._call_with_transport_retry(
-        lambda: client.models.generate_content(
-            model=model_id,
-            contents=[prompt, img_part],
-            config=config,
-        ),
-        sleep_fn=sleep_fn,
+
+def run_ocr_hygiene_check(
+    client: Any,
+    baked_png_bytes: bytes,
+    *,
+    model_id: str = VLM_QA_MODEL,
+    sleep_fn: Callable[[float], Any] = time.sleep,
+) -> OcrHygieneResult:
+    """Gate B.5 Stage 3: ``gemini-helium`` zero-text OCR hygiene audit."""
+    res, _ = _run_ocr_hygiene_check_with_telemetry(
+        client, baked_png_bytes, model_id=model_id, sleep_fn=sleep_fn
     )
-    return _parse_structured_vlm_response(response, OcrHygieneResult)
+    return res
 
 
-def run_vlm_cohesion_check(
+def _run_vlm_cohesion_check_with_telemetry(
     client: Any,
     baked_png_bytes: bytes,
     contact_sheet_bytes: bytes | None,
@@ -1059,8 +1555,8 @@ def run_vlm_cohesion_check(
     subject_prompt: str,
     model_id: str = VLM_QA_MODEL,
     sleep_fn: Callable[[float], Any] = time.sleep,
-) -> CohesionAuditResult:
-    """Gate B.5 Check 3: Side-by-side ``gemini-3.8-flash`` VLM cohesion audit (BAS/DSG/GQM)."""
+) -> tuple[CohesionAuditResult, gemini_qa.CallTelemetry]:
+    """Gate B.5 Stage 3: Side-by-side ``gemini-helium`` VLM cohesion audit + telemetry."""
     contents: list[Any] = [
         (
             "You are a strict visual art director auditing a newly generated technical lecture "
@@ -1085,31 +1581,39 @@ def run_vlm_cohesion_check(
         contents.append("Candidate Illustration to Audit:")
     contents.append(_make_vlm_image_part(baked_png_bytes))
 
-    config: Any
     try:
-        from google.genai import types
-
-        config = types.GenerateContentConfig(
+        return gemini_qa.run_helium_structured_audit(
+            client,
+            contents,
+            CohesionAuditResult,
+            model_id=model_id,
+            thinking_level="low",
             temperature=0.1,
-            response_mime_type="application/json",
-            response_schema=CohesionAuditResult,
+            sleep_fn=sleep_fn,
         )
-    except Exception:  # noqa: BLE001
-        config = {
-            "temperature": 0.1,
-            "response_mime_type": "application/json",
-            "response_schema": CohesionAuditResult,
-        }
+    except gemini_qa.GeminiQAError as exc:
+        raise GenMediaError(str(exc)) from exc
 
-    response = visual_bible_mod._call_with_transport_retry(
-        lambda: client.models.generate_content(
-            model=model_id,
-            contents=contents,
-            config=config,
-        ),
+
+def run_vlm_cohesion_check(
+    client: Any,
+    baked_png_bytes: bytes,
+    contact_sheet_bytes: bytes | None,
+    *,
+    subject_prompt: str,
+    model_id: str = VLM_QA_MODEL,
+    sleep_fn: Callable[[float], Any] = time.sleep,
+) -> CohesionAuditResult:
+    """Gate B.5 Stage 3: Side-by-side ``gemini-helium`` VLM cohesion audit (BAS/DSG/GQM)."""
+    res, _ = _run_vlm_cohesion_check_with_telemetry(
+        client,
+        baked_png_bytes,
+        contact_sheet_bytes,
+        subject_prompt=subject_prompt,
+        model_id=model_id,
         sleep_fn=sleep_fn,
     )
-    return _parse_structured_vlm_response(response, CohesionAuditResult)
+    return res
 
 
 def run_gate_b5_qa(
@@ -1126,9 +1630,10 @@ def run_gate_b5_qa(
     client: Any | None = None,
     qa_fn: Callable[..., Any] | None = None,
     vlm_model: str = VLM_QA_MODEL,
+    decision_model: str = DECISION_QA_MODEL,
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> GateB5Result:
-    """Execute Gate B.5 3-stage QA (free NumPy short-circuit -> OCR -> VLM cohesion)."""
+    """Execute Gate B.5 3-stage QA (free NumPy -> ``gemini-decision-2`` -> ``gemini-helium``)."""
     tel_ok, tel_failed, tel_critique = evaluate_baker_telemetry(
         telemetry,
         transparent_rgba=transparent_rgba,
@@ -1143,7 +1648,7 @@ def run_gate_b5_qa(
         "telemetry_passed": tel_ok,
     }
 
-    # Short-circuit: save VLM calls when deterministic NumPy already caught severe drift / bad alpha!
+    # Stage 1 short-circuit: save all QA calls when free NumPy caught severe drift / bad alpha!
     if not tel_ok:
         return GateB5Result(
             passed=False,
@@ -1157,6 +1662,9 @@ def run_gate_b5_qa(
             vlm_qa_calls=0,
             only_ocr_failed=False,
             metrics=base_metrics,
+            decision_qa_calls=0,
+            helium_qa_calls=0,
+            qa_cost_usd=0.0,
         )
 
     if skip_vlm_qa:
@@ -1172,7 +1680,16 @@ def run_gate_b5_qa(
             vlm_qa_calls=0,
             only_ocr_failed=False,
             metrics={**base_metrics, "vlm_qa_skipped": True},
+            decision_qa_calls=0,
+            helium_qa_calls=0,
+            qa_cost_usd=0.0,
         )
+
+    decision_qa_calls = 0
+    helium_qa_calls = 0
+    qa_cost_usd = 0.0
+    qa_stage = "custom_qa_fn"
+    decision_answers_log: dict[str, dict[str, Any]] | None = None
 
     # Custom injectable QA hook (ideal for deterministic offline tests!)
     if qa_fn is not None:
@@ -1199,6 +1716,7 @@ def run_gate_b5_qa(
             )
         )
         vlm_calls = int(custom.get("vlm_qa_calls", 2)) if isinstance(custom, Mapping) else 2
+        qa_cost_usd = round(vlm_calls * VLM_QA_CALL_COST_USD, 6)
     else:
         if client is None:
             raise GenMediaConfigError("GenMedia client required for Gate B.5 VLM QA.")
@@ -1208,16 +1726,125 @@ def run_gate_b5_qa(
             if (contact_sheet_path is not None and contact_sheet_path.is_file())
             else None
         )
-        ocr_res = run_ocr_hygiene_check(client, baked_bytes, model_id=vlm_model, sleep_fn=sleep_fn)
-        coh_res = run_vlm_cohesion_check(
-            client,
-            baked_bytes,
-            sheet_bytes,
-            subject_prompt=subject_prompt,
-            model_id=vlm_model,
-            sleep_fn=sleep_fn,
+
+        decisions_api = getattr(client, "decisions", None)
+        has_decisions = decisions_api is not None and callable(
+            getattr(decisions_api, "create", None)
         )
-        vlm_calls = 2
+
+        if has_decisions:
+            # Stage 2: Fast zero-output typed triage via gemini-decision-2 (~$0.0003/plate)
+            shared_input = _build_decision_shared_input(
+                baked_bytes, sheet_bytes, subject_prompt=subject_prompt
+            )
+            questions = build_gate_b5_decision_questions(subject_prompt)
+            decision_answers, decision_tel = gemini_qa.run_decision_triage(
+                client,
+                shared_input,
+                questions,
+                model_id=decision_model,
+                sleep_fn=sleep_fn,
+            )
+            decision_answers_log = decision_answers
+            decision_qa_calls = 1
+            qa_cost_usd = round(qa_cost_usd + decision_tel.cost_usd, 6)
+
+            text_ans = decision_answers.get("has_visible_text") or {}
+            text_noul = float(text_ans.get("noul", 1.0))
+            text_conf = float(text_ans.get("confidence", 0.0))
+            text_auto_pass = (text_noul <= DECISION_TEXT_NOUL_MAX) and (
+                text_conf >= DECISION_TEXT_CONF_MIN
+            )
+
+            binary_auto_flags: dict[str, bool] = {}
+            for flag in _COHESION_BINARY_FLAGS:
+                ans = decision_answers.get(flag) or {}
+                binary_auto_flags[flag] = (
+                    float(ans.get("noul", 0.0)) >= DECISION_BINARY_NOUL_MIN
+                    and float(ans.get("confidence", 0.0)) >= DECISION_BINARY_CONF_MIN
+                )
+
+            score_ans = decision_answers.get("cohesion_score") or {}
+            decision_cohesion_score = _resolve_decision_cohesion_score(score_ans)
+            cohesion_auto_pass = all(binary_auto_flags.values()) and (
+                decision_cohesion_score >= DECISION_COHESION_SCORE_MIN
+            )
+
+            # Auto-Accept Fast Path: 1 Decision call, 0 Helium calls!
+            if text_auto_pass and cohesion_auto_pass:
+                fast_metrics = {
+                    **base_metrics,
+                    "qa_stage": "decision_fast_pass",
+                    "decision_qa_calls": 1,
+                    "helium_qa_calls": 0,
+                    "qa_cost_usd": qa_cost_usd,
+                    "decision_answers": decision_answers,
+                    "ocr_passed": True,
+                    "detected_tokens": [],
+                    "cohesion_passed": True,
+                    "cohesion_score": decision_cohesion_score,
+                    "cohesion_flags": {flag: True for flag in _COHESION_BINARY_FLAGS},
+                }
+                return GateB5Result(
+                    passed=True,
+                    telemetry_passed=True,
+                    ocr_passed=True,
+                    cohesion_passed=True,
+                    cohesion_score=decision_cohesion_score,
+                    detected_tokens=[],
+                    failed_checks=[],
+                    critique="",
+                    vlm_qa_calls=1,
+                    only_ocr_failed=False,
+                    metrics=fast_metrics,
+                    decision_qa_calls=1,
+                    helium_qa_calls=0,
+                    qa_cost_usd=qa_cost_usd,
+                )
+
+            # Stage 3: Selective escalation to gemini-helium ONLY for failing/uncertain branch(es)
+            qa_stage = "decision_escalated_helium"
+            if not text_auto_pass:
+                ocr_res, ocr_tel = _run_ocr_hygiene_check_with_telemetry(
+                    client, baked_bytes, model_id=vlm_model, sleep_fn=sleep_fn
+                )
+                helium_qa_calls += 1
+                qa_cost_usd = round(qa_cost_usd + ocr_tel.cost_usd, 6)
+            else:
+                ocr_res = OcrHygieneResult(has_text=False, detected_tokens=[])
+
+            if not cohesion_auto_pass:
+                coh_res, coh_tel = _run_vlm_cohesion_check_with_telemetry(
+                    client,
+                    baked_bytes,
+                    sheet_bytes,
+                    subject_prompt=subject_prompt,
+                    model_id=vlm_model,
+                    sleep_fn=sleep_fn,
+                )
+                helium_qa_calls += 1
+                qa_cost_usd = round(qa_cost_usd + coh_tel.cost_usd, 6)
+            else:
+                coh_res = CohesionAuditResult(cohesion_score=decision_cohesion_score, critique="")
+
+            vlm_calls = decision_qa_calls + helium_qa_calls
+        else:
+            # Fallback when client lacks `.decisions` (e.g., legacy mock tests): direct Helium Stage 3
+            qa_stage = "helium_direct"
+            ocr_res, ocr_tel = _run_ocr_hygiene_check_with_telemetry(
+                client, baked_bytes, model_id=vlm_model, sleep_fn=sleep_fn
+            )
+            coh_res, coh_tel = _run_vlm_cohesion_check_with_telemetry(
+                client,
+                baked_bytes,
+                sheet_bytes,
+                subject_prompt=subject_prompt,
+                model_id=vlm_model,
+                sleep_fn=sleep_fn,
+            )
+            helium_qa_calls = 2
+            vlm_calls = 2
+            qa_cost_usd = round(ocr_tel.cost_usd + coh_tel.cost_usd, 6)
 
     ocr_tokens = [str(t) for t in ocr_res.detected_tokens if str(t).strip()]
     ocr_ok = (not ocr_res.has_text) and (len(ocr_tokens) == 0)
@@ -1246,8 +1873,12 @@ def run_gate_b5_qa(
     passed = ocr_ok and coh_ok
     only_ocr_failed = (not ocr_ok) and coh_ok
 
-    full_metrics = {
+    full_metrics: dict[str, Any] = {
         **base_metrics,
+        "qa_stage": qa_stage,
+        "decision_qa_calls": decision_qa_calls,
+        "helium_qa_calls": helium_qa_calls,
+        "qa_cost_usd": qa_cost_usd,
         "ocr_passed": ocr_ok,
         "detected_tokens": ocr_tokens,
         "cohesion_passed": coh_ok,
@@ -1256,6 +1887,8 @@ def run_gate_b5_qa(
             flag: bool(getattr(coh_res, flag, False)) for flag in _COHESION_BINARY_FLAGS
         },
     }
+    if decision_answers_log is not None:
+        full_metrics["decision_answers"] = decision_answers_log
 
     return GateB5Result(
         passed=passed,
@@ -1269,6 +1902,9 @@ def run_gate_b5_qa(
         vlm_qa_calls=vlm_calls,
         only_ocr_failed=only_ocr_failed,
         metrics=full_metrics,
+        decision_qa_calls=decision_qa_calls,
+        helium_qa_calls=helium_qa_calls,
+        qa_cost_usd=qa_cost_usd,
     )
 
 
@@ -1466,31 +2102,61 @@ def render_genmedia_asset(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     is_emblem = producer == "icon_emblem"
-    layers_requested = int(spec.get("layers", 1))
-    if layers_requested not in (1, 2, 3):
+    raw_layers = spec.get("layers", 1)
+    if isinstance(raw_layers, bool) or not isinstance(raw_layers, int):
+        try:
+            layers_requested = int(raw_layers)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Asset {asset_id!r} invalid layers={raw_layers!r}; expected 1..{MAX_NB3_LAYERS}."
+            ) from exc
+    else:
+        layers_requested = raw_layers
+    if not (1 <= layers_requested <= MAX_NB3_LAYERS):
         raise ValueError(
-            f"Asset {asset_id!r} invalid layers={layers_requested!r}; expected 1, 2, or 3."
+            f"Asset {asset_id!r} invalid layers={layers_requested!r}; expected 1..{MAX_NB3_LAYERS}."
         )
 
+    thinking_level = _normalize_thinking_level(
+        str(spec.get("thinking_level", DEFAULT_NB3_THINKING_LEVEL))
+    )
     transparent_rgba = bool(spec.get("transparent_rgba", is_emblem))
     aspect_ratio = str(spec.get("aspect_ratio", "1:1" if is_emblem else "4:3"))
     image_size = str(spec.get("image_size", "1K" if is_emblem else "2K"))
     custom_size = spec.get("custom_size")
     effective_dpr = max(1, int(dpr if dpr is not None else spec.get("dpr", 2)))
     size_tier = resolve_image_size_tier(str(custom_size or image_size))
-    service_tier = "flex" if batch else "standard"
-    unit_layer_cost = round(NB3_IMAGE_COST_USD[size_tier] * (0.5 if batch else 1.0), 6)
+    service_tier = "standard"
+    unit_layer_cost = round(NB3_IMAGE_COST_USD[size_tier], 6)
+    batch_fallback_reason: str | None = None
+    if batch:
+        batch_fallback_reason = (
+            "multilayer_requires_standard_interactions"
+            if layers_requested > 1
+            else "interactions_api_standard_only"
+        )
 
     billing: dict[str, Any] = {
         "genmedia_images_generated": 0,
         "genmedia_layers_billed": 0,
         "genmedia_vlm_qa_calls": 0,
+        "decision_qa_calls": 0,
+        "helium_qa_calls": 0,
+        "nb3_input_tokens": 0,
+        "nb3_thought_tokens": 0,
+        "nb3_image_output_tokens": 0,
         "estimated_api_cost_usd": 0.0,
+        "actual_api_cost_usd": 0.0,
+        "cost_source": "estimate",
         "image_size_tier": size_tier,
+        "thinking_level": thinking_level,
         "service_tier": service_tier,
         "unit_layer_cost_usd": unit_layer_cost,
     }
+    if batch_fallback_reason is not None:
+        billing["batch_fallback_reason"] = batch_fallback_reason
     attempt_logs: list[dict[str, Any]] = []
+    nb3_cost_sources: list[str] = []
 
     def _fallback(reason: str) -> dict[str, Any]:
         return _write_fallback_asset(
@@ -1546,6 +2212,10 @@ def render_genmedia_asset(
         is_final_attempt = attempt == max_retries
 
         if chain_prev_ix_id and surgical_ocr_tokens:
+            if batch:
+                billing["batch_fallback_reason"] = (
+                    "previous_interaction_id_requires_standard_interactions"
+                )
             tok_list = ", ".join(surgical_ocr_tokens)
             prompt_text = (
                 f"Remove ONLY the stray text/numbers ({tok_list}). "
@@ -1573,6 +2243,7 @@ def render_genmedia_asset(
             aspect_ratio=aspect_ratio,
             image_size=image_size,
             custom_size=str(custom_size) if custom_size else None,
+            thinking_level=thinking_level,
             batch=batch,
             previous_interaction_id=chain_prev_ix_id,
             model_id=model_id,
@@ -1580,6 +2251,7 @@ def render_genmedia_asset(
 
         # Call NB3 with transport retry + 1 clinical geometric rewrite on safety block
         safety_rewritten = False
+        nb3_t0 = time.monotonic()
         try:
             try:
                 interaction = visual_bible_mod._call_with_transport_retry(
@@ -1599,6 +2271,7 @@ def render_genmedia_asset(
                     aspect_ratio=aspect_ratio,
                     image_size=image_size,
                     custom_size=str(custom_size) if custom_size else None,
+                    thinking_level=thinking_level,
                     batch=batch,
                     model_id=model_id,
                 )
@@ -1620,6 +2293,7 @@ def render_genmedia_asset(
             chain_prev_ix_id = None
             surgical_ocr_tokens = []
             continue
+        nb3_wall_s = time.monotonic() - nb3_t0
 
         prev_ix_id = extract_interaction_id(interaction)
         try:
@@ -1633,18 +2307,32 @@ def render_genmedia_asset(
             surgical_ocr_tokens = []
             continue
 
-        # Exact per-layer billing accounting
+        # Exact post-call modality-split billing accounting (or calibrated estimate fallback)
         billed_layers = max(1, len(raw_imgs))
+        nb3_tel = gemini_qa.extract_usage_telemetry(
+            interaction,
+            model_id=model_id,
+            endpoint="interactions",
+            is_batch=False,
+            fallback_image_count=billed_layers,
+            fallback_image_size=str(custom_size or image_size),
+            fallback_thinking_level=thinking_level,
+            wall_s=nb3_wall_s,
+        )
+        nb3_cost_sources.append(nb3_tel.cost_source)
         billing["genmedia_images_generated"] += 1
         billing["genmedia_layers_billed"] += billed_layers
+        billing["nb3_input_tokens"] += nb3_tel.input_tokens
+        billing["nb3_thought_tokens"] += nb3_tel.thought_tokens
+        billing["nb3_image_output_tokens"] += nb3_tel.media_output_tokens
         billing["estimated_api_cost_usd"] = round(
-            billing["estimated_api_cost_usd"]
-            + estimate_nb3_call_cost_usd(
-                image_size=str(custom_size or image_size),
-                layer_count=billed_layers,
-                batch=batch,
-            ),
-            6,
+            billing["estimated_api_cost_usd"] + nb3_tel.cost_usd, 6
+        )
+        billing["actual_api_cost_usd"] = round(billing["actual_api_cost_usd"] + nb3_tel.cost_usd, 6)
+        billing["cost_source"] = (
+            "usage_metadata"
+            if all(src == "usage_metadata" for src in nb3_cost_sources)
+            else "estimate"
         )
 
         # 5-stage deterministic unification baker
@@ -1676,6 +2364,7 @@ def render_genmedia_asset(
                     "failed_checks": ["multilayer_fg_alpha"],
                     "critique": fg_alpha_issue,
                     "metrics": asdict(comp_telemetry),
+                    "nb3_telemetry": asdict(nb3_tel),
                 }
             )
             retry_critique = fg_alpha_issue
@@ -1710,8 +2399,14 @@ def render_genmedia_asset(
 
         if qa_res.vlm_qa_calls > 0:
             billing["genmedia_vlm_qa_calls"] += qa_res.vlm_qa_calls
+            billing["decision_qa_calls"] += qa_res.decision_qa_calls
+            billing["helium_qa_calls"] += qa_res.helium_qa_calls
             billing["estimated_api_cost_usd"] = round(
-                billing["estimated_api_cost_usd"] + qa_res.vlm_qa_calls * VLM_QA_CALL_COST_USD,
+                billing["estimated_api_cost_usd"] + qa_res.qa_cost_usd,
+                6,
+            )
+            billing["actual_api_cost_usd"] = round(
+                billing["actual_api_cost_usd"] + qa_res.qa_cost_usd,
                 6,
             )
 
@@ -1727,6 +2422,9 @@ def render_genmedia_asset(
                 "detected_tokens": qa_res.detected_tokens,
                 "critique": qa_res.critique,
                 "vlm_qa_calls": qa_res.vlm_qa_calls,
+                "decision_qa_calls": qa_res.decision_qa_calls,
+                "helium_qa_calls": qa_res.helium_qa_calls,
+                "nb3_telemetry": asdict(nb3_tel),
                 "metrics": qa_res.metrics,
             }
         )

@@ -162,7 +162,7 @@ def test_build_plate_interaction_kwargs_progressive_chaining_and_banned_params()
         "image_size": "2K",
         "background": "opaque",
     }
-    assert kw1["generation_config"] == {"thinking_level": "high"}
+    assert kw1["generation_config"] == {"thinking_level": "medium"}
     assert not (banned_keys & set(kw1))
     assert not (banned_keys & set(kw1["generation_config"]))
 
