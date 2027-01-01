@@ -46,7 +46,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, Self
 from urllib.parse import unquote, urlsplit
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -1850,6 +1850,17 @@ class PlaywrightCardRenderer:
             "height_px": res["canvas_px"]["height"],
             "canvas_px": res["canvas_px"],
         }
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: object,
+    ) -> None:
+        self.close()
 
     def close(self) -> None:
         if self._browser is not None:

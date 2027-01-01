@@ -57,7 +57,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -135,7 +135,10 @@ class VoiceLockError(ValueError):
 # ---------------------------------------------------------------------------
 
 
-class TranslatedBeatResult(schemas.StrictModel):
+# NOTE: Structured Gemini v1beta `response_schema` models MUST inherit from plain `BaseModel`
+# (NOT `schemas.StrictModel` with `extra="forbid"`), because `v1beta` `generation_config.response_schema`
+# rejects JSON Schema `additionalProperties` with HTTP 400 INVALID_ARGUMENT.
+class TranslatedBeatResult(BaseModel):
     """Structured single-beat translation returned by ``gemini-helium``."""
 
     beat_id: str
@@ -143,7 +146,7 @@ class TranslatedBeatResult(schemas.StrictModel):
     caption_text: str = Field(..., min_length=1)
 
 
-class TranslatedMetadataResult(schemas.StrictModel):
+class TranslatedMetadataResult(BaseModel):
     """Structured localized YouTube metadata returned by ``gemini-helium``."""
 
     title: str = Field(..., min_length=5, max_length=100)
@@ -152,14 +155,14 @@ class TranslatedMetadataResult(schemas.StrictModel):
     pinned_comment: str = Field(..., min_length=5)
 
 
-class DescriptiveAudioCueDraft(schemas.StrictModel):
+class DescriptiveAudioCueDraft(BaseModel):
     """Structured single AD cue returned by ``gemini-helium``."""
 
     gap_id: str
     description_text: str = Field(..., min_length=1)
 
 
-class DescriptiveAudioBatchDraft(schemas.StrictModel):
+class DescriptiveAudioBatchDraft(BaseModel):
     """Structured list of AD visual descriptions for all eligible natural pauses."""
 
     cues: list[DescriptiveAudioCueDraft] = Field(default_factory=list)
@@ -701,10 +704,16 @@ def _place_dub_beats_into_voice_master(
     *,
     work_dir: Path,
     use_soxr: bool,
+    target_total_samples: int | None = None,
 ) -> Path:
     """Place dubbed beat WAVs sample-exact into 48 kHz stereo ``voice_master_48k_<lang>.wav``."""
     work_dir.mkdir(parents=True, exist_ok=True)
     out_voice_master.parent.mkdir(parents=True, exist_ok=True)
+    final_samples = (
+        int(target_total_samples)
+        if target_total_samples is not None and int(target_total_samples) >= timeline.total_samples
+        else timeline.total_samples
+    )
     resample_expr = (
         f"aresample={assemble.MASTER_SAMPLE_RATE}:resampler=soxr"
         if use_soxr
@@ -810,7 +819,7 @@ def _place_dub_beats_into_voice_master(
                 "-i",
                 str(concat_list),
                 "-af",
-                f"apad,atrim=end_sample={timeline.total_samples}",
+                f"apad,atrim=end_sample={final_samples}",
                 "-c:a",
                 "pcm_s24le",
                 "-ar",
@@ -825,6 +834,59 @@ def _place_dub_beats_into_voice_master(
         tmp_master.unlink(missing_ok=True)
         raise
     return out_voice_master
+
+
+def _resolve_master_endscreen_coda_samples(
+    workspace: Path,
+    timeline: assemble.ReconciledTimeline,
+    quality: Literal["final", "draft"],
+) -> int:
+    """Detect opt-in ``--youtube-endscreen`` coda samples from ``assembly_report.json``.
+
+    Ensures MLA dub tracks and Descriptive Audio tracks match the exact English master MP4
+    duration when ``assemble.py --youtube-endscreen`` appended a silent-narration musical coda.
+    Returns ``0`` when no end-screen coda was assembled for ``quality``.
+    """
+    report_path = workspace / "05_output" / "assembly_report.json"
+    if not report_path.is_file():
+        return 0
+    try:
+        rep = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return 0
+    if not isinstance(rep, dict):
+        return 0
+    rep_quality = str(rep.get("quality") or "").strip()
+    if rep_quality and rep_quality != quality:
+        return 0
+    es = rep.get("youtube_endscreen")
+    if not isinstance(es, dict) or not es.get("enabled"):
+        return 0
+    coda_frames = int(es.get("frames") or 0)
+    if coda_frames <= 0:
+        rep_total_frames = int(rep.get("total_frames") or 0)
+        if rep_total_frames > timeline.total_frames:
+            coda_frames = rep_total_frames - timeline.total_frames
+    if coda_frames <= 0:
+        return 0
+    return coda_frames * timeline.samples_per_frame
+
+
+def _estimate_tts_usd(
+    audio_seconds: float,
+    *,
+    tts_model: str,
+    tts_mode: str,
+) -> float:
+    """Estimate 2027 Gemini TTS USD cost (~25 audio tokens/s at model output rate)."""
+    rate_per_s = 0.00030 if "lite" in tts_model else 0.00045
+    tier_mult = 0.5 if tts_mode in ("batch", "flex") else 1.0
+    return round(max(0.0, float(audio_seconds)) * rate_per_s * tier_mult, 6)
+
+
+def _estimate_transcribe_usd(audio_seconds: float) -> float:
+    """Estimate 2027 ``gemini-transcribe-1`` USD cost ($0.000047/s)."""
+    return round(max(0.0, float(audio_seconds)) * 0.000047, 6)
 
 
 def _build_localized_timeline_for_captions(
@@ -1004,6 +1066,9 @@ def dub_lecture_language(
     """Execute Same-Voice Isochronic Cross-Lingual MLA dubbing for a single target language."""
     t0 = time.monotonic()
     timeline = assemble.build_reconciled_timeline(workspace, storyboard, quality=quality)
+    coda_samples = _resolve_master_endscreen_coda_samples(workspace, timeline, quality)
+    target_master_samples = timeline.total_samples + coda_samples
+    en_dur_s = target_master_samples / float(assemble.MASTER_SAMPLE_RATE)
     voice_cfg = resolve_locked_book_voice(
         workspace,
         target_lang=lang,
@@ -1029,8 +1094,9 @@ def dub_lecture_language(
             "voice_mode": voice_cfg.mode,
             "bootstrap_voice_called": False,
             "locale_chars_per_sec": resolve_locale_chars_per_sec(lang),
-            "target_samples": timeline.total_samples,
-            "english_duration_s": round(timeline.total_duration_s, 6),
+            "target_samples": target_master_samples,
+            "english_duration_s": round(en_dur_s, 6),
+            "endscreen_coda_s": round(coda_samples / float(assemble.MASTER_SAMPLE_RATE), 6),
             "beats_planned": len(plans),
             "per_beat_plan": [
                 {
@@ -1051,10 +1117,32 @@ def dub_lecture_language(
     cache_audio_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    # Lazily initialize live Gemini client for CLI runs (when no offline mock functions were injected)
+    live_client = client
+    if live_client is None and translate_fn is None and synth_fn is None:
+        live_client = gemini_qa.make_v1beta_client()
+
     ledger = gemini_qa.UsageLedger()
     glossary = dict(storyboard.pronunciation_glossary)
     custom_vocab = tts_align.build_custom_vocabulary(storyboard, workspace)
     warnings: list[str] = []
+    tts_audio_seconds_billed = 0.0
+    tts_retry_audio_seconds_billed = 0.0
+    transcribe_audio_seconds_billed = 0.0
+    tts_audio_cache_hits = 0
+
+    def _beat_audio_cache_path(
+        plan: BeatDubPlan, tr_obj: TranslatedBeatResult, attempt_no: int
+    ) -> Path:
+        resolved_style = voice_cfg.resolve_style(plan.style_cue)
+        full_h = schemas.compute_tts_chunk_hash(
+            model=voice_cfg.model,
+            voice_id=voice_cfg.voice_id,
+            language=voice_cfg.language,
+            style=resolved_style,
+            tts_text_clean=tr_obj.spoken_text,
+        )
+        return cache_audio_dir / f"{plan.beat_id}_a{attempt_no}_{schemas.short_hash(full_h)}.wav"
 
     # Step 1: Attempt-1 SHA-256 cached isochronic translations
     translated_attempt1: dict[str, TranslatedBeatResult] = {}
@@ -1068,7 +1156,7 @@ def dub_lecture_language(
             cache_dir=cache_trans_dir,
             glossary=glossary,
             custom_vocabulary=custom_vocab,
-            client=client,
+            client=live_client,
             translate_fn=translate_fn,
             ledger=ledger,
         )
@@ -1079,11 +1167,17 @@ def dub_lecture_language(
     # Step 2: Same-Voice TTS synthesis (Batch when requested & no custom synth_fn, else unary)
     batch_results_by_beat: dict[str, tuple[bytes, float]] = {}
     if tts_mode == "batch" and synth_fn is None:
-        api_client = client or tts_align.make_gemini_client()
+        api_client = live_client or tts_align.make_gemini_client()
         prepared_chunks: list[tts_align.PreparedChunk] = []
         hash_to_beat_id: dict[str, str] = {}
         for plan in plans:
             tr = translated_attempt1[plan.beat_id]
+            cached_wav = _beat_audio_cache_path(plan, tr, 1)
+            if cached_wav.is_file() and cached_wav.stat().st_size > 44:
+                wav_b = cached_wav.read_bytes()
+                batch_results_by_beat[plan.beat_id] = (wav_b, _wav_duration_from_bytes(wav_b))
+                tts_audio_cache_hits += 1
+                continue
             resolved_style = voice_cfg.resolve_style(plan.style_cue)
             full_h = schemas.compute_tts_chunk_hash(
                 model=voice_cfg.model,
@@ -1109,17 +1203,25 @@ def dub_lecture_language(
                     short_hash=sh,
                 )
             )
-        batch_work = dub_dir / ".batch_work"
-        raw_batch = tts_align.run_batch_synthesis(
-            api_client,
-            batch_work,
-            prepared_chunks,
-            voice_cfg,
-        )
-        for sh, (wav_b, stats) in raw_batch.items():
-            bid = hash_to_beat_id.get(sh)
-            if bid is not None:
-                batch_results_by_beat[bid] = (wav_b, float(stats.duration_s))
+        if prepared_chunks:
+            batch_work = dub_dir / ".batch_work"
+            raw_batch = tts_align.run_batch_synthesis(
+                api_client,
+                batch_work,
+                prepared_chunks,
+                voice_cfg,
+            )
+            for sh, (wav_b, stats) in raw_batch.items():
+                bid = hash_to_beat_id.get(sh)
+                if bid is not None:
+                    dur_val = float(stats.duration_s)
+                    batch_results_by_beat[bid] = (wav_b, dur_val)
+                    tts_audio_seconds_billed += dur_val
+                    plan_match = next((p for p in plans if p.beat_id == bid), None)
+                    if plan_match is not None:
+                        _beat_audio_cache_path(plan_match, translated_attempt1[bid], 1).write_bytes(
+                            wav_b
+                        )
 
     # Step 3: Per-beat time-stretch safety valve (direct / atempo<=1.12 / 1x 0.82x retry + cap)
     final_translated: dict[str, TranslatedBeatResult] = {}
@@ -1138,15 +1240,25 @@ def dub_lecture_language(
         if plan.beat_id in batch_results_by_beat:
             wav_bytes, raw_dur_s = batch_results_by_beat[plan.beat_id]
         else:
-            wav_bytes, raw_dur_s = _synthesize_single_dub_beat(
-                plan,
-                tr,
-                voice_cfg=voice_cfg,
-                tts_mode=tts_mode,
-                attempt=1,
-                client=client,
-                synth_fn=synth_fn,
-            )
+            cached_a1 = _beat_audio_cache_path(plan, tr, 1) if synth_fn is None else None
+            if cached_a1 is not None and cached_a1.is_file() and cached_a1.stat().st_size > 44:
+                wav_bytes = cached_a1.read_bytes()
+                raw_dur_s = _wav_duration_from_bytes(wav_bytes)
+                tts_audio_cache_hits += 1
+            else:
+                wav_bytes, raw_dur_s = _synthesize_single_dub_beat(
+                    plan,
+                    tr,
+                    voice_cfg=voice_cfg,
+                    tts_mode=tts_mode,
+                    attempt=1,
+                    client=live_client,
+                    synth_fn=synth_fn,
+                )
+                if synth_fn is None:
+                    tts_audio_seconds_billed += raw_dur_s
+                    if cached_a1 is not None:
+                        cached_a1.write_bytes(wav_bytes)
 
         decision = compute_atempo_decision(raw_dur_s, plan.window_s)
         retry_triggered = False
@@ -1174,20 +1286,30 @@ def dub_lecture_language(
                 cache_dir=cache_trans_dir,
                 glossary=glossary,
                 custom_vocabulary=custom_vocab,
-                client=client,
+                client=live_client,
                 translate_fn=translate_fn,
                 ledger=ledger,
             )
             tr = tr_retry
-            retry_wav_bytes, retry_dur_s = _synthesize_single_dub_beat(
-                plan,
-                tr,
-                voice_cfg=voice_cfg,
-                tts_mode="flex" if tts_mode == "flex" else "standard",
-                attempt=2,
-                client=client,
-                synth_fn=synth_fn,
-            )
+            cached_a2 = _beat_audio_cache_path(plan, tr, 2) if synth_fn is None else None
+            if cached_a2 is not None and cached_a2.is_file() and cached_a2.stat().st_size > 44:
+                retry_wav_bytes = cached_a2.read_bytes()
+                retry_dur_s = _wav_duration_from_bytes(retry_wav_bytes)
+                tts_audio_cache_hits += 1
+            else:
+                retry_wav_bytes, retry_dur_s = _synthesize_single_dub_beat(
+                    plan,
+                    tr,
+                    voice_cfg=voice_cfg,
+                    tts_mode="flex" if tts_mode == "flex" else "standard",
+                    attempt=2,
+                    client=live_client,
+                    synth_fn=synth_fn,
+                )
+                if synth_fn is None:
+                    tts_retry_audio_seconds_billed += retry_dur_s
+                    if cached_a2 is not None:
+                        cached_a2.write_bytes(retry_wav_bytes)
             final_wav_bytes = retry_wav_bytes
             final_raw_dur_s = retry_dur_s
             decision2 = compute_atempo_decision(retry_dur_s, plan.window_s)
@@ -1243,18 +1365,19 @@ def dub_lecture_language(
 
         # Optional per-beat word alignment for CJK-safe captions
         asr_words: list[tts_align.AsrWord] = []
-        if not skip_transcribe and (transcribe_fn is not None or client is not None):
+        if not skip_transcribe and (transcribe_fn is not None or live_client is not None):
             try:
                 final_bytes = final_wav_path.read_bytes()
                 if transcribe_fn is not None:
                     asr_words = transcribe_fn(final_bytes, lang, custom_vocab)
-                elif client is not None:
+                elif live_client is not None:
                     asr_words = tts_align.transcribe_with_gemini(
-                        client,
+                        live_client,
                         final_bytes,
                         language=lang,
                         custom_vocabulary=custom_vocab,
                     )
+                    transcribe_audio_seconds_billed += placed_dur_s
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Transcribe skipped for %s (%s): %s", plan.beat_id, lang, exc)
 
@@ -1295,7 +1418,7 @@ def dub_lecture_language(
             }
         )
 
-    # Step 4: Place sample-exact into 48 kHz voice_master_48k_<lang>.wav (exact timeline.total_samples)
+    # Step 4: Place sample-exact into 48 kHz voice_master_48k_<lang>.wav (exact target_master_samples)
     use_soxr = assemble.detect_soxr_support()
     dub_voice_master = dub_dir / f"voice_master_48k_{lang}.wav"
     _place_dub_beats_into_voice_master(
@@ -1304,11 +1427,22 @@ def dub_lecture_language(
         dub_voice_master,
         work_dir=work_dir,
         use_soxr=use_soxr,
+        target_total_samples=target_master_samples,
     )
 
     # Step 5: Mix over UNTOUCHED 03_audio/music_bed_48k.wav + 03_audio/sfx_bus_48k.wav + loudnorm
     music_bed_cand = workspace / "03_audio" / "music_bed_48k.wav"
     music_bed_path = music_bed_cand if music_bed_cand.is_file() else None
+    effective_music_bed_path = music_bed_path
+    if coda_samples > 0 and music_bed_path is not None:
+        ext_music_path = work_dir / f"music_bed_endscreen_{lang}_48k.wav"
+        effective_music_bed_path, _music_coda_meta = assemble.build_endscreen_music_bed(
+            workspace,
+            music_bed_path,
+            lecture_samples=timeline.total_samples,
+            coda_samples=coda_samples,
+            out_wav_path=ext_music_path,
+        )
     sfx_bus_cand = workspace / "03_audio" / "sfx_bus_48k.wav"
     sfx_bus_path = sfx_bus_cand if sfx_bus_cand.is_file() else None
 
@@ -1317,10 +1451,11 @@ def dub_lecture_language(
         workspace,
         timeline,
         dub_voice_master,
-        music_bed_path=music_bed_path,
+        music_bed_path=effective_music_bed_path,
         enable_ponder_chime=(sfx_bus_path is None),
         sfx_bus_path=sfx_bus_path,
         output_path=dub_pre_master,
+        total_samples_override=target_master_samples if coda_samples > 0 else None,
     )
 
     dub_m4a_path = dub_dir / f"dub_{lang}.m4a"
@@ -1344,7 +1479,6 @@ def dub_lecture_language(
         )
 
     dub_dur_s = _probe_audio_duration_s(dub_m4a_path)
-    en_dur_s = timeline.total_duration_s
     dur_delta_s = abs(dub_dur_s - en_dur_s)
 
     # Step 6: CJK-safe captions, localized YouTube metadata, optional Tier-B strings & thumbnails
@@ -1361,7 +1495,7 @@ def dub_lecture_language(
         timeline,
         lang=lang,
         tier=tier,
-        client=client,
+        client=live_client,
         translate_meta_fn=translate_meta_fn,
         ledger=ledger,
     )
@@ -1382,27 +1516,53 @@ def dub_lecture_language(
         thumb_script = _SCRIPT_DIR / "thumbnails.py"
         thumb_plan = workspace / "05_output" / "thumbnails" / "thumbnail_plan.json"
         if thumb_script.is_file() and thumb_plan.is_file():
+            # Preserve existing VLM QA packaging_qa_report.json & other locales non-destructively
             try:
-                proc = subprocess.run(
-                    [
-                        sys.executable,
-                        str(thumb_script),
-                        "--workspace",
-                        str(workspace),
-                        "--locales",
-                        lang,
-                        "--skip-vlm-qa",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                import thumbnails as thumbnails_mod
+
+                thumbnails_triggered = thumbnails_mod.ensure_localized_thumbnails_non_destructive(
+                    workspace, lang
                 )
-                thumbnails_triggered = proc.returncode == 0
-            except OSError:
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Non-destructive thumbnail localization check failed: %s", exc)
                 thumbnails_triggered = False
+
+            if not thumbnails_triggered:
+                try:
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            str(thumb_script),
+                            "--workspace",
+                            str(workspace),
+                            "--locales",
+                            lang,
+                            "--skip-vlm-qa",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    thumbnails_triggered = proc.returncode == 0
+                except OSError:
+                    thumbnails_triggered = False
 
     def _rel(p: Path) -> str:
         return p.resolve().relative_to(workspace.resolve()).as_posix()
+
+    ledger_summary = ledger.summary()
+    est_tts_usd = round(
+        _estimate_tts_usd(tts_audio_seconds_billed, tts_model=voice_cfg.model, tts_mode=tts_mode)
+        + _estimate_tts_usd(
+            tts_retry_audio_seconds_billed,
+            tts_model=voice_cfg.model,
+            tts_mode="flex" if tts_mode == "flex" else "standard",
+        ),
+        6,
+    )
+    est_transcribe_usd = _estimate_transcribe_usd(transcribe_audio_seconds_billed)
+    est_llm_usd = float(ledger_summary.get("total_cost_usd") or 0.0)
+    est_total_usd = round(est_llm_usd + est_tts_usd + est_transcribe_usd, 6)
 
     report: dict[str, Any] = {
         "schema_version": "1.0",
@@ -1415,8 +1575,9 @@ def dub_lecture_language(
         "voice_mode": voice_cfg.mode,
         "bootstrap_voice_called": False,
         "locale_chars_per_sec": resolve_locale_chars_per_sec(lang),
-        "target_samples": timeline.total_samples,
+        "target_samples": target_master_samples,
         "english_duration_s": round(en_dur_s, 6),
+        "endscreen_coda_s": round(coda_samples / float(assemble.MASTER_SAMPLE_RATE), 6),
         "dub_duration_s": round(dub_dur_s, 6),
         "duration_delta_s": round(dur_delta_s, 6),
         "music_stem_reused": music_bed_path is not None,
@@ -1428,6 +1589,14 @@ def dub_lecture_language(
         "beats_atempo_capped": beats_capped,
         "max_atempo_applied": round(max_atempo_applied, 4),
         "translation_cache_hits": translation_cache_hits,
+        "tts_audio_cache_hits": tts_audio_cache_hits,
+        "tts_audio_seconds_billed": round(
+            tts_audio_seconds_billed + tts_retry_audio_seconds_billed, 3
+        ),
+        "transcribe_audio_seconds_billed": round(transcribe_audio_seconds_billed, 3),
+        "estimated_tts_usd": est_tts_usd,
+        "estimated_transcribe_usd": est_transcribe_usd,
+        "estimated_total_usd": est_total_usd,
         "captions_count": len(cues),
         "localized_thumbnails_triggered": thumbnails_triggered,
         "loudness": loudness_info,
@@ -1444,7 +1613,7 @@ def dub_lecture_language(
         },
         "per_beat": per_beat_report,
         "warnings": warnings,
-        "telemetry": ledger.summary(),
+        "telemetry": ledger_summary,
         "elapsed_wall_s": round(time.monotonic() - t0, 3),
         "updated_at": datetime.now(UTC).isoformat(),
     }
@@ -1774,10 +1943,14 @@ def generate_descriptive_audio(
     t0 = time.monotonic()
     ad_voice_cfg = validate_ad_voice(ad_voice, tts_model=tts_model)
     timeline = assemble.build_reconciled_timeline(workspace, storyboard, quality=quality)
+    coda_samples = _resolve_master_endscreen_coda_samples(workspace, timeline, quality)
+    target_master_samples = timeline.total_samples + coda_samples
+    en_dur_s = target_master_samples / float(assemble.MASTER_SAMPLE_RATE)
     gaps = scan_descriptive_audio_gaps(timeline, storyboard)
 
     acc_dir = workspace / "05_output" / "accessibility"
     work_dir = acc_dir / ".tmp"
+    cache_dir = acc_dir / ".cache"
     ledger = gemini_qa.UsageLedger()
 
     cues_text = script_descriptive_audio_cues(
@@ -1799,6 +1972,9 @@ def generate_descriptive_audio(
             "min_gap_s": AD_MIN_GAP_S,
             "safety_margin_s": AD_SAFETY_MARGIN_S,
             "music_duck_db": AD_MUSIC_DUCK_DB,
+            "target_samples": target_master_samples,
+            "english_duration_s": round(en_dur_s, 6),
+            "endscreen_coda_s": round(coda_samples / float(assemble.MASTER_SAMPLE_RATE), 6),
             "eligible_gaps": len(gaps),
             "cues": [
                 {
@@ -1817,11 +1993,14 @@ def generate_descriptive_audio(
 
     acc_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
 
     # Synthesize each AD cue and place strictly within [ad_window_start_s, ad_window_end_s]
     ad_placements: list[tuple[Path, int, float]] = []
     ad_windows_samples: list[tuple[int, int]] = []
     script_cues_out: list[dict[str, Any]] = []
+    ad_tts_audio_seconds_billed = 0.0
+    ad_tts_cache_hits = 0
 
     for g in gaps:
         desc_text = cues_text.get(g.gap_id, "").strip()
@@ -1839,15 +2018,30 @@ def generate_descriptive_audio(
                 except ValueError:
                     dur_s = _wav_duration_from_bytes(wav_bytes)
         else:
-            api_client = client or tts_align.make_gemini_client()
-            wav_bytes, stats = tts_align.synthesize_tts_unary(
-                api_client,
-                voice_cfg=ad_voice_cfg,
+            cue_hash = schemas.compute_tts_chunk_hash(
+                model=ad_voice_cfg.model,
+                voice_id=ad_voice_cfg.voice_id,
+                language=ad_voice_cfg.language,
+                style=ad_voice_cfg.resolve_style("exposition"),
                 tts_text_clean=desc_text,
-                resolved_style=ad_voice_cfg.resolve_style("exposition"),
-                mode="standard",
             )
-            dur_s = float(stats.duration_s)
+            cached_cue = cache_dir / f"{g.gap_id}_{schemas.short_hash(cue_hash)}.wav"
+            if cached_cue.is_file() and cached_cue.stat().st_size > 44:
+                wav_bytes = cached_cue.read_bytes()
+                dur_s = _wav_duration_from_bytes(wav_bytes)
+                ad_tts_cache_hits += 1
+            else:
+                api_client = client or tts_align.make_gemini_client()
+                wav_bytes, stats = tts_align.synthesize_tts_unary(
+                    api_client,
+                    voice_cfg=ad_voice_cfg,
+                    tts_text_clean=desc_text,
+                    resolved_style=ad_voice_cfg.resolve_style("exposition"),
+                    mode="standard",
+                )
+                dur_s = float(stats.duration_s)
+                ad_tts_audio_seconds_billed += dur_s
+                cached_cue.write_bytes(wav_bytes)
 
         raw_cue_wav = work_dir / f"{g.gap_id}_raw.wav"
         raw_cue_wav.write_bytes(wav_bytes)
@@ -1886,7 +2080,7 @@ def generate_descriptive_audio(
             }
         )
 
-    # Render AD-only 48 kHz stereo stem
+    # Render AD-only 48 kHz stereo stem (padded silently across any end-screen coda)
     use_soxr = assemble.detect_soxr_support()
     resample_expr = (
         f"aresample={assemble.MASTER_SAMPLE_RATE}:resampler=soxr"
@@ -1907,7 +2101,7 @@ def generate_descriptive_audio(
                 "-i",
                 f"anullsrc=r={assemble.MASTER_SAMPLE_RATE}:cl=stereo",
                 "-af",
-                f"atrim=end_sample={timeline.total_samples}",
+                f"atrim=end_sample={target_master_samples}",
                 "-c:a",
                 "pcm_s24le",
                 "-ar",
@@ -1934,14 +2128,14 @@ def generate_descriptive_audio(
                 f"adelay={delay_samps}S:all=1[ad{idx}]"
             )
         if len(ad_placements) == 1:
-            parts.append(f"[ad0]apad,atrim=end_sample={timeline.total_samples}[ad_out]")
+            parts.append(f"[ad0]apad,atrim=end_sample={target_master_samples}[ad_out]")
         else:
             ins = "".join(f"[ad{i}]" for i in range(len(ad_placements)))
             wts = " ".join("1" for _ in ad_placements)
             parts.append(
                 f"{ins}amix=inputs={len(ad_placements)}:duration=longest:"
                 f"weights='{wts}':normalize=0,"
-                f"apad,atrim=end_sample={timeline.total_samples}[ad_out]"
+                f"apad,atrim=end_sample={target_master_samples}[ad_out]"
             )
         cmd.extend(
             [
@@ -1984,8 +2178,8 @@ def generate_descriptive_audio(
             str(ad_voice_wav),
             "-filter_complex",
             (
-                "[0:a][1:a]amix=inputs=2:duration=first:weights='1 1':normalize=0,"
-                f"apad,atrim=end_sample={timeline.total_samples}[comb]"
+                "[0:a][1:a]amix=inputs=2:duration=longest:weights='1 1':normalize=0,"
+                f"apad,atrim=end_sample={target_master_samples}[comb]"
             ),
             "-map",
             "[comb]",
@@ -1999,9 +2193,10 @@ def generate_descriptive_audio(
         ]
     )
 
-    # Duck untouched music_bed_48k.wav by -10.0 dB under AD windows
+    # Duck untouched music_bed_48k.wav by -10.0 dB under AD windows (+ extend endscreen coda if present)
     music_bed_cand = workspace / "03_audio" / "music_bed_48k.wav"
     ducked_music_path: Path | None = None
+    effective_music_path: Path | None = None
     if music_bed_cand.is_file():
         ducked_music_path = duck_music_bed_for_ad_windows(
             music_bed_cand,
@@ -2010,6 +2205,15 @@ def generate_descriptive_audio(
             total_samples=timeline.total_samples,
             duck_db=AD_MUSIC_DUCK_DB,
         )
+        effective_music_path = ducked_music_path
+        if coda_samples > 0:
+            effective_music_path, _ad_coda_meta = assemble.build_endscreen_music_bed(
+                workspace,
+                ducked_music_path,
+                lecture_samples=timeline.total_samples,
+                coda_samples=coda_samples,
+                out_wav_path=work_dir / "music_bed_ad_endscreen_48k.wav",
+            )
 
     sfx_bus_cand = workspace / "03_audio" / "sfx_bus_48k.wav"
     sfx_bus_path = sfx_bus_cand if sfx_bus_cand.is_file() else None
@@ -2019,10 +2223,11 @@ def generate_descriptive_audio(
         workspace,
         timeline,
         combined_voice_ad,
-        music_bed_path=ducked_music_path,
+        music_bed_path=effective_music_path,
         enable_ponder_chime=(sfx_bus_path is None),
         sfx_bus_path=sfx_bus_path,
         output_path=ad_pre_master,
+        total_samples_override=target_master_samples if coda_samples > 0 else None,
     )
 
     ad_m4a_path = acc_dir / "audio_description_en.m4a"
@@ -2038,6 +2243,13 @@ def generate_descriptive_audio(
     def _rel(p: Path) -> str:
         return p.resolve().relative_to(workspace.resolve()).as_posix()
 
+    ledger_summary = ledger.summary()
+    est_ad_tts_usd = _estimate_tts_usd(
+        ad_tts_audio_seconds_billed, tts_model=ad_voice_cfg.model, tts_mode="standard"
+    )
+    est_ad_llm_usd = float(ledger_summary.get("total_cost_usd") or 0.0)
+    est_ad_total_usd = round(est_ad_llm_usd + est_ad_tts_usd, 6)
+
     script_payload: dict[str, Any] = {
         "schema_version": "1.0",
         "mode": "descriptive_audio",
@@ -2049,12 +2261,17 @@ def generate_descriptive_audio(
         "min_gap_s": AD_MIN_GAP_S,
         "safety_margin_s": AD_SAFETY_MARGIN_S,
         "music_duck_db": AD_MUSIC_DUCK_DB,
-        "target_samples": timeline.total_samples,
-        "english_duration_s": round(timeline.total_duration_s, 6),
+        "target_samples": target_master_samples,
+        "english_duration_s": round(en_dur_s, 6),
+        "endscreen_coda_s": round(coda_samples / float(assemble.MASTER_SAMPLE_RATE), 6),
         "ad_duration_s": round(ad_dur_s, 6),
-        "duration_delta_s": round(abs(ad_dur_s - timeline.total_duration_s), 6),
+        "duration_delta_s": round(abs(ad_dur_s - en_dur_s), 6),
         "cues_count": len(script_cues_out),
         "cues": script_cues_out,
+        "tts_audio_cache_hits": ad_tts_cache_hits,
+        "tts_audio_seconds_billed": round(ad_tts_audio_seconds_billed, 3),
+        "estimated_tts_usd": est_ad_tts_usd,
+        "estimated_total_usd": est_ad_total_usd,
         "loudness": loudness_info,
         "artifacts": {
             "audio_description_m4a": _rel(ad_m4a_path),
@@ -2065,7 +2282,7 @@ def generate_descriptive_audio(
             "Upload 05_output/accessibility/audio_description_en.m4a under "
             "YouTube Studio -> Languages -> English -> Descriptive audio."
         ),
-        "telemetry": ledger.summary(),
+        "telemetry": ledger_summary,
         "elapsed_wall_s": round(time.monotonic() - t0, 3),
         "updated_at": datetime.now(UTC).isoformat(),
     }

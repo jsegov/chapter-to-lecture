@@ -2587,6 +2587,144 @@ def generate_thumbnails(
             owned_renderer.close()
 
 
+def ensure_localized_thumbnails_non_destructive(
+    workspace: Path | str,
+    locale: str,
+    *,
+    renderer: render_assets.PlaywrightCardRenderer | None = None,
+) -> bool:
+    """Ensure ``$0.00`` localized thumbnails exist for ``locale`` without clobbering VLM QA reports.
+
+    If ``05_output/thumbnails/packaging_qa_report.json`` already exists:
+      1. When every candidate already has a valid on-disk localized file for ``locale``, returns
+         ``True`` immediately with zero mutations.
+      2. Otherwise, composites ONLY the missing ``locale`` PNG(s) onto each candidate's cached
+         zero-text hero image, merges ``localized_outputs[locale]`` into ``packaging_qa_report.json``
+         (preserving existing VLM QA scores, ``factual_math_check``, and all other locales), and
+         refreshes ``youtube_publish_pack.md``.
+    Returns ``False`` when no existing thumbnail plan + report is present (caller may fall back).
+    """
+    lang = str(locale).strip()
+    if not lang:
+        return False
+
+    ws = Path(workspace).expanduser().resolve()
+    thumbs_dir = ws / "05_output" / "thumbnails"
+    plan_path = thumbs_dir / "thumbnail_plan.json"
+    report_path = thumbs_dir / "packaging_qa_report.json"
+    if not plan_path.is_file() or not report_path.is_file():
+        return False
+
+    try:
+        plan = ThumbnailPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+        report = ThumbnailPackagingReport.model_validate_json(
+            report_path.read_text(encoding="utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not load existing thumbnail plan/report for %s: %s", lang, exc)
+        return False
+
+    cand_by_id = {c.concept_id: c for c in plan.candidates}
+    all_present = True
+    for crep in report.candidates:
+        existing_loc = crep.localized_outputs.get(lang)
+        if not isinstance(existing_loc, dict) or not existing_loc.get("output_path"):
+            all_present = False
+            break
+        out_p = (ws / str(existing_loc["output_path"])).resolve()
+        if not out_p.is_file() or out_p.stat().st_size <= 0:
+            all_present = False
+            break
+    if all_present and report.candidates:
+        return True
+
+    tokens = ctl_tokens.load_ctl_tokens(render_assets.resolve_tokens_path())
+    owned_renderer: render_assets.PlaywrightCardRenderer | None = None
+    active_renderer = renderer
+    if active_renderer is None:
+        owned_renderer = render_assets.PlaywrightCardRenderer()
+        active_renderer = owned_renderer
+
+    try:
+        lang_dir = thumbs_dir / "localized" / lang
+        lang_dir.mkdir(parents=True, exist_ok=True)
+        updated_candidates: list[ThumbnailCandidateReport] = []
+        advisories = list(report.advisories)
+        tofu_logged = CJK_FONT_INSTALL_ADVISORY in advisories
+
+        for crep in report.candidates:
+            cand = cand_by_id.get(crep.concept_id)
+            if cand is None or not crep.hero_image_path:
+                return False
+            hero_path = (ws / crep.hero_image_path).resolve()
+            if not hero_path.is_file():
+                return False
+            loc_entry = cand.localized_copy.get(lang) or {}
+            loc_primary = (
+                loc_entry.get("primary")
+                or loc_entry.get("headline_primary")
+                or cand.headline_primary
+            )
+            loc_secondary = (
+                loc_entry.get("secondary")
+                if "secondary" in loc_entry
+                else loc_entry.get("headline_secondary", cand.headline_secondary)
+            )
+            loc_title = loc_entry.get("title") or loc_entry.get("paired_title") or cand.paired_title
+            out_loc_png = lang_dir / f"thumb_{cand.concept_id}_{cand.slug}_{lang}.png"
+            loc_res = render_single_thumbnail(
+                cand,
+                hero_path=hero_path,
+                hero_is_transparent_rgba=(crep.hero_source == "reused_rgba_plate"),
+                out_png=out_loc_png,
+                renderer=active_renderer,
+                tokens=tokens,
+                headline_primary=loc_primary,
+                headline_secondary=loc_secondary,
+                locale=lang,
+                check_glyph_tofu=True,
+            )
+            tofu = loc_res["dom_qa"].get("glyph_tofu") or {}
+            missing_ratio = float(tofu.get("missing_glyph_ratio", 0.0))
+            if missing_ratio > 0.0 and not tofu_logged:
+                advisories.append(CJK_FONT_INSTALL_ADVISORY)
+                tofu_logged = True
+
+            merged_locs = dict(crep.localized_outputs)
+            merged_locs[lang] = {
+                "locale": lang,
+                "headline_primary": loc_primary,
+                "headline_secondary": loc_secondary,
+                "paired_title": loc_title,
+                "hero_image_sha256": crep.hero_image_sha256,
+                "output_path": _rel_path(loc_res["output_path"], ws),
+                "output_sha256": loc_res["output_sha256"],
+                "output_format": loc_res["output_format"],
+                "file_size_bytes": loc_res["file_size_bytes"],
+                "dom_qa_passed": bool(loc_res["dom_qa"].get("passed", True)),
+                "dom_qa_issues": list(loc_res["dom_qa"].get("issues") or []),
+                "missing_glyph_ratio": missing_ratio,
+                "missing_chars": list(tofu.get("missing_chars") or []),
+                "checked_chars": int(tofu.get("checked_chars", 0)),
+            }
+            updated_candidates.append(crep.model_copy(update={"localized_outputs": merged_locs}))
+
+        updated_report = report.model_copy(
+            update={"candidates": updated_candidates, "advisories": advisories}
+        )
+        publish_pack_path = ws / "05_output" / "youtube_publish_pack.md"
+        if publish_pack_path.is_file():
+            updated_pack = update_youtube_publish_pack_thumbnails(publish_pack_path, updated_report)
+            updated_report = updated_report.model_copy(
+                update={"publish_pack_updated": updated_pack}
+            )
+        schemas.save_json_atomic(report_path, updated_report)
+        return True
+    finally:
+        if owned_renderer is not None:
+            owned_renderer.close()
+
+
 # ---------------------------------------------------------------------------
 # CLI Entrypoint
 # ---------------------------------------------------------------------------

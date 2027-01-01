@@ -1315,3 +1315,234 @@ def test_dub_lecture_cli_dry_run_mla_and_descriptive_audio(
     assert payload["dubs"]["ja-JP"]["bootstrap_voice_called"] is False
     assert payload["descriptive_audio"]["ad_voice"] == "Charon"
     assert payload["descriptive_audio"]["music_duck_db"] == -10.0
+
+
+def _contains_key_recursive(obj: Any, target_key: str) -> bool:
+    if isinstance(obj, dict):
+        if target_key in obj:
+            return True
+        return any(_contains_key_recursive(v, target_key) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_contains_key_recursive(item, target_key) for item in obj)
+    return False
+
+
+def test_dub_lecture_v1beta_response_schemas_omit_additional_properties() -> None:
+    """Gemini v1beta response_schema rejects additionalProperties with HTTP 400."""
+    for model_cls in (
+        dub_lecture.TranslatedBeatResult,
+        dub_lecture.TranslatedMetadataResult,
+        dub_lecture.DescriptiveAudioCueDraft,
+        dub_lecture.DescriptiveAudioBatchDraft,
+    ):
+        js = model_cls.model_json_schema()
+        assert not _contains_key_recursive(js, "additionalProperties"), (
+            f"{model_cls.__name__} emitted forbidden additionalProperties in JSON schema!"
+        )
+
+
+def test_playwright_renderer_context_manager_and_endscreen_ctl_local_fonts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PlaywrightCardRenderer must support `with` and endscreen fonts must use https://ctl.local/fonts/."""
+    import render_assets
+
+    closed_flags: list[bool] = []
+    captured_html: list[str] = []
+
+    class _StubRenderer(render_assets.PlaywrightCardRenderer):
+        def close(self) -> None:
+            closed_flags.append(True)
+
+        def render_motion(self, html: str, **kwargs: Any) -> dict[str, Any]:
+            captured_html.append(html)
+            out_mp4 = Path(kwargs["out_mp4"])
+            _make_parity_mp4(out_mp4, quality="draft", duration_s=float(kwargs["duration_s"]))
+            return {"mp4_path": out_mp4}
+
+    with _StubRenderer() as stub:
+        assert isinstance(stub, render_assets.PlaywrightCardRenderer)
+    assert closed_flags == [True]
+
+    monkeypatch.setattr(render_assets, "PlaywrightCardRenderer", _StubRenderer)
+    ws, sb = _build_three_beat_workspace(tmp_path / "endscreen_pw", quality="draft")
+    out_coda = ws / "05_output" / ".tmp" / "coda_draft.mp4"
+    _probe, meta = assemble.build_youtube_endscreen_coda(
+        ws,
+        sb,
+        quality="draft",
+        duration_s=10.0,
+        out_mp4=out_coda,
+        prefer_playwright=True,
+    )
+    assert meta["renderer"] == "playwright_motion_normalized"
+    assert "playwright_fallback_reason" not in meta
+    assert captured_html, "Expected Playwright render_motion to receive rendered endscreen HTML"
+    assert "file://" not in captured_html[0]
+    assert "https://ctl.local/fonts/" in captured_html[0]
+    assert len(closed_flags) == 2
+
+
+def test_mla_and_descriptive_audio_match_endscreen_master_duration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MLA dubs and Descriptive Audio must match assembled lecture duration including --youtube-endscreen."""
+
+    def _forbid_bootstrap(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("bootstrap_voice must never be called")
+
+    monkeypatch.setattr(tts_align, "bootstrap_voice", _forbid_bootstrap)
+
+    ws, sb = _build_three_beat_workspace(
+        tmp_path / "endscreen_parity",
+        quality="draft",
+        with_music=True,
+        with_sfx_bus=True,
+        with_locked_voice=True,
+    )
+    # Assemble master WITH a 10.0s YouTube end-screen coda
+    asm_rep = assemble.assemble_lecture(
+        ws,
+        sb,
+        quality="draft",
+        youtube_endscreen=True,
+        endscreen_duration_s=10.0,
+        endscreen_prefer_playwright=False,
+    )
+    assert asm_rep["youtube_endscreen"]["enabled"] is True
+    expected_master_dur_s = float(asm_rep["total_duration_s"])
+    assert expected_master_dur_s >= 19.5  # 10s lecture + 10s end-screen coda
+
+    # MLA dub must match full 20.0s master (with silent narration + music swell across coda)
+    def fake_tr(plan: dub_lecture.BeatDubPlan, budget: int, attempt: int, glossary: Any) -> Any:
+        return dub_lecture.TranslatedBeatResult(
+            beat_id=plan.beat_id,
+            spoken_text="Acuerdo visual claro.",
+            caption_text="Acuerdo visual claro.",
+        )
+
+    def fake_synth(
+        text: str, voice_cfg: tts_align.VoiceConfig, style_cue: str, beat_id: str, attempt: int
+    ) -> bytes:
+        return _make_sine_wav_bytes(1.6, sample_rate=24_000, channels=1, freq_hz=240.0)
+
+    dub_rep = dub_lecture.dub_lecture_language(
+        ws,
+        sb,
+        lang="es-419",
+        quality="draft",
+        tts_mode="standard",
+        skip_transcribe=True,
+        skip_thumbnails=True,
+        translate_fn=fake_tr,
+        synth_fn=fake_synth,
+    )
+    assert math.isclose(dub_rep["endscreen_coda_s"], 10.0, abs_tol=0.1)
+    assert abs(dub_rep["dub_duration_s"] - expected_master_dur_s) <= 0.05
+    assert dub_rep["duration_delta_s"] <= 0.05
+
+    # Descriptive Audio must ALSO match full 20.0s master
+    ad_rep = dub_lecture.generate_descriptive_audio(
+        ws,
+        sb,
+        quality="draft",
+        ad_voice="Charon",
+        script_ad_fn=lambda gaps: {g.gap_id: "Diagram highlights chance." for g in gaps},
+        ad_synth_fn=lambda txt, cfg, gid: _make_sine_wav_bytes(
+            0.8, sample_rate=24_000, channels=1, freq_hz=180.0
+        ),
+    )
+    assert math.isclose(ad_rep["endscreen_coda_s"], 10.0, abs_tol=0.1)
+    assert abs(ad_rep["ad_duration_s"] - expected_master_dur_s) <= 0.05
+    assert ad_rep["duration_delta_s"] <= 0.05
+
+
+def test_dub_lecture_preserves_existing_vlm_qa_thumbnail_report(tmp_path: Path) -> None:
+    """ensure_localized_thumbnails_non_destructive must never clobber VLM QA PASS reports or other locales."""
+    import thumbnails
+
+    ws = tmp_path / "thumb_preserve"
+    thumbs_dir = ws / "05_output" / "thumbnails"
+    loc_es_dir = thumbs_dir / "localized" / "es-419"
+    loc_ja_dir = thumbs_dir / "localized" / "ja-JP"
+    loc_es_dir.mkdir(parents=True, exist_ok=True)
+    loc_ja_dir.mkdir(parents=True, exist_ok=True)
+
+    es_png = loc_es_dir / "thumb_A_skew_trap_es-419.png"
+    ja_png = loc_ja_dir / "thumb_A_skew_trap_ja-JP.png"
+    es_png.write_bytes(b"\x89PNG\r\n\x1a\nfake-es")
+    ja_png.write_bytes(b"\x89PNG\r\n\x1a\nfake-ja")
+
+    plan = thumbnails.ThumbnailPlan(
+        book_id="evals_book",
+        chapter_id="ch04_test",
+        lesson_title="Test Lecture",
+        candidates=[
+            thumbnails.ThumbnailConceptSpec(
+                concept_id="A",
+                slug="skew_trap",
+                hook_archetype="paradox_metric",
+                paired_title="Why Raw Percentages Mislead AI Eval Teams",
+                headline_primary="90.5%",
+                headline_secondary="κ = 0.25",
+                cited_beat_id="s01_b01",
+                nb3_prompt="30-degree isometric dark-obsidian calibration grid on dark obsidian plinth with glowing cyan slab",
+            )
+        ],
+    )
+    schemas.save_json_atomic(thumbs_dir / "thumbnail_plan.json", plan)
+
+    report = thumbnails.ThumbnailPackagingReport(
+        workspace=ws.as_posix(),
+        book_id="evals_book",
+        chapter_id="ch04_test",
+        duration_label="5:50",
+        passed=True,
+        vlm_qa_skipped=False,
+        candidates=[
+            thumbnails.ThumbnailCandidateReport(
+                concept_id="A",
+                slug="skew_trap",
+                hook_archetype="paradox_metric",
+                paired_title="Why Raw Percentages Mislead AI Eval Teams",
+                headline_primary="90.5%",
+                headline_secondary="κ = 0.25",
+                cited_beat_id="s01_b01",
+                ground_truth_claim=thumbnails.GroundTruthClaim(
+                    cited_beat_id="s01_b01",
+                    scene_id="scene_01",
+                    scene_title="Scene 1",
+                    spoken_text="Ninety point five percent raw agreement drops to kappa zero point two five.",
+                    caption_text="90.5% raw agreement drops to κ = 0.25.",
+                ),
+                hero_source="nb3_standard",
+                factual_math_check="PASS",
+                visual_cohesion_score=4.5,
+                passed=True,
+                localized_outputs={
+                    "es-419": {
+                        "output_path": "05_output/thumbnails/localized/es-419/thumb_A_skew_trap_es-419.png"
+                    },
+                    "ja-JP": {
+                        "output_path": "05_output/thumbnails/localized/ja-JP/thumb_A_skew_trap_ja-JP.png"
+                    },
+                },
+            )
+        ],
+        created_at=datetime.now(UTC),
+    )
+    report_path = thumbs_dir / "packaging_qa_report.json"
+    schemas.save_json_atomic(report_path, report)
+    before_sha = _sha256_file(report_path)
+
+    assert thumbnails.ensure_localized_thumbnails_non_destructive(ws, "es-419") is True
+    assert thumbnails.ensure_localized_thumbnails_non_destructive(ws, "ja-JP") is True
+    assert _sha256_file(report_path) == before_sha
+    reloaded = thumbnails.ThumbnailPackagingReport.model_validate_json(
+        report_path.read_text(encoding="utf-8")
+    )
+    assert reloaded.vlm_qa_skipped is False
+    assert reloaded.candidates[0].factual_math_check == "PASS"
+    assert set(reloaded.candidates[0].localized_outputs.keys()) == {"es-419", "ja-JP"}

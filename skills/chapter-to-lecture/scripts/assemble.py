@@ -3576,7 +3576,7 @@ def build_youtube_endscreen_coda(
             font_uris: dict[str, str] = {}
             if fonts_dir.is_dir():
                 for ttf in fonts_dir.glob("*.ttf"):
-                    font_uris[ttf.name] = ttf.resolve().as_uri()
+                    font_uris[ttf.name] = f"{render_assets.CTL_VIRTUAL_ORIGIN}/fonts/{ttf.name}"
 
             env = jinja2.Environment(
                 loader=jinja2.FileSystemLoader(str(tpl_dir)),
