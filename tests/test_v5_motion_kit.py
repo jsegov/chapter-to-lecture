@@ -941,3 +941,45 @@ def test_v5_public_symbols_exported_in_all() -> None:
     assert not missing, f"Missing V5 exports in lecture_kit.__all__: {sorted(missing)}"
     for sym in required:
         assert hasattr(lk, sym)
+
+
+def test_parallax_diorama_deepcopy_and_fast_simd_blit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression guard: bound ParallaxDiorama survives FadeIn/copy() and renders via SIMD fast blit."""
+    scene_dir = _make_scene_workspace(tmp_path, "scene_09_deepcopy_blit")
+    _write_diorama_asset(scene_dir, "hero_plate", num_layers=2)
+    monkeypatch.setenv("CTL_SCENE_DIR", str(scene_dir))
+
+    with tempconfig({"frame_rate": 15, "pixel_width": 320, "pixel_height": 180}):
+        sc = lk.LectureScene()
+        sc.setup()
+        assert getattr(sc.camera, "_ctl_fast_img_installed", False) is True
+
+        diorama = sc.load_diorama("hero_plate", overscan=1.06)
+        assert isinstance(diorama, lk.ParallaxDiorama)
+        assert diorama.scene is sc
+        # Static-background cache preservation: no permanent updater on stationary diorama
+        assert len(diorama.updaters) == 0
+
+        # Manim FadeIn / FadeOut calls mobject.copy() -> copy.deepcopy(); must not crash on scene locks
+        cloned = diorama.copy()
+        assert isinstance(cloned, lk.ParallaxDiorama)
+        assert cloned.scene is sc
+        assert cloned._hud_callouts == []
+
+        # Exercise fast axis-aligned blit + 1-slot cache hit + zero-alpha layer_1 short-circuit
+        sc.add(diorama)
+        sc.camera.reset()
+        sc.camera.capture_mobjects(sc.mobjects)
+        assert getattr(diorama.base_layer, "_ctl_blit_cache", None) is not None
+        assert (
+            getattr(diorama.layers["layer_1"], "_ctl_blit_cache", None) is None
+        )  # 0-alpha skipped!
+
+        # Second capture hits 1-slot blit cache cleanly
+        first_img_id = id(diorama.base_layer._ctl_blit_cache[1])
+        sc.camera.reset()
+        sc.camera.capture_mobjects(sc.mobjects)
+        assert id(diorama.base_layer._ctl_blit_cache[1]) == first_img_id
+        sc.tear_down()
