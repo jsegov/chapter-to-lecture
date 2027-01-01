@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width={{ sheet_width_px | default(1360) }}, height={{ sheet_height_px | default(1080) }}, initial-scale=1.0" />
+<link rel="stylesheet" href="https://ctl.local/tokens.css" />
+<style>
+  @font-face {
+    font-family: 'Inter';
+    src: url('https://ctl.local/fonts/Inter-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('https://ctl.local/fonts/Inter-Medium.ttf') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('https://ctl.local/fonts/Inter-SemiBold.ttf') format('truetype');
+    font-weight: 600;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('https://ctl.local/fonts/Inter-Bold.ttf') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+
+  :root {
+    --yt-bg: #0F0F0F;
+    --yt-surface: #181818;
+    --yt-surface-elevated: #212121;
+    --yt-border: #303030;
+    --yt-text: #F1F1F1;
+    --yt-muted: #AAAAAA;
+    --yt-font: "Inter", "Noto Sans CJK JP", "Noto Sans CJK SC", "Hiragino Sans", "Yu Gothic", sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: {{ sheet_width_px | default(1360) }}px;
+    height: {{ sheet_height_px | default(1080) }}px;
+    overflow: hidden;
+    background: var(--yt-bg);
+    color: var(--yt-text);
+    font-family: var(--yt-font);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #feed-sheet-root {
+    width: 100%;
+    height: 100%;
+    padding: 24px 36px;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    background: var(--yt-bg);
+  }
+
+  .sheet-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--yt-border);
+  }
+
+  .sheet-title-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .sheet-kicker {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: var(--ctl-blue, #58C4DD);
+  }
+
+  .sheet-title {
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--yt-text);
+  }
+
+  .sheet-meta {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 13px;
+    color: var(--yt-muted);
+  }
+
+  .meta-chip {
+    background: var(--yt-surface-elevated);
+    border: 1px solid var(--yt-border);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-weight: 600;
+    color: var(--yt-text);
+  }
+
+  .section-label {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--yt-muted);
+    margin-bottom: 10px;
+  }
+
+  /* Row 1: YouTube Home Feed Desktop (380x214px exact) */
+  .desktop-feed-row {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 28px;
+  }
+
+  .yt-home-card {
+    width: 380px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .yt-home-thumb-frame {
+    position: relative;
+    width: 380px;
+    height: 214px;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #06090F;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .yt-home-thumb-frame img {
+    width: 380px;
+    height: 214px;
+    display: block;
+    object-fit: cover;
+  }
+
+  .yt-duration-badge {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.84);
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: 0.02em;
+  }
+
+  .yt-card-body {
+    display: flex;
+    flex-direction: row;
+    gap: 12px;
+    align-items: flex-start;
+  }
+
+  .yt-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: linear-gradient(135deg, #161B22 0%, #06090F 100%);
+    border: 1.5px solid var(--ctl-blue, #58C4DD);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ctl-blue, #58C4DD);
+  }
+
+  .yt-card-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .yt-card-title {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.32;
+    color: var(--yt-text);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .yt-card-sub {
+    font-size: 12px;
+    color: var(--yt-muted);
+    line-height: 1.3;
+  }
+
+  /* Row 2: Mobile / Watch-Next Squint Strip (168x94px exact) */
+  .mobile-squint-row {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: stretch;
+    gap: 20px;
+    padding: 16px 20px;
+    border-radius: 12px;
+    background: var(--yt-surface);
+    border: 1px solid var(--yt-border);
+  }
+
+  .yt-mobile-card {
+    flex: 1;
+    display: flex;
+    flex-direction: row;
+    gap: 12px;
+    align-items: flex-start;
+    min-width: 0;
+  }
+
+  .yt-mobile-thumb-frame {
+    position: relative;
+    width: 168px;
+    height: 94px;
+    border-radius: 8px;
+    overflow: hidden;
+    flex-shrink: 0;
+    background: #06090F;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .yt-mobile-thumb-frame img {
+    width: 168px;
+    height: 94px;
+    display: block;
+    object-fit: cover;
+  }
+
+  .yt-duration-badge-sm {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.86);
+    color: #FFFFFF;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  .yt-mobile-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .yt-mobile-tag {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ctl-blue, #58C4DD);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .yt-mobile-title {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--yt-text);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .yt-mobile-copy {
+    font-size: 11px;
+    color: var(--yt-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Row 3: Optional Book Visual Bible Style Contact Sheet */
+  .bible-strip {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 20px;
+    padding: 14px 18px;
+    border-radius: 12px;
+    background: var(--yt-surface);
+    border: 1px solid var(--yt-border);
+    flex: 1;
+    min-height: 0;
+  }
+
+  .bible-meta {
+    width: 260px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .bible-heading {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--yt-text);
+  }
+
+  .bible-desc {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--yt-muted);
+  }
+
+  .bible-img-wrap {
+    flex: 1;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 8px;
+    background: #06090F;
+    border: 1px solid var(--yt-border);
+  }
+
+  .bible-img-wrap img {
+    max-width: 100%;
+    max-height: 310px;
+    object-fit: contain;
+    display: block;
+  }
+</style>
+</head>
+<body>
+  <div id="feed-sheet-root">
+    <div class="sheet-header">
+      <div class="sheet-title-group">
+        <div class="sheet-kicker">YouTube Dynamic Thumbnails &amp; A/B Test &amp; Compare · Dark-Mode Feed Sheet</div>
+        <div class="sheet-title">{{ lesson_title | default('Visual Lecture Packaging Preview') }}</div>
+      </div>
+      <div class="sheet-meta">
+        <span class="meta-chip">Runtime {{ duration_label | default('23:26') }}</span>
+        <span class="meta-chip">{{ candidates | length }} Candidate{{ 's' if (candidates | length) != 1 else '' }}</span>
+      </div>
+    </div>
+
+    <div>
+      <div class="section-label">Desktop Home Feed Preview (380 &times; 214 px)</div>
+      <div class="desktop-feed-row">
+        {% for item in candidates %}
+        <div class="yt-home-card" data-candidate-card="{{ item.concept_id }}">
+          <div class="yt-home-thumb-frame" data-desktop-frame="{{ item.concept_id }}">
+            <img src="{{ item.thumb_url }}" alt="Candidate {{ item.concept_id }}" data-feed-thumb="desktop-{{ item.concept_id }}" />
+            <div class="yt-duration-badge" data-duration-badge="{{ item.concept_id }}">{{ duration_label | default('23:26') }}</div>
+          </div>
+          <div class="yt-card-body">
+            <div class="yt-avatar">{{ item.concept_id }}</div>
+            <div class="yt-card-text">
+              <div class="yt-card-title">{{ item.paired_title }}</div>
+              <div class="yt-card-sub">
+                Variant {{ item.concept_id }} &middot; {{ item.hook_archetype }} &middot; Beat {{ item.cited_beat_id }}
+              </div>
+            </div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div>
+      <div class="section-label">Mobile &amp; Watch-Next Squint Strip (168 &times; 94 px)</div>
+      <div class="mobile-squint-row">
+        {% for item in candidates %}
+        <div class="yt-mobile-card" data-mobile-card="{{ item.concept_id }}">
+          <div class="yt-mobile-thumb-frame" data-mobile-frame="{{ item.concept_id }}">
+            <img src="{{ item.thumb_url }}" alt="Mobile Candidate {{ item.concept_id }}" data-feed-thumb="mobile-{{ item.concept_id }}" />
+            <div class="yt-duration-badge-sm">{{ duration_label | default('23:26') }}</div>
+          </div>
+          <div class="yt-mobile-info">
+            <div class="yt-mobile-tag">Variant {{ item.concept_id }} &middot; {{ item.cited_beat_id }}</div>
+            <div class="yt-mobile-title">{{ item.paired_title }}</div>
+            <div class="yt-mobile-copy">{{ item.headline_primary }}{% if item.headline_secondary %} / {{ item.headline_secondary }}{% endif %}</div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    {% if style_contact_sheet_url %}
+    <div class="bible-strip" data-style-bible-strip="true">
+      <div class="bible-meta">
+        <div class="section-label" style="margin-bottom: 0;">Book Visual Bible Anchor</div>
+        <div class="bible-heading">Master Style Contact Sheet</div>
+        <div class="bible-desc">
+          Compare obsidian matte surfaces (#06090F&ndash;#161B22), restrained palette accents, and architectural silhouettes across all three thumbnail candidates.
+        </div>
+      </div>
+      <div class="bible-img-wrap">
+        <img src="{{ style_contact_sheet_url }}" alt="Book Visual Bible Contact Sheet" data-style-contact-sheet="true" />
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</body>
+</html>

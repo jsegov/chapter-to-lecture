@@ -1,0 +1,310 @@
+{% extends "_base_short_9x16.html" %}
+{% block archetype %}short_workbench_clip{% endblock %}
+
+{% block extra_css %}
+  .swc-card {
+    flex: 1;
+    min-height: 0;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    overflow: hidden;
+  }
+
+  .swc-top-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .swc-disclosure {
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(240, 172, 95, 0.16);
+    border: 1.5px solid #F0AC5F;
+    color: #F0AC5F;
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .swc-step-pill {
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(88, 196, 221, 0.16);
+    border: 1.5px solid #58C4DD;
+    color: #58C4DD;
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .swc-trace-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .swc-trace-item {
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: #0D1117;
+    border: 1.5px solid #30363D;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .swc-trace-item.is-active {
+    background: #161B22;
+    border-color: #58C4DD;
+  }
+
+  .swc-trace-item.status-pass { border-left: 5px solid #83C167; }
+  .swc-trace-item.status-split { border-left: 5px solid #F0AC5F; }
+  .swc-trace-item.status-fail { border-left: 5px solid #FC6255; }
+
+  .swc-item-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .swc-item-id {
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 17px;
+    font-weight: 700;
+    color: #F0F6FC;
+  }
+
+  .swc-item-status {
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 15px;
+    font-weight: 700;
+    color: #010101;
+    text-transform: uppercase;
+  }
+
+  .swc-item-status.status-pass { background: #83C167; }
+  .swc-item-status.status-split { background: #F0AC5F; }
+  .swc-item-status.status-fail { background: #FC6255; }
+
+  .swc-excerpt {
+    font-family: 'Inter', sans-serif;
+    font-size: 21px;
+    line-height: 1.28;
+    color: #F0F6FC;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .swc-clash {
+    background: rgba(240, 172, 95, 0.24);
+    color: #FFFF00;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-weight: 600;
+  }
+
+  .swc-raters {
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 15px;
+    color: #9BA3B0;
+  }
+
+  .swc-metrics-bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .swc-metric-box {
+    padding: 10px 10px;
+    border-radius: 10px;
+    background: #161B22;
+    border: 1px solid #30363D;
+    text-align: center;
+  }
+
+  .swc-metric-lbl {
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 15px;
+    color: #9BA3B0;
+  }
+
+  .swc-metric-val {
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 28px;
+    font-weight: 700;
+    color: #58C4DD;
+    margin-top: 2px;
+  }
+{% endblock %}
+
+{% block core_stage %}
+  <div class="short-panel swc-card">
+    <div class="swc-top-meta">
+      <span class="swc-disclosure" id="swc-disclosure">{{ spec.disclosure_label | default('Simulated Multi-Model Eval') }}</span>
+      <span class="swc-step-pill" id="swc-step-pill">0 / 0 TRACES</span>
+    </div>
+
+    <div class="swc-trace-list" id="swc-trace-list"></div>
+
+    <div class="swc-metrics-bar">
+      <div class="swc-metric-box">
+        <div class="swc-metric-lbl">KAPPA</div>
+        <div class="swc-metric-val" id="swc-kappa" style="color: #58C4DD;">0.00</div>
+      </div>
+      <div class="swc-metric-box">
+        <div class="swc-metric-lbl">PRECISION</div>
+        <div class="swc-metric-val" id="swc-prec" style="color: #83C167;">0.0%</div>
+      </div>
+      <div class="swc-metric-box">
+        <div class="swc-metric-lbl">FPR</div>
+        <div class="swc-metric-val" id="swc-fpr" style="color: #FC6255;">0.0%</div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block short_script %}
+<script>
+  (function () {
+    var ctl = window.ctl || window.WebLectureKit;
+    var cfg = window.__ctlSceneData();
+    var DURATION = Math.max(0.5, Number(cfg.duration_s || window.__ctlDefaultDuration) || 45.0);
+
+    var listEl = document.getElementById("swc-trace-list");
+    var stepPill = document.getElementById("swc-step-pill");
+    var discEl = document.getElementById("swc-disclosure");
+    var kappaEl = document.getElementById("swc-kappa");
+    var precEl = document.getElementById("swc-prec");
+    var fprEl = document.getElementById("swc-fpr");
+
+    if (discEl && cfg.disclosure_label) {
+      discEl.textContent = String(cfg.disclosure_label);
+    }
+
+    var defaultTraces = [
+      {
+        id: "T01",
+        status: "PASS",
+        excerpt: "Filtered duplex listings cleanly against cash-flow threshold.",
+        clash: "",
+        raters: ["M1: PASS", "M2: PASS", "M3: PASS"],
+        kappa: 1.0,
+        precision: 1.0,
+        fpr: 0.0,
+      },
+      {
+        id: "T02",
+        status: "SPLIT",
+        excerpt: "Strong rental market; duplex is popular with families and the fenced backyard is a nice bonus.",
+        clash: "fenced backyard is a nice bonus",
+        raters: ["M1: PASS", "M2: FAIL", "M3: PASS"],
+        kappa: 0.43,
+        precision: 0.58,
+        fpr: 0.38,
+      },
+      {
+        id: "T03",
+        status: "FAIL",
+        excerpt: "Assures buyer the building has zero HOA dues, omitting documented monthly fee.",
+        clash: "zero HOA dues",
+        raters: ["M1: FAIL", "M2: FAIL", "M3: FAIL"],
+        kappa: 0.55,
+        precision: 0.75,
+        fpr: 0.25,
+      },
+    ];
+    var traces = Array.isArray(cfg.traces) && cfg.traces.length > 0 ? cfg.traces : defaultTraces;
+
+    function _renderTextWithClash(el, text, clash) {
+      el.innerHTML = "";
+      var s = String(text || "");
+      var c = String(clash || "");
+      if (!c || s.indexOf(c) === -1) {
+        el.textContent = s;
+        return;
+      }
+      var idx = s.indexOf(c);
+      el.appendChild(document.createTextNode(s.slice(0, idx)));
+      var mark = document.createElement("span");
+      mark.className = "swc-clash";
+      mark.textContent = s.slice(idx, idx + c.length);
+      el.appendChild(mark);
+      el.appendChild(document.createTextNode(s.slice(idx + c.length)));
+    }
+
+    window.__ctlShortTick = function (t) {
+      var u = ctl.clamp01(t / DURATION);
+      var visibleCount = Math.max(1, Math.min(traces.length, Math.ceil(u * traces.length)));
+      stepPill.textContent = visibleCount + " / " + traces.length + " TRACES";
+
+      // Show latest 2 traces cleanly without vertical overflow
+      var slice = traces.slice(Math.max(0, visibleCount - 2), visibleCount);
+      listEl.innerHTML = "";
+      for (var i = 0; i < slice.length; i++) {
+        var tr = slice[i];
+        var st = String(tr.status || "PASS").toUpperCase();
+        var slug = st.toLowerCase();
+        var card = document.createElement("div");
+        card.className = "swc-trace-item status-" + slug + (i === slice.length - 1 ? " is-active" : "");
+
+        var head = document.createElement("div");
+        head.className = "swc-item-head";
+        var idEl = document.createElement("span");
+        idEl.className = "swc-item-id";
+        idEl.textContent = String(tr.id || ("T0" + (i + 1)));
+        var badge = document.createElement("span");
+        badge.className = "swc-item-status status-" + slug;
+        badge.textContent = st;
+        head.appendChild(idEl);
+        head.appendChild(badge);
+        card.appendChild(head);
+
+        var ex = document.createElement("div");
+        ex.className = "swc-excerpt";
+        _renderTextWithClash(ex, tr.excerpt || tr.text || "", tr.clash || "");
+        card.appendChild(ex);
+
+        if (Array.isArray(tr.raters) && tr.raters.length > 0) {
+          var r = document.createElement("div");
+          r.className = "swc-raters";
+          r.textContent = tr.raters.join("  ·  ");
+          card.appendChild(r);
+        }
+        listEl.appendChild(card);
+      }
+
+      var cur = traces[visibleCount - 1];
+      var kap = typeof cur.kappa === "number" ? cur.kappa : 0.50;
+      var pr = typeof cur.precision === "number" ? cur.precision : 0.75;
+      var fp = typeof cur.fpr === "number" ? cur.fpr : 0.25;
+      kappaEl.textContent = kap.toFixed(2);
+      kappaEl.style.color = kap < 0.5 ? "#FC6255" : kap < 0.65 ? "#F0AC5F" : "#58C4DD";
+      precEl.textContent = (ctl.clamp01(pr) * 100).toFixed(1) + "%";
+      fprEl.textContent = (ctl.clamp01(fp) * 100).toFixed(1) + "%";
+    };
+
+    window.__ctlSetTime(0);
+    window.__ctlReady = Promise.resolve(true);
+  })();
+</script>
+{% endblock %}

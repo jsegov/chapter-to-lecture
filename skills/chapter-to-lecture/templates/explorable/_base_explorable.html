@@ -1,0 +1,1373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{{ title }} — Interactive Visual Explorable</title>
+{% if static_mode %}
+<link rel="stylesheet" href="./assets/tokens.css" />
+{% for css_rel in static_css_files %}
+<link rel="stylesheet" href="./assets/{{ css_rel }}" />
+{% endfor %}
+{% else %}
+<style id="ctl-tokens-css">
+{{ tokens_css | safe }}
+</style>
+{% for inline_css in inline_vendor_css %}
+<style>
+{{ inline_css | safe }}
+</style>
+{% endfor %}
+{% endif %}
+{% if embedded_fonts_css %}
+<style id="ctl-embedded-fonts">
+{{ embedded_fonts_css | safe }}
+</style>
+{% endif %}
+<style>
+  *, *::before, *::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    background: var(--ctl-bg-void, #06090F);
+    color: var(--ctl-text-primary, #F0F6FC);
+    font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, 'Noto Sans CJK JP', sans-serif;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  body {
+    min-height: 100vh;
+    background:
+      radial-gradient(ellipse 72% 38% at 50% 0%, rgba(88, 196, 221, 0.14) 0%, rgba(11, 17, 28, 0.4) 52%, transparent 100%),
+      var(--ctl-bg-void, #06090F);
+    color: var(--ctl-text-primary, #F0F6FC);
+    overflow-x: hidden;
+  }
+
+  a {
+    color: var(--ctl-blue, #58C4DD);
+    text-decoration: none;
+  }
+
+  a:hover {
+    text-decoration: underline;
+  }
+
+  .exp-shell {
+    width: 100%;
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 28px 20px 64px;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+  }
+
+  .exp-hero {
+    padding: 28px;
+    border-radius: 18px;
+    background: linear-gradient(180deg, var(--ctl-card-bg-top, #131924) 0%, var(--ctl-card-bg-bottom, #0B0F17) 100%);
+    border: 1.5px solid var(--ctl-card-border, #30363D);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .exp-kicker-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .exp-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(88, 196, 221, 0.14);
+    border: 1px solid var(--ctl-blue, #58C4DD);
+    color: var(--ctl-blue, #58C4DD);
+    font-family: 'JetBrainsMonoNL', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .exp-title {
+    font-size: clamp(26px, 4vw, 40px);
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .exp-subtitle {
+    font-size: 16px;
+    color: var(--ctl-text-muted, #9BA3B0);
+    max-width: 78ch;
+  }
+
+  .exp-chapter-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 4px;
+  }
+
+  .exp-yt-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: var(--ctl-card-bg-elevated, #161B22);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    color: var(--ctl-text-primary, #F0F6FC);
+    font-size: 13px;
+    font-weight: 600;
+    max-width: 100%;
+  }
+
+  .exp-yt-pill:hover {
+    border-color: var(--ctl-blue, #58C4DD);
+    text-decoration: none;
+  }
+
+  .exp-yt-play {
+    color: var(--ctl-red, #FC6255);
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .exp-yt-ts {
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    color: var(--ctl-blue, #58C4DD);
+    flex-shrink: 0;
+  }
+
+  .exp-yt-lbl {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .exp-epistemic-banner {
+    padding: 16px 20px;
+    border-radius: 14px;
+    background: rgba(240, 172, 95, 0.10);
+    border: 1.5px solid var(--ctl-gold, #F0AC5F);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .exp-epistemic-head {
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ctl-gold, #F0AC5F);
+  }
+
+  .exp-epistemic-body {
+    font-size: 14px;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .exp-card {
+    padding: 24px;
+    border-radius: 18px;
+    background: linear-gradient(180deg, var(--ctl-card-bg-top, #131924) 0%, var(--ctl-card-bg-bottom, #0B0F17) 100%);
+    border: 1.5px solid var(--ctl-card-border, #30363D);
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .exp-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid rgba(48, 54, 61, 0.85);
+  }
+
+  .exp-card-title {
+    font-size: clamp(20px, 2.6vw, 26px);
+    font-weight: 700;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .exp-card-kicker {
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--ctl-blue, #58C4DD);
+    margin-bottom: 4px;
+  }
+
+  /* Primary Cohen's Kappa Explorer layout */
+  .kappa-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: 24px;
+    align-items: start;
+  }
+
+  .kappa-visual-col,
+  .kappa-ctrl-col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .kappa-svg-frame {
+    padding: 16px;
+    border-radius: 14px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  #kappa-unit-svg {
+    width: 100%;
+    height: auto;
+    max-width: 440px;
+    margin: 0 auto;
+    display: block;
+  }
+
+  .kappa-axis-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    font-size: 12px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .kappa-preset-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .kappa-preset-btn {
+    padding: 9px 14px;
+    border-radius: 10px;
+    border: 1.5px solid var(--ctl-card-border, #30363D);
+    background: var(--ctl-card-bg-elevated, #161B22);
+    color: var(--ctl-text-primary, #F0F6FC);
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .kappa-preset-btn.is-active,
+  .kappa-preset-btn:hover {
+    border-color: var(--ctl-blue, #58C4DD);
+    background: rgba(88, 196, 221, 0.16);
+    color: var(--ctl-blue, #58C4DD);
+  }
+
+  .kappa-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .kappa-kpi-box {
+    padding: 12px 10px;
+    border-radius: 12px;
+    background: var(--ctl-card-bg-elevated, #161B22);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .kappa-kpi-lbl {
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    font-size: 12px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .kappa-kpi-val {
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    font-size: clamp(20px, 2.4vw, 28px);
+    font-weight: 700;
+    color: var(--ctl-blue, #58C4DD);
+  }
+
+  .kappa-formula-host {
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    text-align: center;
+    overflow-x: auto;
+    font-size: 19px;
+  }
+
+  .kappa-slider-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .kappa-slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-card-border, #30363D);
+  }
+
+  .kappa-slider-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    font-size: 13px;
+  }
+
+  .kappa-slider-input {
+    width: 100%;
+    accent-color: var(--ctl-blue, #58C4DD);
+    cursor: pointer;
+  }
+
+  .kappa-verdict-note {
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--ctl-card-bg, #0D1117);
+    border-left: 4px solid var(--ctl-blue, #58C4DD);
+    font-size: 14px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  /* Experiment Eval Harness Replay & Sim Playground sections */
+  .exp-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .exp-btn {
+    padding: 7px 13px;
+    border-radius: 8px;
+    border: 1px solid var(--ctl-card-border, #30363D);
+    background: var(--ctl-card-bg-elevated, #161B22);
+    color: var(--ctl-text-primary, #F0F6FC);
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .exp-btn.is-active {
+    border-color: var(--ctl-blue, #58C4DD);
+    background: rgba(88, 196, 221, 0.16);
+    color: var(--ctl-blue, #58C4DD);
+  }
+
+  .exp-trace-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 14px;
+  }
+
+  .exp-trace-card {
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .exp-trace-card.status-pass { border-left: 4px solid #83C167; }
+  .exp-trace-card.status-split { border-left: 4px solid #F0AC5F; }
+  .exp-trace-card.status-fail { border-left: 4px solid #FC6255; }
+
+  .exp-trace-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .exp-status-tag {
+    padding: 2px 9px;
+    border-radius: 999px;
+    color: #010101;
+    font-size: 12px;
+  }
+
+  .exp-status-tag.status-pass { background: #83C167; }
+  .exp-status-tag.status-split { background: #F0AC5F; }
+  .exp-status-tag.status-fail { background: #FC6255; }
+
+  .exp-clash-mark {
+    background: rgba(240, 172, 95, 0.24);
+    color: #FFFF00;
+    padding: 0 4px;
+    border-radius: 4px;
+    font-weight: 600;
+  }
+
+  .exp-sim-svg-wrap {
+    padding: 14px;
+    border-radius: 14px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-card-border, #30363D);
+  }
+
+  #exp-sim-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  /* Before/After Plate Scrubber */
+  .exp-scrubber-stage {
+    position: relative;
+    width: 100%;
+    max-width: 820px;
+    margin: 0 auto;
+    border-radius: 14px;
+    overflow: hidden;
+    border: 1px solid var(--ctl-card-border, #30363D);
+    background: var(--ctl-card-bg, #0D1117);
+  }
+
+  .exp-scrubber-stage img {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  .exp-scrubber-after {
+    position: absolute;
+    inset: 0;
+    clip-path: inset(0 0 0 50%);
+  }
+
+  /* Pause & Ponder + Footer */
+  .exp-ponder-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 14px;
+  }
+
+  .exp-ponder-item {
+    padding: 16px;
+    border-radius: 14px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    border-left: 4px solid var(--ctl-purple, #9A72AC);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .exp-footer-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 16px;
+  }
+
+  .exp-tip-box {
+    padding: 18px 20px;
+    border-radius: 14px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .exp-tip-title {
+    font-family: 'JetBrainsMonoNL', ui-monospace, monospace;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ctl-teal, #5CD0B3);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+
+  .exp-tip-body {
+    font-size: 14px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  @media (max-width: 820px) {
+    .exp-shell {
+      padding: 18px 14px 48px;
+      gap: 20px;
+    }
+    .exp-hero, .exp-card {
+      padding: 18px 16px;
+    }
+    .kappa-layout {
+      grid-template-columns: 1fr;
+    }
+    .kappa-kpi-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+</head>
+<body data-mode="interactive">
+  <main class="exp-shell" id="explorable-root">
+    <header class="exp-hero" data-no-overlap="true">
+      <div class="exp-kicker-row">
+        <span class="exp-kicker">INTERACTIVE VISUAL EXPLORABLE · ZERO-DEP OFFLINE LAB</span>
+        <a
+          class="exp-yt-pill"
+          href="https://youtu.be/{{ youtube_id }}?t=0"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-youtube-deeplink="true"
+          data-start-sec="0"
+        >
+          <span class="exp-yt-play">▶</span>
+          <span>Watch Full Lecture</span>
+        </a>
+      </div>
+      <h1 class="exp-title">{{ title }}</h1>
+      {% if running_example %}
+      <p class="exp-subtitle">{{ running_example }}</p>
+      {% endif %}
+
+      {% if chapters %}
+      <nav class="exp-chapter-strip" aria-label="Lecture chapter deep-links">
+        {% for ch in chapters %}
+        <a
+          class="exp-yt-pill"
+          href="https://youtu.be/{{ youtube_id }}?t={{ ch.start_s }}"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-youtube-deeplink="true"
+          data-start-sec="{{ ch.start_s }}"
+          data-no-overlap="true"
+        >
+          <span class="exp-yt-play">▶</span>
+          <span class="exp-yt-lbl">{{ ch.title }}</span>
+          <span class="exp-yt-ts">({{ ch.timestamp_str }})</span>
+        </a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+    </header>
+
+    {% if disclosure_notes %}
+    <section class="exp-epistemic-banner" id="epistemic-honesty-note" data-no-overlap="true">
+      <div class="exp-epistemic-head">Epistemic Honesty Note (Computed-Truth Experiment Disclosure)</div>
+      {% for note in disclosure_notes %}
+      <p class="exp-epistemic-body">{{ note }}</p>
+      {% endfor %}
+    </section>
+    {% endif %}
+
+    <!-- Primary Dual-Mode Interactive Widget: kappa_chance_explorer -->
+    <section class="exp-card" id="widget-kappa-section">
+      <div class="exp-card-head">
+        <div>
+          <div class="exp-card-kicker">DUAL-MODE INTERACTIVE WIDGET · COHEN'S KAPPA</div>
+          <h2 class="exp-card-title">Chance Agreement &amp; Prevalence Skew Explorer</h2>
+        </div>
+        {% if chapters %}
+        <a
+          class="exp-yt-pill"
+          href="https://youtu.be/{{ youtube_id }}?t={{ kappa_chapter_s }}"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-youtube-deeplink="true"
+          data-start-sec="{{ kappa_chapter_s }}"
+        >
+          <span class="exp-yt-play">▶</span>
+          <span>Watch in the Lecture ({{ kappa_chapter_ts }})</span>
+        </a>
+        {% endif %}
+      </div>
+
+      <div class="kappa-preset-bar" id="kappa-preset-bar">
+        <button type="button" class="kappa-preset-btn is-active" data-preset-id="email_85_80" data-no-overlap="true">
+          85%/80% Email Case
+        </button>
+        <button type="button" class="kappa-preset-btn" data-preset-id="skew_98_2" data-no-overlap="true">
+          98/2 Skew Trap
+        </button>
+        <button type="button" class="kappa-preset-btn" data-preset-id="balanced_50_50" data-no-overlap="true">
+          50/50 Balanced Baseline
+        </button>
+      </div>
+
+      <div class="kappa-layout">
+        <div class="kappa-visual-col">
+          <div class="kappa-svg-frame">
+            <svg id="kappa-unit-svg" viewBox="0 0 420 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="1x1 chance agreement matrix"></svg>
+            <div class="kappa-axis-footer">
+              <span id="kappa-axis-x" data-no-overlap="true">Horizontal: Rater A PASS rate p_A</span>
+              <span id="kappa-axis-y" data-no-overlap="true">Vertical: Rater B PASS rate p_B</span>
+            </div>
+          </div>
+          <div class="kappa-formula-host" id="kappa-formula-host"></div>
+        </div>
+
+        <div class="kappa-ctrl-col">
+          <div class="kappa-kpi-grid">
+            <div class="kappa-kpi-box" data-no-overlap="true">
+              <span class="kappa-kpi-lbl">OBSERVED P_o</span>
+              <span class="kappa-kpi-val" id="kappa-readout-po" data-metric="po" style="color: #83C167;">85.0%</span>
+            </div>
+            <div class="kappa-kpi-box" data-no-overlap="true">
+              <span class="kappa-kpi-lbl">CHANCE P_e</span>
+              <span class="kappa-kpi-val" id="kappa-readout-pe" data-metric="pe" style="color: #F0AC5F;">71.0%</span>
+            </div>
+            <div class="kappa-kpi-box" data-no-overlap="true">
+              <span class="kappa-kpi-lbl">COHEN'S κ</span>
+              <span class="kappa-kpi-val" id="kappa-readout-kappa" data-metric="kappa" style="color: #58C4DD;">0.48</span>
+            </div>
+          </div>
+
+          <div class="kappa-slider-stack" id="kappa-controls-host"></div>
+          <div class="kappa-verdict-note" id="kappa-verdict-note"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Optional Dual-Mode Experiment Panel: eval_harness_replay -->
+    <section class="exp-card" id="widget-eval-harness-section" style="display: none;">
+      <div class="exp-card-head">
+        <div>
+          <div class="exp-card-kicker">COMPUTED-TRUTH ARTIFACT · EVAL HARNESS REPLAY</div>
+          <h2 class="exp-card-title" id="ehr-exp-title">Multi-Rater Evaluation Trace Replay</h2>
+        </div>
+        <div class="exp-filter-bar" id="ehr-exp-filters"></div>
+      </div>
+      <div class="kappa-kpi-grid" id="ehr-exp-kpis"></div>
+      <div class="exp-trace-grid" id="ehr-exp-traces"></div>
+    </section>
+
+    <!-- Optional Dual-Mode Experiment Panel: sim_playground_canvas -->
+    <section class="exp-card" id="widget-sim-playground-section" style="display: none;">
+      <div class="exp-card-head">
+        <div>
+          <div class="exp-card-kicker">COMPUTED-TRUTH ARTIFACT · PARAMETER SWEEP</div>
+          <h2 class="exp-card-title" id="sim-exp-title">Prevalence Skew Regime Curve</h2>
+        </div>
+        <span class="exp-kicker" id="sim-exp-cursor-badge">p = 0.50</span>
+      </div>
+      <div class="exp-sim-svg-wrap">
+        <svg id="exp-sim-svg" viewBox="0 0 720 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Parameter sweep curve"></svg>
+      </div>
+      <div class="kappa-slider-row">
+        <div class="kappa-slider-head">
+          <label for="exp-sim-slider" data-no-overlap="true">Prevalence Sweep (p)</label>
+          <span id="exp-sim-readout" data-no-overlap="true">κ = 0.810 · P_e = 50.0%</span>
+        </div>
+        <input id="exp-sim-slider" class="kappa-slider-input" type="range" min="0" max="1" step="0.01" value="0.5" aria-label="Sweep prevalence parameter" />
+      </div>
+    </section>
+
+    <!-- Optional Before/After NB3 Plate Scrubber -->
+    {% if plate_scrubber %}
+    <section class="exp-card" id="widget-plate-scrubber">
+      <div class="exp-card-head">
+        <div>
+          <div class="exp-card-kicker">VISUAL WORLD STATE COMPARISON</div>
+          <h2 class="exp-card-title">{{ plate_scrubber.title }}</h2>
+        </div>
+        <span class="exp-kicker">{{ plate_scrubber.label_a }} ↔ {{ plate_scrubber.label_b }}</span>
+      </div>
+      <div class="exp-scrubber-stage">
+        <img src="{{ plate_scrubber.image_a_data_uri }}" alt="{{ plate_scrubber.label_a }}" />
+        <img class="exp-scrubber-after" id="exp-scrubber-after" src="{{ plate_scrubber.image_b_data_uri }}" alt="{{ plate_scrubber.label_b }}" />
+      </div>
+      <div class="kappa-slider-row">
+        <div class="kappa-slider-head">
+          <label for="exp-scrubber-range" data-no-overlap="true">Scrub {{ plate_scrubber.label_a }} → {{ plate_scrubber.label_b }}</label>
+          <span id="exp-scrubber-pct" data-no-overlap="true">50%</span>
+        </div>
+        <input id="exp-scrubber-range" class="kappa-slider-input" type="range" min="0" max="100" step="1" value="50" />
+      </div>
+    </section>
+    {% endif %}
+
+    {% if pause_and_ponder_items %}
+    <section class="exp-card" id="ponder-section">
+      <div class="exp-card-head">
+        <div>
+          <div class="exp-card-kicker">ACTIVE RECALL · PAUSE &amp; PONDER</div>
+          <h2 class="exp-card-title">Key Dilemmas From This Lecture</h2>
+        </div>
+      </div>
+      <div class="exp-ponder-list">
+        {% for item in pause_and_ponder_items %}
+        <article class="exp-ponder-item">
+          <div class="exp-trace-top">
+            <span>{{ item.scene_title }}</span>
+            <a
+              class="exp-yt-ts"
+              href="https://youtu.be/{{ youtube_id }}?t={{ item.start_s }}"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-youtube-deeplink="true"
+              data-start-sec="{{ item.start_s }}"
+            >▶ {{ item.timestamp_str }}</a>
+          </div>
+          <p class="exp-epistemic-body">{{ item.prompt }}</p>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    <footer class="exp-footer-grid">
+      <div class="exp-tip-box" id="youtube-podcasts-tip">
+        <div class="exp-tip-title">$0 YouTube Podcasts Playlist Tip</div>
+        <p class="exp-tip-body">
+          Want background audio listening without unedited RSS podcast friction? Mark your book's
+          YouTube playlist as a <strong>Podcast</strong> in YouTube Studio ($0) to unlock seamless
+          video/audio switching in YouTube Music while preserving every visual diagram on demand.
+        </p>
+      </div>
+      <div class="exp-tip-box">
+        <div class="exp-tip-title">Open-Ended Static Hosting</div>
+        <p class="exp-tip-body">
+          This interactive explorable is 100% self-contained with zero external CDN requests. Drop
+          this file directly onto GitHub Pages, Cloudflare Pages, Netlify Drop, or your own site,
+          then paste the link into your YouTube video description and pinned comment.
+        </p>
+      </div>
+    </footer>
+  </main>
+
+  <script type="application/json" id="ctl-explorable-data">{{ explorable_data_json | safe }}</script>
+
+  <script>
+    window.__ctlMode = "interactive";
+    window.__ctlTokens = {{ tokens_json | safe }};
+  </script>
+
+  {% if static_mode %}
+    {% for js_rel in static_js_files %}
+    <script src="./assets/{{ js_rel }}"></script>
+    {% endfor %}
+  {% else %}
+    {% for inline_js in inline_vendor_js %}
+    <script>
+{{ inline_js | safe }}
+    </script>
+    {% endfor %}
+  {% endif %}
+
+  <script>
+    (function () {
+      var dataEl = document.getElementById("ctl-explorable-data");
+      var payload = {};
+      try {
+        payload = dataEl ? JSON.parse(dataEl.textContent || "{}") : {};
+      } catch (_err) {
+        payload = {};
+      }
+      window.__ctlData = payload;
+      var ctl = window.ctl || window.WebLectureKit;
+
+      // ---------------------------------------------------------------------
+      // 1. Dual-Mode Cohen's Kappa & Chance Agreement Explorer (`kappa_chance_explorer`)
+      // ---------------------------------------------------------------------
+      var PRESETS = {
+        email_85_80: {
+          id: "email_85_80",
+          label: "85%/80% Email Case",
+          po: 0.85,
+          pA: 0.85,
+          pB: 0.80,
+          note: "85% raw agreement with skewed 85% / 80% PASS marginals produces P_e = 71.0% chance agreement, cutting Cohen's κ to 0.48.",
+        },
+        skew_98_2: {
+          id: "skew_98_2",
+          label: "98/2 Skew Trap",
+          // Exact 98/2 true prevalence with 5% independent rater error:
+          // marginal q = 0.98 * 0.95 + 0.02 * 0.05 = 0.932; P_o = 0.95^2 + 0.05^2 = 0.905
+          po: 0.905,
+          pA: 0.932,
+          pB: 0.932,
+          note: "At 98/2 class skew with fixed 5% rater error (P_o = 90.5%), chance agreement climbs to P_e = 87.3% and κ collapses to 0.25.",
+        },
+        balanced_50_50: {
+          id: "balanced_50_50",
+          label: "50/50 Balanced Baseline",
+          po: 0.905,
+          pA: 0.50,
+          pB: 0.50,
+          note: "With balanced 50/50 marginals and the exact same 5% rater error (P_o = 90.5%), P_e is 50.0% and κ reaches 0.81.",
+        },
+      };
+
+      function computeKappaStats(po, pA, pB) {
+        var cPo = Math.max(0, Math.min(1, Number(po)));
+        var cA = Math.max(0.01, Math.min(0.99, Number(pA)));
+        var cB = Math.max(0.01, Math.min(0.99, Number(pB)));
+        var pp = cA * cB;
+        var ff = (1 - cA) * (1 - cB);
+        var pe = pp + ff;
+        var denom = Math.max(1e-9, 1 - pe);
+        var kappa = (cPo - pe) / denom;
+        return { po: cPo, pA: cA, pB: cB, pp: pp, ff: ff, pe: pe, kappa: kappa };
+      }
+
+      var svgEl = document.getElementById("kappa-unit-svg");
+      var poReadEl = document.getElementById("kappa-readout-po");
+      var peReadEl = document.getElementById("kappa-readout-pe");
+      var kapReadEl = document.getElementById("kappa-readout-kappa");
+      var formulaHostEl = document.getElementById("kappa-formula-host");
+      var verdictNoteEl = document.getElementById("kappa-verdict-note");
+      var controlsHostEl = document.getElementById("kappa-controls-host");
+
+      var currentState = {
+        po: PRESETS.email_85_80.po,
+        pA: PRESETS.email_85_80.pA,
+        pB: PRESETS.email_85_80.pB,
+        presetId: "email_85_80",
+      };
+
+      function _svgNode(tag, attrs, text) {
+        var el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        var keys = Object.keys(attrs || {});
+        for (var i = 0; i < keys.length; i++) {
+          el.setAttribute(keys[i], String(attrs[keys[i]]));
+        }
+        if (text !== undefined) el.textContent = String(text);
+        return el;
+      }
+
+      function renderKappaState(_containerEl, state, _tokens) {
+        var st = computeKappaStats(state.po, state.pA, state.pB);
+        currentState = {
+          po: st.po,
+          pA: st.pA,
+          pB: st.pB,
+          presetId: state.presetId || null,
+        };
+
+        if (poReadEl) {
+          poReadEl.textContent = (st.po * 100).toFixed(1) + "%";
+          poReadEl.setAttribute("data-raw-value", st.po.toFixed(6));
+        }
+        if (peReadEl) {
+          peReadEl.textContent = (st.pe * 100).toFixed(1) + "%";
+          peReadEl.setAttribute("data-raw-value", st.pe.toFixed(6));
+        }
+        if (kapReadEl) {
+          kapReadEl.textContent = st.kappa.toFixed(2);
+          kapReadEl.setAttribute("data-raw-value", st.kappa.toFixed(6));
+          kapReadEl.style.color =
+            st.kappa < 0.4 ? "#FC6255" : st.kappa < 0.65 ? "#F0AC5F" : "#83C167";
+        }
+
+        if (formulaHostEl) {
+          var tex =
+            "\\kappa = \\frac{" +
+            st.po.toFixed(3) +
+            " - " +
+            st.pe.toFixed(3) +
+            "}{1 - " +
+            st.pe.toFixed(3) +
+            "} = " +
+            st.kappa.toFixed(2);
+          if (ctl && typeof ctl.renderMath === "function" && window.katex) {
+            ctl.renderMath(formulaHostEl, tex, { displayMode: false });
+          } else {
+            formulaHostEl.textContent =
+              "κ = (" + st.po.toFixed(3) + " - " + st.pe.toFixed(3) + ") / (1 - " + st.pe.toFixed(3) + ") = " + st.kappa.toFixed(2);
+          }
+        }
+
+        if (verdictNoteEl) {
+          var presetInfo = state.presetId && PRESETS[state.presetId];
+          verdictNoteEl.textContent = presetInfo
+            ? presetInfo.note
+            : "Chance agreement P_e = " +
+              (st.pe * 100).toFixed(1) +
+              "% (" +
+              (st.pp * 100).toFixed(1) +
+              "% Pass-Pass + " +
+              (st.ff * 100).toFixed(1) +
+              "% Fail-Fail) yields κ = " +
+              st.kappa.toFixed(2) +
+              ".";
+        }
+
+        // Draw crisp 1x1 chance agreement unit square inside SVG
+        if (svgEl) {
+          while (svgEl.firstChild) svgEl.removeChild(svgEl.firstChild);
+          var x0 = 66;
+          var y0 = 34;
+          var side = 290;
+          var wA = st.pA * side;
+          var hB = st.pB * side;
+          var wNotA = side - wA;
+          var hNotB = side - hB;
+
+          // Disagreement quadrants (top-right, bottom-left)
+          svgEl.appendChild(
+            _svgNode("rect", {
+              x: x0,
+              y: y0,
+              width: side,
+              height: side,
+              rx: 6,
+              fill: "#161B22",
+              stroke: "#30363D",
+              "stroke-width": 2,
+            })
+          );
+
+          // Pass-Pass chance quadrant (top-left)
+          svgEl.appendChild(
+            _svgNode("rect", {
+              x: x0,
+              y: y0,
+              width: wA.toFixed(1),
+              height: hB.toFixed(1),
+              fill: "#83C167",
+              "fill-opacity": 0.30,
+              stroke: "#83C167",
+              "stroke-width": 2,
+            })
+          );
+
+          // Fail-Fail chance quadrant (bottom-right)
+          svgEl.appendChild(
+            _svgNode("rect", {
+              x: (x0 + wA).toFixed(1),
+              y: (y0 + hB).toFixed(1),
+              width: wNotA.toFixed(1),
+              height: hNotB.toFixed(1),
+              fill: "#FC6255",
+              "fill-opacity": 0.34,
+              stroke: "#FC6255",
+              "stroke-width": 2,
+            })
+          );
+
+          // Split divider lines
+          svgEl.appendChild(
+            _svgNode("line", {
+              x1: (x0 + wA).toFixed(1),
+              y1: y0,
+              x2: (x0 + wA).toFixed(1),
+              y2: y0 + side,
+              stroke: "#58C4DD",
+              "stroke-width": 1.8,
+              "stroke-dasharray": "5 5",
+            })
+          );
+          svgEl.appendChild(
+            _svgNode("line", {
+              x1: x0,
+              y1: (y0 + hB).toFixed(1),
+              x2: x0 + side,
+              y2: (y0 + hB).toFixed(1),
+              stroke: "#F0AC5F",
+              "stroke-width": 1.8,
+              "stroke-dasharray": "5 5",
+            })
+          );
+
+          // Quadrant numeric label (only draw inside cell when cell has room)
+          if (wA >= 74 && hB >= 44) {
+            svgEl.appendChild(
+              _svgNode(
+                "text",
+                {
+                  x: (x0 + wA * 0.5).toFixed(1),
+                  y: (y0 + hB * 0.5 + 5).toFixed(1),
+                  "text-anchor": "middle",
+                  fill: "#F0F6FC",
+                  "font-family": "JetBrainsMonoNL, monospace",
+                  "font-size": 15,
+                  "font-weight": 700,
+                },
+                "P×P " + (st.pp * 100).toFixed(1) + "%"
+              )
+            );
+          }
+
+          // Top & left crisp axis annotations (non-overlapping positions)
+          svgEl.appendChild(
+            _svgNode(
+              "text",
+              {
+                x: x0 + side * 0.5,
+                y: 20,
+                "text-anchor": "middle",
+                fill: "#58C4DD",
+                "font-family": "JetBrainsMonoNL, monospace",
+                "font-size": 13,
+                "font-weight": 700,
+              },
+              "Rater A PASS = " + (st.pA * 100).toFixed(1) + "%"
+            )
+          );
+          svgEl.appendChild(
+            _svgNode(
+              "text",
+              {
+                x: x0 + side * 0.5,
+                y: y0 + side + 28,
+                "text-anchor": "middle",
+                fill: "#F0AC5F",
+                "font-family": "JetBrainsMonoNL, monospace",
+                "font-size": 13,
+                "font-weight": 700,
+              },
+              "Chance Area P_e = " + (st.pe * 100).toFixed(1) + "%"
+            )
+          );
+          var leftLbl = _svgNode(
+            "text",
+            {
+              x: 20,
+              y: y0 + side * 0.5,
+              "text-anchor": "middle",
+              fill: "#F0AC5F",
+              "font-family": "JetBrainsMonoNL, monospace",
+              "font-size": 13,
+              "font-weight": 700,
+              transform: "rotate(-90 20 " + (y0 + side * 0.5) + ")",
+            },
+            "Rater B PASS = " + (st.pB * 100).toFixed(1) + "%"
+          );
+          svgEl.appendChild(leftLbl);
+        }
+
+        // Sync slider inputs & preset highlight
+        var sPo = document.getElementById("slider-po");
+        var sA = document.getElementById("slider-pa");
+        var sB = document.getElementById("slider-pb");
+        var vPo = document.getElementById("val-po");
+        var vA = document.getElementById("val-pa");
+        var vB = document.getElementById("val-pb");
+        if (sPo) sPo.value = st.po.toFixed(3);
+        if (sA) sA.value = st.pA.toFixed(3);
+        if (sB) sB.value = st.pB.toFixed(3);
+        if (vPo) vPo.textContent = (st.po * 100).toFixed(1) + "%";
+        if (vA) vA.textContent = (st.pA * 100).toFixed(1) + "%";
+        if (vB) vB.textContent = (st.pB * 100).toFixed(1) + "%";
+
+        var btns = document.querySelectorAll("[data-preset-id]");
+        for (var b = 0; b < btns.length; b++) {
+          var pid = btns[b].getAttribute("data-preset-id");
+          if (pid === state.presetId) btns[b].classList.add("is-active");
+          else btns[b].classList.remove("is-active");
+        }
+        return st;
+      }
+
+      function mountKappaInteractive(containerEl, opts) {
+        var host = containerEl || controlsHostEl;
+        if (!host) return;
+        host.innerHTML = "";
+
+        var sliderDefs = [
+          { id: "slider-po", valId: "val-po", label: "Observed Agreement P_o", key: "po", min: 0.1, max: 1.0, step: 0.005 },
+          { id: "slider-pa", valId: "val-pa", label: "Rater A PASS Rate p_A", key: "pA", min: 0.02, max: 0.98, step: 0.002 },
+          { id: "slider-pb", valId: "val-pb", label: "Rater B PASS Rate p_B", key: "pB", min: 0.02, max: 0.98, step: 0.002 },
+        ];
+
+        for (var i = 0; i < sliderDefs.length; i++) {
+          (function (def) {
+            var row = document.createElement("div");
+            row.className = "kappa-slider-row";
+
+            var head = document.createElement("div");
+            head.className = "kappa-slider-head";
+            var lbl = document.createElement("label");
+            lbl.setAttribute("for", def.id);
+            lbl.setAttribute("data-no-overlap", "true");
+            lbl.textContent = def.label;
+            var valSpan = document.createElement("span");
+            valSpan.id = def.valId;
+            valSpan.setAttribute("data-no-overlap", "true");
+            head.appendChild(lbl);
+            head.appendChild(valSpan);
+
+            var inp = document.createElement("input");
+            inp.type = "range";
+            inp.id = def.id;
+            inp.className = "kappa-slider-input";
+            inp.min = String(def.min);
+            inp.max = String(def.max);
+            inp.step = String(def.step);
+            inp.value = String(currentState[def.key]);
+            inp.addEventListener("input", function () {
+              var next = {
+                po: currentState.po,
+                pA: currentState.pA,
+                pB: currentState.pB,
+                presetId: null,
+              };
+              next[def.key] = Number(inp.value);
+              var res = renderKappaState(svgEl, next, window.__ctlTokens);
+              if (opts && typeof opts.onStateChange === "function") opts.onStateChange(res);
+            });
+
+            row.appendChild(head);
+            row.appendChild(inp);
+            host.appendChild(row);
+          })(sliderDefs[i]);
+        }
+
+        var presetBtns = document.querySelectorAll("[data-preset-id]");
+        for (var k = 0; k < presetBtns.length; k++) {
+          (function (btn) {
+            btn.addEventListener("click", function () {
+              var pid = btn.getAttribute("data-preset-id");
+              var p = PRESETS[pid];
+              if (!p) return;
+              var res = renderKappaState(
+                svgEl,
+                { po: p.po, pA: p.pA, pB: p.pB, presetId: pid },
+                window.__ctlTokens
+              );
+              if (opts && typeof opts.onStateChange === "function") opts.onStateChange(res);
+            });
+          })(presetBtns[k]);
+        }
+
+        renderKappaState(svgEl, currentState, window.__ctlTokens);
+      }
+
+      var kappaWidget = {
+        id: "kappa_chance_explorer",
+        renderState: renderKappaState,
+        setTime: function (tSeconds) {
+          var u = Math.max(0, Math.min(1, Number(tSeconds) / 10));
+          var p = 0.5 + 0.432 * u;
+          return renderKappaState(svgEl, { po: 0.905, pA: p, pB: p, presetId: null }, window.__ctlTokens);
+        },
+        mountInteractive: mountKappaInteractive,
+      };
+      if (ctl && typeof ctl.registerWidget === "function") {
+        ctl.registerWidget(kappaWidget);
+      } else {
+        window.__ctlWidget = kappaWidget;
+      }
+      window.__ctlWidgets = { kappa_chance_explorer: kappaWidget };
+      mountKappaInteractive(controlsHostEl, {});
+
+      // ---------------------------------------------------------------------
+      // 2. Mount ExperimentArtifact `eval_harness_replay` when traces[] exist
+      // ---------------------------------------------------------------------
+      var experiments = Array.isArray(payload.experiments) ? payload.experiments : [];
+      var primaryExp = experiments.length > 0 ? experiments[0] : null;
+
+      if (primaryExp && Array.isArray(primaryExp.traces) && primaryExp.traces.length > 0) {
+        var ehrSec = document.getElementById("widget-eval-harness-section");
+        var ehrTitle = document.getElementById("ehr-exp-title");
+        var ehrFilters = document.getElementById("ehr-exp-filters");
+        var ehrKpis = document.getElementById("ehr-exp-kpis");
+        var ehrTraces = document.getElementById("ehr-exp-traces");
+        if (ehrSec) ehrSec.style.display = "flex";
+        if (ehrTitle && primaryExp.title) ehrTitle.textContent = String(primaryExp.title);
+
+        var ehrState = { filter: "ALL" };
+        function renderEhr(filter) {
+          ehrState.filter = filter;
+          var traces = primaryExp.traces;
+          var passN = 0, splitN = 0, failN = 0;
+          var filtered = [];
+          for (var i = 0; i < traces.length; i++) {
+            var st = String(traces[i].status || "PASS").toUpperCase();
+            if (st === "PASS") passN++;
+            else if (st === "FAIL") failN++;
+            else splitN++;
+            if (filter === "ALL" || st === filter) filtered.push(traces[i]);
+          }
+          if (ehrKpis) {
+            var m = primaryExp.metrics || {};
+            var kVal = typeof m.kappa === "number" ? m.kappa.toFixed(2) : typeof m.panel_fleiss_kappa === "number" ? m.panel_fleiss_kappa.toFixed(2) : "—";
+            var prVal = typeof m.precision === "number" ? (m.precision * 100).toFixed(1) + "%" : "—";
+            ehrKpis.innerHTML =
+              '<div class="kappa-kpi-box"><span class="kappa-kpi-lbl">PANEL KAPPA</span><span class="kappa-kpi-val">' + kVal + '</span></div>' +
+              '<div class="kappa-kpi-box"><span class="kappa-kpi-lbl">PRECISION VS GOLD</span><span class="kappa-kpi-val" style="color:#83C167;">' + prVal + '</span></div>' +
+              '<div class="kappa-kpi-box"><span class="kappa-kpi-lbl">PASS / SPLIT / FAIL</span><span class="kappa-kpi-val" style="color:#F0AC5F;">' + passN + ' / ' + splitN + ' / ' + failN + '</span></div>';
+          }
+          if (ehrTraces) {
+            ehrTraces.innerHTML = "";
+            for (var j = 0; j < filtered.length; j++) {
+              var tr = filtered[j];
+              var stu = String(tr.status || "PASS").toUpperCase();
+              var slug = stu.toLowerCase();
+              var card = document.createElement("article");
+              card.className = "exp-trace-card status-" + slug;
+
+              var top = document.createElement("div");
+              top.className = "exp-trace-top";
+              var idS = document.createElement("span");
+              idS.textContent = String(tr.trace_name || tr.id || ("T0" + (j + 1)));
+              var badge = document.createElement("span");
+              badge.className = "exp-status-tag status-" + slug;
+              badge.textContent = stu;
+              top.appendChild(idS);
+              top.appendChild(badge);
+              card.appendChild(top);
+
+              var ex = document.createElement("p");
+              ex.className = "exp-epistemic-body";
+              var rawTxt = String(tr.excerpt || "");
+              var cl = String(tr.clash || "");
+              if (cl && rawTxt.indexOf(cl) !== -1) {
+                var idx = rawTxt.indexOf(cl);
+                ex.appendChild(document.createTextNode(rawTxt.slice(0, idx)));
+                var mk = document.createElement("mark");
+                mk.className = "exp-clash-mark";
+                mk.textContent = cl;
+                ex.appendChild(mk);
+                ex.appendChild(document.createTextNode(rawTxt.slice(idx + cl.length)));
+              } else {
+                ex.textContent = rawTxt;
+              }
+              card.appendChild(ex);
+
+              if (Array.isArray(tr.raters) && tr.raters.length > 0) {
+                var rDiv = document.createElement("div");
+                rDiv.className = "kappa-kpi-lbl";
+                rDiv.textContent = tr.raters.join("  ·  ");
+                card.appendChild(rDiv);
+              }
+              ehrTraces.appendChild(card);
+            }
+          }
+          var fBtns = ehrFilters ? ehrFilters.querySelectorAll("button") : [];
+          for (var f = 0; f < fBtns.length; f++) {
+            if (fBtns[f].textContent === filter) fBtns[f].classList.add("is-active");
+            else fBtns[f].classList.remove("is-active");
+          }
+        }
+        if (ehrFilters) {
+          ["ALL", "PASS", "SPLIT", "FAIL"].forEach(function (lbl) {
+            var b = document.createElement("button");
+            b.type = "button";
+            b.className = "exp-btn";
+            b.setAttribute("data-no-overlap", "true");
+            b.textContent = lbl;
+            b.addEventListener("click", function () { renderEhr(lbl); });
+            ehrFilters.appendChild(b);
+          });
+        }
+        renderEhr("ALL");
+        window.__ctlWidgets.eval_harness_replay = { id: "eval_harness_replay", renderState: renderEhr };
+      }
+
+      // ---------------------------------------------------------------------
+      // 3. Mount ExperimentArtifact `sim_playground_canvas` when series exist
+      // ---------------------------------------------------------------------
+      if (primaryExp && primaryExp.series && Array.isArray(primaryExp.series.p) && Array.isArray(primaryExp.series.cohens_kappa)) {
+        var simSec = document.getElementById("widget-sim-playground-section");
+        var simSvg = document.getElementById("exp-sim-svg");
+        var simSlider = document.getElementById("exp-sim-slider");
+        var simReadout = document.getElementById("exp-sim-readout");
+        var simBadge = document.getElementById("sim-exp-cursor-badge");
+        if (simSec) simSec.style.display = "flex";
+
+        var xs = primaryExp.series.p.map(Number);
+        var ks = primaryExp.series.cohens_kappa.map(Number);
+        var pes = Array.isArray(primaryExp.series.chance_pe)
+          ? primaryExp.series.chance_pe.map(Number)
+          : xs.map(function (p) { return p * p + (1 - p) * (1 - p); });
+
+        function renderSim(u) {
+          if (!simSvg || xs.length < 2) return;
+          while (simSvg.firstChild) simSvg.removeChild(simSvg.firstChild);
+          var W = 720, H = 300, padL = 64, padR = 24, padT = 22, padB = 42;
+          var xMin = xs[0], xMax = xs[xs.length - 1];
+          function sx(v) { return padL + ((v - xMin) / Math.max(1e-6, xMax - xMin)) * (W - padL - padR); }
+          function sy(v) { return H - padB - Math.max(0, Math.min(1, v)) * (H - padT - padB); }
+
+          [0.0, 0.25, 0.5, 0.75, 1.0].forEach(function (yt) {
+            var yy = sy(yt);
+            simSvg.appendChild(_svgNode("line", { x1: padL, x2: W - padR, y1: yy, y2: yy, stroke: "#161B22", "stroke-width": 1.5 }));
+            simSvg.appendChild(_svgNode("text", { x: padL - 10, y: yy + 4, "text-anchor": "end", fill: "#9BA3B0", "font-family": "JetBrainsMonoNL, monospace", "font-size": 12 }, yt.toFixed(2)));
+          });
+          simSvg.appendChild(_svgNode("line", { x1: padL, x2: W - padR, y1: H - padB, y2: H - padB, stroke: "#30363D", "stroke-width": 2 }));
+          simSvg.appendChild(_svgNode("line", { x1: padL, x2: padL, y1: padT, y2: H - padB, stroke: "#30363D", "stroke-width": 2 }));
+
+          var dK = xs.map(function (x, i) { return (i === 0 ? "M " : "L ") + sx(x).toFixed(1) + " " + sy(ks[i]).toFixed(1); }).join(" ");
+          var dP = xs.map(function (x, i) { return (i === 0 ? "M " : "L ") + sx(x).toFixed(1) + " " + sy(pes[i]).toFixed(1); }).join(" ");
+          simSvg.appendChild(_svgNode("path", { d: dP, fill: "none", stroke: "#F0AC5F", "stroke-width": 3 }));
+          simSvg.appendChild(_svgNode("path", { d: dK, fill: "none", stroke: "#58C4DD", "stroke-width": 3.5 }));
+
+          var idx = Math.max(0, Math.min(xs.length - 1, Math.round(u * (xs.length - 1))));
+          var cx = sx(xs[idx]);
+          simSvg.appendChild(_svgNode("line", { x1: cx, x2: cx, y1: padT, y2: H - padB, stroke: "#FFFF00", "stroke-width": 2, "stroke-dasharray": "5 5" }));
+          simSvg.appendChild(_svgNode("circle", { cx: cx, cy: sy(ks[idx]), r: 7, fill: "#06090F", stroke: "#58C4DD", "stroke-width": 3 }));
+          simSvg.appendChild(_svgNode("circle", { cx: cx, cy: sy(pes[idx]), r: 6, fill: "#06090F", stroke: "#F0AC5F", "stroke-width": 3 }));
+
+          if (simBadge) simBadge.textContent = "p = " + xs[idx].toFixed(2);
+          if (simReadout) {
+            simReadout.textContent =
+              "p = " + (xs[idx] * 100).toFixed(0) + "% · κ = " + ks[idx].toFixed(3) + " · P_e = " + (pes[idx] * 100).toFixed(1) + "%";
+          }
+        }
+        if (simSlider) {
+          simSlider.addEventListener("input", function () { renderSim(Number(simSlider.value)); });
+        }
+        renderSim(0.5);
+        window.__ctlWidgets.sim_playground_canvas = { id: "sim_playground_canvas", renderState: renderSim };
+      }
+
+      // ---------------------------------------------------------------------
+      // 4. Optional Before/After NB3 Plate Scrubber
+      // ---------------------------------------------------------------------
+      var scrubRange = document.getElementById("exp-scrubber-range");
+      var scrubAfter = document.getElementById("exp-scrubber-after");
+      var scrubPct = document.getElementById("exp-scrubber-pct");
+      if (scrubRange && scrubAfter) {
+        scrubRange.addEventListener("input", function () {
+          var v = Math.max(0, Math.min(100, Number(scrubRange.value)));
+          scrubAfter.style.clipPath = "inset(0 0 0 " + v + "%)";
+          if (scrubPct) scrubPct.textContent = v + "%";
+        });
+      }
+
+      window.__ctlReady = Promise.resolve(true);
+    })();
+  </script>
+</body>
+</html>

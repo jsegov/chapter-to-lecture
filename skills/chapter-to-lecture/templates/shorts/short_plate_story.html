@@ -1,0 +1,232 @@
+{% extends "_base_short_9x16.html" %}
+{% block archetype %}short_plate_story{% endblock %}
+
+{% block extra_css %}
+  .sps-bg-plate-wrap {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.34;
+    pointer-events: none;
+  }
+
+  .sps-bg-plate-img {
+    width: 1180px;
+    height: 1180px;
+    object-fit: cover;
+    filter: blur(2px) saturate(1.15);
+  }
+
+  .sps-stage-card {
+    flex: 1;
+    min-height: 0;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 14px;
+    overflow: hidden;
+  }
+
+  .sps-hero-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    border-radius: 14px;
+    background: radial-gradient(ellipse 75% 75% at 50% 48%, rgba(88, 196, 221, 0.14) 0%, rgba(11, 17, 28, 0.82) 72%, rgba(6, 9, 15, 0.94) 100%);
+    border: 1px solid #30363D;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  .sps-hero-img {
+    max-width: 92%;
+    max-height: 92%;
+    object-fit: contain;
+    display: block;
+    transform-origin: center center;
+  }
+
+  .sps-pose-strip {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 12px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+
+  .sps-pose-img {
+    height: 168px;
+    width: auto;
+    object-fit: contain;
+    opacity: 0.92;
+  }
+
+  .sps-verdict-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .sps-verdict-pill {
+    flex: 1;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: #161B22;
+    border: 1.5px solid #30363D;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    text-align: center;
+  }
+
+  .sps-verdict-label {
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #9BA3B0;
+  }
+
+  .sps-verdict-val {
+    font-family: 'Inter', sans-serif;
+    font-size: 32px;
+    font-weight: 700;
+    color: #F0F6FC;
+    line-height: 1.1;
+  }
+
+  .sps-fallback-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+{% endblock %}
+
+{% block full_bleed_art %}
+  <div class="sps-bg-plate-wrap" id="sps-bg-plate-wrap">
+    {% if spec.plate_src %}
+      <img class="sps-bg-plate-img" id="sps-bg-plate-img" src="{{ spec.plate_src }}" alt="" />
+    {% endif %}
+  </div>
+{% endblock %}
+
+{% block core_stage %}
+  <div class="short-panel sps-stage-card">
+    <div class="sps-hero-viewport" id="sps-hero-viewport">
+      {% if spec.plate_src %}
+        <img class="sps-hero-img" id="sps-hero-img" src="{{ spec.plate_src }}" alt="Focal concept plate" />
+      {% else %}
+        <svg class="sps-fallback-svg" id="sps-fallback-svg" viewBox="0 0 760 400" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="sps-card-glow" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#58C4DD" stop-opacity="0.34" />
+              <stop offset="100%" stop-color="#9A72AC" stop-opacity="0.22" />
+            </linearGradient>
+          </defs>
+          <rect x="60" y="44" width="640" height="312" rx="22" fill="#0D1117" stroke="#30363D" stroke-width="2" />
+          <polygon id="sps-iso-block" points="380,96 540,176 380,256 220,176" fill="url(#sps-card-glow)" stroke="#58C4DD" stroke-width="3" />
+          <polygon points="220,176 380,256 380,316 220,236" fill="#131924" stroke="#83C167" stroke-width="2.5" />
+          <polygon points="540,176 380,256 380,316 540,236" fill="#161B22" stroke="#FC6255" stroke-width="2.5" />
+          <circle id="sps-orb" cx="380" cy="176" r="22" fill="#FFFF00" fill-opacity="0.88" />
+        </svg>
+      {% endif %}
+
+      <div class="sps-pose-strip" id="sps-pose-strip"></div>
+    </div>
+
+    <div class="sps-verdict-row" id="sps-verdict-row"></div>
+  </div>
+{% endblock %}
+
+{% block short_script %}
+<script>
+  (function () {
+    var ctl = window.ctl || window.WebLectureKit;
+    var cfg = window.__ctlSceneData();
+    var DURATION = Math.max(0.5, Number(cfg.duration_s || window.__ctlDefaultDuration) || 45.0);
+
+    var bgImg = document.getElementById("sps-bg-plate-img");
+    var heroImg = document.getElementById("sps-hero-img");
+    var poseStrip = document.getElementById("sps-pose-strip");
+    var verdictRow = document.getElementById("sps-verdict-row");
+    var orbEl = document.getElementById("sps-orb");
+
+    var defaultBadges = [
+      { label: "OBSERVED", value: "2 PASS · 1 FAIL", color: "#83C167" },
+      { label: "SIGNAL", value: "CRITERIA DRIFT", color: "#F0AC5F" },
+    ];
+    var badges = Array.isArray(cfg.verdict_badges) && cfg.verdict_badges.length > 0 ? cfg.verdict_badges : defaultBadges;
+
+    if (verdictRow) {
+      verdictRow.innerHTML = "";
+      for (var i = 0; i < Math.min(3, badges.length); i++) {
+        var b = badges[i];
+        var pill = document.createElement("div");
+        pill.className = "sps-verdict-pill";
+        var col = String(b.color || "#58C4DD");
+        pill.style.borderColor = col;
+
+        var lbl = document.createElement("div");
+        lbl.className = "sps-verdict-label";
+        lbl.textContent = String(b.label || "METRIC");
+
+        var val = document.createElement("div");
+        val.className = "sps-verdict-val";
+        val.style.color = col;
+        val.textContent = String(b.value || "");
+
+        pill.appendChild(lbl);
+        pill.appendChild(val);
+        verdictRow.appendChild(pill);
+      }
+    }
+
+    var poseSrcs = Array.isArray(cfg.pose_srcs) ? cfg.pose_srcs.slice(0, 2) : [];
+    if (poseStrip && poseSrcs.length > 0) {
+      poseStrip.innerHTML = "";
+      for (var p = 0; p < poseSrcs.length; p++) {
+        var img = document.createElement("img");
+        img.className = "sps-pose-img";
+        img.src = String(poseSrcs[p]);
+        img.alt = "";
+        poseStrip.appendChild(img);
+      }
+    }
+
+    window.__ctlShortTick = function (t) {
+      var u = ctl.clamp01(t / DURATION);
+      var driftX = Math.sin(u * Math.PI * 2) * 18;
+      var driftY = Math.cos(u * Math.PI * 2) * 12;
+      var zoom = 1.0 + 0.055 * ctl.ease.in_out_cubic(u);
+
+      if (bgImg) {
+        bgImg.style.transform =
+          "translate3d(" + (-driftX * 1.4).toFixed(2) + "px, " + (-driftY * 1.4).toFixed(2) + "px, 0) scale(" + (1.06 + 0.04 * u).toFixed(4) + ")";
+      }
+      if (heroImg) {
+        heroImg.style.transform =
+          "translate3d(" + (driftX * 0.5).toFixed(2) + "px, " + (driftY * 0.5).toFixed(2) + "px, 0) scale(" + zoom.toFixed(4) + ")";
+      }
+      if (orbEl) {
+        orbEl.setAttribute("cx", (380 + driftX * 1.8).toFixed(1));
+        orbEl.setAttribute("cy", (176 + driftY * 1.2).toFixed(1));
+      }
+    };
+
+    window.__ctlSetTime(0);
+    window.__ctlReady = Promise.resolve(true);
+  })();
+</script>
+{% endblock %}

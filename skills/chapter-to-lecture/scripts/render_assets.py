@@ -889,6 +889,8 @@ def _build_ffmpeg_mjpeg_pipe_cmd(
     crf: int = 18,
     preset: str = "medium",
     gop: int = 60,
+    level: str = "4.1",
+    timescale: int = 30000,
 ) -> list[str]:
     return [
         ffmpeg_bin,
@@ -916,7 +918,7 @@ def _build_ffmpeg_mjpeg_pipe_cmd(
         "-profile:v",
         "high",
         "-level:v",
-        "4.1",
+        str(level),
         "-preset",
         str(preset),
         "-crf",
@@ -934,7 +936,7 @@ def _build_ffmpeg_mjpeg_pipe_cmd(
         "-color_range",
         "tv",
         "-video_track_timescale",
-        "30000",
+        str(int(timescale)),
         "-an",
         "-movflags",
         "+faststart",
@@ -1088,6 +1090,9 @@ class PlaywrightCardRenderer:
         backgrounds_dir: Path | None = None,
         scene_dir: Path | None = None,
         workspace_dir: Path | None = None,
+        extra_roots: Mapping[str, Path] | None = None,
+        allow_file_urls: bool = False,
+        blocked_urls: list[str] | None = None,
     ) -> None:
         """Install offline ``https://ctl.local/**`` virtual router (zero open TCP ports).
 
@@ -1113,15 +1118,28 @@ class PlaywrightCardRenderer:
             "scene": scene_dir.resolve() if scene_dir is not None else None,
             "workspace": workspace_dir.resolve() if workspace_dir is not None else None,
         }
+        if extra_roots:
+            for raw_prefix, raw_root in extra_roots.items():
+                clean_prefix = str(raw_prefix).strip().strip("/")
+                if not clean_prefix or "/" in clean_prefix:
+                    raise ValueError(
+                        f"extra_roots mount prefix must be a single path segment; got {raw_prefix!r}"
+                    )
+                mount_roots[clean_prefix] = Path(raw_root).resolve()
 
         def _handle_route(route: Any) -> None:
             url = route.request.url
             if url.startswith(("data:", "blob:")):
                 route.continue_()
                 return
+            if allow_file_urls and url.startswith("file://"):
+                route.continue_()
+                return
 
             parsed = urlsplit(url)
             if parsed.scheme != "https" or parsed.netloc != "ctl.local":
+                if blocked_urls is not None:
+                    blocked_urls.append(url)
                 route.abort()
                 return
 
@@ -1331,6 +1349,123 @@ class PlaywrightCardRenderer:
             },
         }
 
+    def render_static_viewport(
+        self,
+        html: str,
+        *,
+        width_px: int,
+        height_px: int,
+        out_png: Path,
+        extra_roots: Mapping[str, Path] | None = None,
+        tokens: Mapping[str, Any] | None = None,
+        data: Mapping[str, Any] | None = None,
+        fonts_dir: Path | None = None,
+        vendor_dir: Path | None = None,
+        icons_dir: Path | None = None,
+        backgrounds_dir: Path | None = None,
+        scene_dir: Path | None = None,
+        workspace_dir: Path | None = None,
+        dpr: int = 1,
+        omit_background: bool = False,
+        inspect_fn: Callable[[Any], Any] | None = None,
+        blocked_urls_out: list[str] | None = None,
+    ) -> Path:
+        """Render a fixed-viewport static HTML template to PNG via offline ``https://ctl.local/``.
+
+        Aborts every external network request (non-``file://``, non-``data:``, non-``blob:``,
+        non-``https://ctl.local/``) while cleanly serving bundled fonts, ``ctl_tokens.json``,
+        and any validated local ``extra_roots`` mount directories.
+        """
+        vp_w = int(width_px)
+        vp_h = int(height_px)
+        scale = int(dpr)
+        if vp_w <= 0 or vp_h <= 0:
+            raise ValueError(f"Viewport dimensions must be positive; got {vp_w}x{vp_h}.")
+        if scale < 1:
+            raise ValueError(f"dpr must be >= 1; got {scale}.")
+
+        resolved_tokens = (
+            dict(tokens)
+            if tokens is not None
+            else ctl_tokens.load_ctl_tokens(resolve_tokens_path())
+        )
+        out_path = Path(out_png)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_png = out_path.with_name(
+            f"{out_path.stem}.tmp.{os.getpid()}.{threading.get_ident()}.png"
+        )
+
+        browser = self._ensure_browser()
+        context = browser.new_context(
+            viewport={"width": vp_w, "height": vp_h},
+            device_scale_factor=scale,
+        )
+        page = context.new_page()
+        page.add_init_script(
+            _build_seam_b_init_script(
+                mode="static",
+                tokens=resolved_tokens,
+                data=data or {},
+                anchors={},
+            )
+        )
+        self._install_ctl_virtual_route(
+            page,
+            html=html,
+            tokens_dict=resolved_tokens,
+            fonts_dir=fonts_dir,
+            vendor_dir=vendor_dir,
+            icons_dir=icons_dir,
+            backgrounds_dir=backgrounds_dir,
+            scene_dir=scene_dir,
+            workspace_dir=workspace_dir,
+            extra_roots=extra_roots,
+            allow_file_urls=True,
+            blocked_urls=blocked_urls_out,
+        )
+        try:
+            page.goto(f"{CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load")
+            page.evaluate("() => document.fonts.ready")
+            page.evaluate(
+                """async () => {
+                    const imgs = Array.from(document.images || []);
+                    await Promise.all(
+                        imgs.map((img) => {
+                            if (img.complete) {
+                                return typeof img.decode === 'function'
+                                    ? img.decode().catch(() => {})
+                                    : Promise.resolve();
+                            }
+                            return new Promise((resolve) => {
+                                img.addEventListener('load', resolve, { once: true });
+                                img.addEventListener('error', resolve, { once: true });
+                            });
+                        })
+                    );
+                    if (window.__ctlReady) {
+                        await Promise.resolve(window.__ctlReady);
+                    }
+                }"""
+            )
+            if inspect_fn is not None:
+                inspect_fn(page)
+            page.screenshot(
+                path=str(tmp_png),
+                type="png",
+                full_page=False,
+                omit_background=omit_background,
+                animations="disabled",
+            )
+            os.replace(tmp_png, out_path)
+        except BaseException:
+            tmp_png.unlink(missing_ok=True)
+            raise
+        finally:
+            page.close()
+            context.close()
+
+        return out_path
+
     def render_motion(
         self,
         html: str,
@@ -1358,6 +1493,9 @@ class PlaywrightCardRenderer:
         ffmpeg_crf: int = 18,
         ffmpeg_preset: str = "medium",
         ffmpeg_gop: int = 60,
+        level: str | None = None,
+        gop: int | None = None,
+        timescale: int | None = None,
         frame_start: int = 0,
         frame_end: int | None = None,
     ) -> dict[str, Any]:
@@ -1377,6 +1515,9 @@ class PlaywrightCardRenderer:
         f_end = total_frames if frame_end is None else min(total_frames, int(frame_end))
         slice_frames = max(1, f_end - f_start)
         clamped_keyframe_t = max(0.0, min(float(duration_s), float(keyframe_t_s)))
+        effective_level = str(level) if level is not None else "4.1"
+        effective_gop = int(gop) if gop is not None else int(ffmpeg_gop)
+        effective_timescale = int(timescale) if timescale is not None else 30000
 
         resolved_tokens = (
             dict(tokens)
@@ -1458,7 +1599,9 @@ class PlaywrightCardRenderer:
                 out_mp4=tmp_mp4,
                 crf=ffmpeg_crf,
                 preset=ffmpeg_preset,
-                gop=ffmpeg_gop,
+                gop=effective_gop,
+                level=effective_level,
+                timescale=effective_timescale,
             )
             proc = subprocess.Popen(
                 ffmpeg_cmd,

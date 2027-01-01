@@ -16,9 +16,23 @@
     min-height: 0;
   }
 
-  #scene-root[data-aspect="portrait"] .sim-grid {
+  #scene-root[data-aspect="portrait"] .ctl-hud-header,
+  #scene-root[data-narrow="true"] .ctl-hud-header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px 18px;
+  }
+
+  #scene-root[data-aspect="portrait"] .ctl-title,
+  #scene-root[data-narrow="true"] .ctl-title {
+    font-size: 36px;
+  }
+
+  #scene-root[data-aspect="portrait"] .sim-grid,
+  #scene-root[data-narrow="true"] .sim-grid {
     grid-template-columns: 1fr;
-    grid-template-rows: 1.05fr 0.95fr;
+    grid-template-rows: minmax(460px, 1.05fr) auto;
+    gap: 18px;
   }
 
   .sim-canvas-panel {
@@ -63,6 +77,22 @@
     flex: 1;
     min-height: 0;
     overflow: hidden;
+  }
+
+  #scene-root[data-aspect="portrait"] .sim-canvas-panel,
+  #scene-root[data-narrow="true"] .sim-canvas-panel,
+  #scene-root[data-aspect="portrait"] .sim-param-panel,
+  #scene-root[data-narrow="true"] .sim-param-panel,
+  #scene-root[data-aspect="portrait"] .sim-formula-panel,
+  #scene-root[data-narrow="true"] .sim-formula-panel,
+  #scene-root[data-aspect="portrait"] .sim-readouts-panel,
+  #scene-root[data-narrow="true"] .sim-readouts-panel {
+    overflow: visible;
+  }
+
+  #scene-root[data-aspect="portrait"] .sim-canvas-box,
+  #scene-root[data-narrow="true"] .sim-canvas-box {
+    min-height: 360px;
   }
 
   .sim-subhead {

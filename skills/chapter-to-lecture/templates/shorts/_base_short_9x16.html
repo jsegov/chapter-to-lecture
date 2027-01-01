@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+{% set w_px = width_px | default(1080) %}
+{% set h_px = height_px | default(1920) %}
+{% set accent = spec.accent_hex | default('#58C4DD') %}
+{% set secondary_accent = spec.secondary_accent_hex | default('#5CD0B3') %}
+{% set dur_s = spec.duration_s | default(45.0) %}
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="stylesheet" href="https://ctl.local/tokens.css" />
+{% block vendor_styles %}{% endblock %}
+<style>
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+
+  :root {
+    --ctl-vp-w: {{ w_px }}px;
+    --ctl-vp-h: {{ h_px }}px;
+    --short-scale: {{ '%.6f' | format([w_px / 1080.0, h_px / 1920.0] | min) }};
+    --short-accent: {{ accent }};
+    --short-accent-2: {{ secondary_accent }};
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: var(--ctl-vp-w);
+    height: var(--ctl-vp-h);
+    overflow: hidden;
+    background: var(--ctl-bg-void, #06090F);
+    color: var(--ctl-text-primary, #F0F6FC);
+    font-family: 'Inter', 'Noto Sans CJK JP', 'Noto Sans CJK SC', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  #scene-root {
+    position: relative;
+    width: var(--ctl-vp-w);
+    height: var(--ctl-vp-h);
+    overflow: hidden;
+    background: var(--ctl-bg-void, #06090F);
+  }
+
+  .short-stage {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1080px;
+    height: 1920px;
+    transform-origin: top left;
+    transform: scale(var(--short-scale));
+    overflow: hidden;
+    background: var(--ctl-bg-void, #06090F);
+  }
+
+  /* Layer 0 (z=0): Full-bleed atmospheric obsidian canvas + multi-anchor nebula glows + dot grid */
+  #short-layer-bg {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    background:
+      radial-gradient(ellipse 82% 34% at 78% 12%, rgba(88, 196, 221, 0.24) 0%, rgba(11, 17, 28, 0.08) 54%, transparent 100%),
+      radial-gradient(ellipse 68% 42% at 94% 48%, rgba(92, 208, 179, 0.20) 0%, rgba(11, 17, 28, 0.06) 56%, transparent 100%),
+      radial-gradient(ellipse 88% 44% at 46% 86%, rgba(154, 114, 172, 0.22) 0%, rgba(88, 196, 221, 0.10) 48%, transparent 100%),
+      linear-gradient(162deg, #0B111C 0%, #06090F 44%, #131924 76%, #0B111C 100%);
+  }
+
+  .short-dot-grid {
+    position: absolute;
+    inset: 0;
+    background-image:
+      radial-gradient(rgba(221, 221, 221, 0.14) 1.6px, transparent 1.6px),
+      linear-gradient(90deg, rgba(88, 196, 221, 0.045) 1px, transparent 1px),
+      linear-gradient(180deg, rgba(88, 196, 221, 0.045) 1px, transparent 1px);
+    background-size: 48px 48px, 96px 96px, 96px 96px;
+    background-position: 12px 12px, 0 0, 0 0;
+    pointer-events: none;
+  }
+
+  /* Layer 1 (z=10): Edge-to-edge full-bleed art layer */
+  #short-layer-art {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .short-ambient-svg {
+    position: absolute;
+    inset: 0;
+    width: 1080px;
+    height: 1920px;
+    display: block;
+  }
+
+  /* Layer 2 (z=20): Contrast scrims for YouTube Shorts top & bottom chrome */
+  #short-layer-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    pointer-events: none;
+  }
+
+  .short-scrim-top {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1080px;
+    height: 288px;
+    background: linear-gradient(180deg, rgba(3, 5, 9, 0.72) 0%, rgba(3, 5, 9, 0.24) 64%, rgba(3, 5, 9, 0.0) 100%);
+  }
+
+  .short-scrim-bottom {
+    position: absolute;
+    left: 0;
+    top: 1200px;
+    width: 1080px;
+    height: 720px;
+    background: linear-gradient(180deg, rgba(3, 5, 9, 0.0) 0%, rgba(3, 5, 9, 0.56) 36%, rgba(3, 5, 9, 0.92) 100%);
+  }
+
+  /* Layer 3 (z=30): LOCKED UI-Clear Safe Box x: 48..888 (840px), y: 288..1248 (960px) */
+  #short-safe-box {
+    position: absolute;
+    left: 48px;
+    top: 288px;
+    width: 840px;
+    height: 960px;
+    z-index: 30;
+  }
+
+  /* Top Band: y 296..410 -> local top 8px..122px (height 114px) */
+  #short-hook-band {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    width: 824px;
+    height: 114px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    overflow: hidden;
+  }
+
+  .short-hook-kicker-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .short-hook-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 14px;
+    border-radius: 999px;
+    background: rgba(88, 196, 221, 0.16);
+    border: 1.5px solid var(--short-accent, #58C4DD);
+    color: var(--short-accent, #58C4DD);
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .short-hook-title {
+    font-family: 'Inter', 'Noto Sans CJK JP', 'Noto Sans CJK SC', sans-serif;
+    font-size: 38px;
+    font-weight: 700;
+    font-style: normal;
+    line-height: 1.12;
+    letter-spacing: -0.015em;
+    color: #F0F6FC;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  /* Core Stage: y 420..1015 -> local top 132px..727px (height 595px) */
+  #short-core-stage {
+    position: absolute;
+    left: 8px;
+    top: 132px;
+    width: 824px;
+    height: 595px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .short-panel {
+    background: linear-gradient(180deg, rgba(19, 25, 36, 0.92) 0%, rgba(11, 15, 23, 0.92) 100%);
+    border: 1.5px solid #30363D;
+    border-radius: 18px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  /* Lower Band: y 1030..1236 -> local left 16px, top 742px, width 808px, height 206px */
+  #short-karaoke-band {
+    position: absolute;
+    left: 16px;
+    top: 742px;
+    width: 808px;
+    height: 206px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  .short-karaoke-pill {
+    max-width: 800px;
+    max-height: 198px;
+    padding: 14px 24px;
+    border-radius: 18px;
+    background: rgba(6, 9, 15, 0.90);
+    border: 1.5px solid #30363D;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    text-align: center;
+    overflow: hidden;
+  }
+
+  .short-karaoke-pill.is-empty {
+    opacity: 0;
+  }
+
+  .short-karaoke-line {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    font-family: 'Inter', 'Noto Sans CJK JP', 'Noto Sans CJK SC', sans-serif;
+    font-size: 48px;
+    font-weight: 700;
+    font-style: normal;
+    line-height: 1.18;
+    letter-spacing: -0.01em;
+    color: #F0F6FC;
+    white-space: nowrap;
+  }
+
+  .short-karaoke-line.is-compact {
+    font-size: 46px;
+    gap: 8px;
+  }
+
+  .short-kw {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 8px;
+    color: #DDDDDD;
+  }
+
+  .short-kw.is-spoken {
+    color: #F0F6FC;
+  }
+
+  .short-kw.is-active {
+    color: #FFFF00;
+    background: rgba(88, 196, 221, 0.22);
+    box-shadow: inset 0 -3px 0 #58C4DD;
+  }
+
+  {% block extra_css %}{% endblock %}
+</style>
+</head>
+<body data-mode="render">
+  <div
+    id="scene-root"
+    data-archetype="{% block archetype %}base_short_9x16{% endblock %}"
+    data-webgl="false"
+    data-aspect="portrait"
+  >
+    <div class="short-stage" id="short-stage">
+      <div id="short-layer-bg">
+        <div class="short-dot-grid" aria-hidden="true"></div>
+      </div>
+
+      <div id="short-layer-art">
+        <svg class="short-ambient-svg" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="short-bleed-arc-a" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#58C4DD" stop-opacity="0.34" />
+              <stop offset="55%" stop-color="#5CD0B3" stop-opacity="0.18" />
+              <stop offset="100%" stop-color="#9A72AC" stop-opacity="0.28" />
+            </linearGradient>
+            <linearGradient id="short-bleed-arc-b" x1="1" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#F0AC5F" stop-opacity="0.26" />
+              <stop offset="100%" stop-color="#58C4DD" stop-opacity="0.22" />
+            </linearGradient>
+          </defs>
+          <!-- Top bleed architectural arcs (y: 0..288) -->
+          <path d="M -60 220 Q 340 40 760 150 T 1140 90" fill="none" stroke="url(#short-bleed-arc-a)" stroke-width="2.5" />
+          <path d="M -40 120 Q 420 260 880 70 T 1140 240" fill="none" stroke="url(#short-bleed-arc-b)" stroke-width="2" stroke-dasharray="10 12" />
+          <circle cx="890" cy="140" r="145" fill="none" stroke="#58C4DD" stroke-opacity="0.22" stroke-width="2" />
+          <circle cx="890" cy="140" r="96" fill="#58C4DD" fill-opacity="0.06" stroke="#5CD0B3" stroke-opacity="0.24" stroke-width="1.5" />
+          <circle cx="190" cy="110" r="88" fill="#9A72AC" fill-opacity="0.07" stroke="#9A72AC" stroke-opacity="0.22" stroke-width="1.5" />
+          <!-- Right rail bleed telemetry lines (x: 888..1080) -->
+          <g id="short-bleed-right" opacity="0.72">
+            <line x1="936" y1="260" x2="936" y2="1340" stroke="#58C4DD" stroke-opacity="0.20" stroke-width="1.5" stroke-dasharray="6 10" />
+            <line x1="996" y1="220" x2="996" y2="1420" stroke="#5CD0B3" stroke-opacity="0.16" stroke-width="1.5" />
+            <circle cx="964" cy="460" r="68" fill="#58C4DD" fill-opacity="0.08" stroke="#58C4DD" stroke-opacity="0.24" stroke-width="1.5" />
+            <circle cx="1012" cy="790" r="92" fill="#9A72AC" fill-opacity="0.08" stroke="#9A72AC" stroke-opacity="0.22" stroke-width="1.5" />
+            <circle cx="954" cy="1090" r="56" fill="#F0AC5F" fill-opacity="0.08" stroke="#F0AC5F" stroke-opacity="0.24" stroke-width="1.5" />
+          </g>
+          <!-- Bottom bleed horizon lattice (y: 1248..1920) -->
+          <g id="short-bleed-bottom" opacity="0.88">
+            <path d="M -40 1340 Q 320 1480 680 1360 T 1140 1460" fill="none" stroke="url(#short-bleed-arc-a)" stroke-width="2.5" />
+            <path d="M -40 1560 Q 410 1420 790 1620 T 1140 1520" fill="none" stroke="url(#short-bleed-arc-b)" stroke-width="2.2" />
+            <path d="M -40 1760 Q 360 1660 720 1790 T 1140 1710" fill="none" stroke="#58C4DD" stroke-opacity="0.22" stroke-width="1.8" stroke-dasharray="8 10" />
+            <polygon points="140,1450 280,1380 420,1450 280,1520" fill="#58C4DD" fill-opacity="0.07" stroke="#58C4DD" stroke-opacity="0.24" stroke-width="1.5" />
+            <polygon points="640,1580 820,1490 1000,1580 820,1670" fill="#5CD0B3" fill-opacity="0.07" stroke="#5CD0B3" stroke-opacity="0.24" stroke-width="1.5" />
+            <polygon points="260,1740 440,1650 620,1740 440,1830" fill="#9A72AC" fill-opacity="0.08" stroke="#9A72AC" stroke-opacity="0.24" stroke-width="1.5" />
+            <circle cx="860" cy="1790" r="110" fill="#58C4DD" fill-opacity="0.07" stroke="#58C4DD" stroke-opacity="0.20" stroke-width="1.5" />
+          </g>
+        </svg>
+        {% block full_bleed_art %}{% endblock %}
+      </div>
+
+      <div id="short-layer-scrim" data-short-scrim="true">
+        <div class="short-scrim-top"></div>
+        <div class="short-scrim-bottom"></div>
+      </div>
+
+      <div id="short-safe-box" data-safe-box="true">
+        <div id="short-hook-band" data-safe-ui="hook_title">
+          <div class="short-hook-kicker-row">
+            <span class="short-hook-tag" id="short-hook-tag">{{ spec.kicker | default('VISUAL INSIGHT') }}</span>
+          </div>
+          <h1 class="short-hook-title" id="short-hook-title">{{ spec.hook_title | default(spec.title | default('Why Raw Agreement Misleads')) }}</h1>
+        </div>
+
+        <div id="short-core-stage" data-safe-ui="core_stage">
+          {% block core_stage %}{% endblock %}
+        </div>
+
+        <div id="short-karaoke-band" data-safe-ui="karaoke_captions">
+          <div class="short-karaoke-pill is-empty" id="short-karaoke-pill">
+            <div class="short-karaoke-line" id="short-karaoke-line-1"></div>
+            <div class="short-karaoke-line" id="short-karaoke-line-2"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://ctl.local/vendor/ctl/web_lecture_kit.js"></script>
+  {% block vendor_scripts %}{% endblock %}
+  <script>
+    (function () {
+      var ctl = window.ctl || window.WebLectureKit;
+      window.__ctlSpecFallback = {{ spec | tojson }};
+      window.__ctlDefaultDuration = Math.max(0.5, Number({{ dur_s | tojson }}) || 45.0);
+
+      window.__ctlSceneData = function () {
+        var injected = ctl && typeof ctl.data === "function" ? ctl.data() : {};
+        var merged = {};
+        var fb = window.__ctlSpecFallback || {};
+        var fk = Object.keys(fb);
+        for (var i = 0; i < fk.length; i++) merged[fk[i]] = fb[fk[i]];
+        var ik = Object.keys(injected || {});
+        for (var j = 0; j < ik.length; j++) merged[ik[j]] = injected[ik[j]];
+        return merged;
+      };
+
+      var cfg = window.__ctlSceneData();
+      var titleEl = document.getElementById("short-hook-title");
+      var tagEl = document.getElementById("short-hook-tag");
+      if (titleEl && (cfg.hook_title || cfg.title)) {
+        titleEl.textContent = String(cfg.hook_title || cfg.title);
+      }
+      if (tagEl && cfg.kicker) {
+        tagEl.textContent = String(cfg.kicker);
+      }
+
+      // Word-synced karaoke renderer driven by cfg.karaoke_cues[]
+      var karaokePill = document.getElementById("short-karaoke-pill");
+      var line1El = document.getElementById("short-karaoke-line-1");
+      var line2El = document.getElementById("short-karaoke-line-2");
+      var cues = Array.isArray(cfg.karaoke_cues) ? cfg.karaoke_cues : [];
+
+      function _renderKaraokeLine(container, lineWords, tNow) {
+        container.innerHTML = "";
+        if (!Array.isArray(lineWords) || lineWords.length === 0) {
+          container.style.display = "none";
+          return;
+        }
+        container.style.display = "flex";
+        var joinedLen = 0;
+        for (var k = 0; k < lineWords.length; k++) {
+          joinedLen += String(lineWords[k].text || "").length + (k > 0 ? 1 : 0);
+        }
+        container.className = joinedLen >= 15 ? "short-karaoke-line is-compact" : "short-karaoke-line";
+        for (var i = 0; i < lineWords.length; i++) {
+          var w = lineWords[i];
+          var span = document.createElement("span");
+          var s = Number(w.start_s || 0);
+          var e = Number(w.end_s != null ? w.end_s : s + 0.25);
+          var cls = "short-kw";
+          if (tNow >= s - 0.01 && tNow <= e + 0.04) {
+            cls += " is-active";
+          } else if (tNow > e + 0.04) {
+            cls += " is-spoken";
+          }
+          span.className = cls;
+          span.textContent = String(w.text || "");
+          container.appendChild(span);
+        }
+      }
+
+      function _updateKaraoke(tNow) {
+        if (!karaokePill || cues.length === 0) {
+          if (karaokePill) karaokePill.className = "short-karaoke-pill is-empty";
+          return;
+        }
+        var activeCue = null;
+        for (var i = 0; i < cues.length; i++) {
+          var c = cues[i];
+          var cs = Number(c.start_s || 0);
+          var ce = Number(c.end_s || 0);
+          if (tNow >= cs - 0.02 && tNow <= ce + 0.12) {
+            activeCue = c;
+            break;
+          }
+        }
+        if (!activeCue) {
+          karaokePill.className = "short-karaoke-pill is-empty";
+          line1El.innerHTML = "";
+          line2El.innerHTML = "";
+          return;
+        }
+        karaokePill.className = "short-karaoke-pill";
+        var lines = Array.isArray(activeCue.lines) ? activeCue.lines : [];
+        _renderKaraokeLine(line1El, lines[0] || [], tNow);
+        _renderKaraokeLine(line2El, lines[1] || [], tNow);
+      }
+
+      window.__ctlSetTime = function (tSeconds) {
+        var t = Math.max(0, Number(tSeconds) || 0);
+        _updateKaraoke(t);
+        if (typeof window.__ctlShortTick === "function") {
+          window.__ctlShortTick(t);
+        }
+        return true;
+      };
+    })();
+  </script>
+  {% block short_script %}{% endblock %}
+</body>
+</html>
