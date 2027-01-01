@@ -1395,7 +1395,7 @@ def run_ear_check(
             model_id=model_id,
             thinking_level=EAR_CHECK_THINKING_LEVEL,
             temperature=0.0,
-            content_layers=["AUDIO"],
+            content_layers=["AUDIO"] if handle.mime_type.startswith("video/") else None,
             sleep_fn=sleep_fn,
         )
         ledger.record(tel)
@@ -3387,7 +3387,11 @@ def run_draft_screen(
     resolved_digest = (
         Path(digest_path)
         if digest_path is not None
-        else (ws / "05_output" / "critic_cp2_digest.md")
+        else (
+            Path(output_path).parent / "critic_cp2_digest.md"
+            if output_path is not None
+            else (ws / "05_output" / "critic_cp2_digest.md")
+        )
     )
     report = schemas.CriticAuditReport(
         stage="draft_screen",
@@ -3784,6 +3788,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Optional explicit output JSON report path override.",
     )
     parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Optional output directory for stage report JSON and critic_cp2_digest.md.",
+    )
+    parser.add_argument(
         "--tier1-thinking",
         choices=("minimal", "low", "medium", "high"),
         default=DEFAULT_TIER1_THINKING_LEVEL,
@@ -3833,6 +3843,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
 
+    default_names = {
+        "ear-check": "ear_check_report.json",
+        "draft-screen": "critic_audit_report.json",
+        "final-sanity": "final_sanity_report.json",
+        "ab-compare": "ab_compare_report.json",
+    }
+    resolved_output = args.output
+    if resolved_output is None and args.out_dir is not None:
+        resolved_output = Path(args.out_dir) / default_names[args.stage]
+    resolved_digest = (
+        Path(args.out_dir) / "critic_cp2_digest.md" if args.out_dir is not None else None
+    )
+
     try:
         if args.stage == "ab-compare":
             if args.ab_compare is None:
@@ -3847,8 +3870,8 @@ def main(argv: list[str] | None = None) -> int:
                 context_prompt=args.ab_prompt,
             )
             payload: dict[str, Any] = res.to_dict()
-            if args.output is not None:
-                schemas.save_json_atomic(args.output, payload)
+            if resolved_output is not None:
+                schemas.save_json_atomic(resolved_output, payload)
             if args.as_json:
                 print(json.dumps(payload, indent=2, ensure_ascii=False))
             else:
@@ -3863,13 +3886,14 @@ def main(argv: list[str] | None = None) -> int:
             report = run_ear_check(
                 args.workspace,
                 audio_path=args.media,
-                output_path=args.output,
+                output_path=resolved_output,
             )
         elif args.stage == "draft-screen":
             report = run_draft_screen(
                 args.workspace,
                 video_path=args.media,
-                output_path=args.output,
+                output_path=resolved_output,
+                digest_path=resolved_digest,
                 tier1_thinking_level=args.tier1_thinking,
                 max_zoom_clips=args.max_zoom_clips,
                 visual_dynamism_floor=args.visual_dynamism_floor,
@@ -3881,15 +3905,17 @@ def main(argv: list[str] | None = None) -> int:
                     args.ab_compare[1],
                     context_prompt=args.ab_prompt,
                 )
-                schemas.save_json_atomic(
-                    args.workspace / "05_output" / "ab_compare_report.json",
-                    ab_res.to_dict(),
+                ab_out = (
+                    Path(args.out_dir) / "ab_compare_report.json"
+                    if args.out_dir is not None
+                    else (args.workspace / "05_output" / "ab_compare_report.json")
                 )
+                schemas.save_json_atomic(ab_out, ab_res.to_dict())
         elif args.stage == "final-sanity":
             report = run_final_sanity(
                 args.workspace,
                 video_path=args.media,
-                output_path=args.output,
+                output_path=resolved_output,
                 visual_dynamism_floor=args.visual_dynamism_floor,
             )
         else:

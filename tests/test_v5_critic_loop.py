@@ -783,11 +783,12 @@ def test_stage35_ear_check_dsp_fusion_and_natural_breath_filter(tmp_path: Path) 
     assert roundtrip == report
     assert report.stage == "ear_check"
 
-    # Verify Files API uploaded once & Helium called with content_layers=["AUDIO"], thinking="LOW"
+    # Verify Files API uploaded once & Helium called on native audio/wav WITHOUT video_metadata
+    # (live Gemini API rejects video_metadata on non-video MIME types like audio/wav!)
     assert len(client.upload_calls) == 1
     assert len(client.helium_calls) == 1
     meta = _extract_media_part_meta(client.helium_calls[0])
-    assert meta["content_layers"] == ["AUDIO"]
+    assert meta["content_layers"] is None
     assert _extract_thinking_level(client.helium_calls[0]) == "LOW"
 
     # Verify prompt carried storyboard spoken_text and pronunciation_glossary
@@ -2018,3 +2019,92 @@ def test_seam_c_binding_and_zero_scipy_imports() -> None:
 
     src = (SCRIPTS_DIR / "critic_audit.py").read_text(encoding="utf-8")
     assert "scipy" not in src
+
+
+def test_ear_check_video_container_attaches_audio_content_layer_and_gemini_qa_guards_audio_mime(
+    tmp_path: Path,
+) -> None:
+    """Regression test: video/mp4 gets content_layers=['AUDIO'], while audio/wav never gets video_metadata."""
+    ws = tmp_path / "ch_ear_video"
+    (ws / "05_output").mkdir(parents=True, exist_ok=True)
+    mp4_path = ws / "05_output" / "lecture_draft.mp4"
+    mp4_path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+
+    sb = _make_sample_storyboard()
+    ear_llm = critic_audit.EarCheckLlmOutput(issues=[])
+    client = MockCriticClient(
+        helium_responses=[
+            _make_helium_response(ear_llm, prompt_tokens=5_000, output_tokens=50, thought_tokens=0)
+        ]
+    )
+    out_json = tmp_path / "external_out" / "ear_check_report.json"
+    report = critic_audit.run_ear_check(
+        ws,
+        storyboard=sb,
+        audio_path=mp4_path,
+        output_path=out_json,
+        client=client,
+    )
+    assert report.stage == "ear_check"
+    assert out_json.is_file()
+    meta = _extract_media_part_meta(client.helium_calls[0])
+    assert meta["content_layers"] == ["AUDIO"]
+
+    # Direct Seam C guard: _prepare_helium_contents skips video_metadata for audio/wav parts
+    audio_part = {"file_data": {"file_uri": "https://files/a1", "mime_type": "audio/wav"}}
+    prepared = gemini_qa._prepare_helium_contents([audio_part, "audit"], content_layers=["AUDIO"])
+    assert "video_metadata" not in prepared[0]
+
+
+def test_draft_screen_explicit_output_path_routes_sibling_cp2_digest_without_mutating_workspace(
+    tmp_path: Path,
+) -> None:
+    """Regression test: explicit output_path writes sibling critic_cp2_digest.md outside source workspace."""
+    ws = tmp_path / "ch_readonly_src"
+    (ws / "05_output").mkdir(parents=True, exist_ok=True)
+    draft_mp4 = ws / "05_output" / "lecture_draft.mp4"
+    draft_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+
+    sb = _make_sample_storyboard()
+    client = MockCriticClient(
+        decision_responses=[_make_tier0_decision_response()],
+        helium_responses=[
+            _make_helium_response(
+                critic_audit.Tier1aWatchNotesOutput(findings=[], protected_great_moments=[]),
+                prompt_tokens=20_000,
+                output_tokens=100,
+                thought_tokens=0,
+            ),
+            _make_helium_response(
+                critic_audit.Tier1bQuizOutput(answers=[], quiz_score_pct=100.0),
+                prompt_tokens=20_000,
+                cached_tokens=18_000,
+                output_tokens=100,
+                thought_tokens=0,
+            ),
+            _make_helium_response(
+                critic_audit.Tier1cPersonasOutput(
+                    personas=[], plate_classifications=[], overall_decorative_pct=5.0
+                ),
+                prompt_tokens=20_000,
+                cached_tokens=18_000,
+                output_tokens=100,
+                thought_tokens=0,
+            ),
+        ],
+    )
+    ext_dir = tmp_path / "isolated_reports"
+    ext_report = ext_dir / "critic_audit_report.json"
+    report = critic_audit.run_draft_screen(
+        ws,
+        video_path=draft_mp4,
+        storyboard=sb,
+        client=client,
+        output_path=ext_report,
+        skip_tier2=True,
+    )
+    assert ext_report.is_file()
+    assert (ext_dir / "critic_cp2_digest.md").is_file()
+    assert not (ws / "05_output" / "critic_cp2_digest.md").exists()
+    assert not (ws / "05_output" / "critic_audit_report.json").exists()
+    assert report.cp2_digest_path.endswith("critic_cp2_digest.md")

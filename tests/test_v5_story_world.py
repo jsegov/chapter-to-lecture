@@ -758,3 +758,95 @@ def test_world_prop_id_evolution_reference_lock_hard_mask_and_retention(tmp_path
     assert expired_info["previous_interaction_id"] is None
     assert expired_info["retention_expired"] is True
     assert expired_info["prop_plate_path"] == canon_plate
+
+
+def test_alignment_grid_is_transparent_rgba_and_slicer_keys_opaque_dark_void_sheet(
+    tmp_path: Path,
+) -> None:
+    """Regression test: alignment grid must be RGBA transparent, and opaque dark-void NB3 sheets must slice cleanly."""
+    grid_bytes = visual_bible.build_silhouette_alignment_grid(width=600, height=400)
+    with Image.open(io.BytesIO(grid_bytes)) as grid_im:
+        assert grid_im.mode == "RGBA"
+        grid_arr = np.asarray(grid_im, dtype=np.uint8)
+        assert int(grid_arr[..., 3].min()) == 0
+        # Interior of cell 0 is transparent while divider line at x=200 has translucent alpha
+        assert int(grid_arr[50, 50, 3]) == 0
+        assert int(grid_arr[50, 200, 3]) > 0
+
+    # Composite a synthetic 3x2 sheet onto opaque dark obsidian void (#0B0E13, alpha=254)
+    rgba_sheet = _make_synthetic_3x2_silhouette_sheet(900, 600)
+    bg = Image.new("RGBA", rgba_sheet.size, (11, 14, 19, 255))
+    opaque_sheet = Image.alpha_composite(bg, rgba_sheet)
+    opaque_arr = np.asarray(opaque_sheet, dtype=np.uint8).copy()
+    opaque_arr[..., 3] = 254  # mimic NB3 opaque alpha=254 output
+
+    records = visual_bible.slice_silhouette_pose_sheet(
+        Image.fromarray(opaque_arr, mode="RGBA"),
+        tmp_path / "poses_out",
+        book_dir=tmp_path,
+    )
+    assert set(records.keys()) == set(visual_bible.SILHOUETTE_POSE_ORDER)
+    for rec in records.values():
+        pose_file = tmp_path / "poses_out" / Path(rec.path).name
+        with Image.open(pose_file) as im:
+            assert im.size == (768, 768)
+            assert im.mode == "RGBA"
+            a = np.asarray(im, dtype=np.uint8)[..., 3]
+            assert int(a.min()) == 0
+            assert int(a[0, :].max()) == 0
+            assert int(a[-1, :].max()) == 0
+            assert int(a[:, 0].max()) == 0
+            assert int(a[:, -1].max()) == 0
+
+
+def test_init_world_kit_reslices_cached_sheet_at_zero_cost_and_preserves_located_districts(
+    tmp_path: Path,
+) -> None:
+    """Regression test: missing poses/ re-slice cached sheet at $0 and preserve auto-located (u, v)."""
+    book_dir = tmp_path / "lectures" / "evals_for_ai_engineers"
+    _seed_initialized_book(book_dir)
+
+    map_img = Image.new("RGB", (640, 360), (6, 9, 15))
+    sil_img = _make_synthetic_3x2_silhouette_sheet(900, 600)
+    located_payload = {
+        "districts": [
+            {"district_id": "intake_observatory", "u": 0.19, "v": 0.38, "confidence": 0.95},
+            {"district_id": "alignment_plaza", "u": 0.51, "v": 0.29, "confidence": 0.97},
+        ]
+    }
+    first_client = MockWorldClient(
+        interaction_results=[
+            _make_interaction(map_img, interaction_id="ix_map"),
+            _make_interaction(sil_img, interaction_id="ix_sil"),
+        ],
+        helium_results=[
+            SimpleNamespace(
+                text=json.dumps(located_payload),
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=1000,
+                    candidates_token_count=100,
+                    thoughts_token_count=0,
+                    cached_content_token_count=0,
+                ),
+            )
+        ],
+    )
+    res1 = visual_bible.init_world_kit(
+        book_dir,
+        auto_locate_districts_flag=True,
+        client=first_client,
+    )
+    assert res1["ok"] is True
+    assert len(first_client.interaction_calls) == 2
+
+    # Delete sliced poses/ while keeping cached silhouette_poses_rgba.png; re-run with client=None ($0)
+    for pf in (book_dir / "visual_bible" / "poses").glob("*.png"):
+        pf.unlink()
+
+    res2 = visual_bible.init_world_kit(book_dir, client=None)
+    assert res2["ok"] is True
+    assert res2["actual_api_cost_usd"] == 0.0
+    assert res2["silhouette_pose_count"] == 6
+    by_id = {d["district_id"]: tuple(d["center_norm"]) for d in res2["districts"]}
+    assert by_id["intake_observatory"] == (0.19, 0.38)
+    assert by_id["alignment_plaza"] == (0.51, 0.29)

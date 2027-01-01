@@ -716,6 +716,11 @@ def _prepare_helium_contents(
     except Exception:  # noqa: BLE001
         types = None  # type: ignore[assignment]
 
+    def _part_allows_video_metadata(mime_raw: Any) -> bool:
+        if not mime_raw:
+            return True
+        return str(mime_raw).strip().lower().startswith("video/")
+
     prepared: list[Any] = []
     for item in contents:
         if types is not None and isinstance(item, types.Part):
@@ -723,10 +728,15 @@ def _prepare_helium_contents(
             if not is_media:
                 prepared.append(item)
                 continue
+            part_mime = (
+                getattr(item.file_data, "mime_type", None)
+                if item.file_data is not None
+                else getattr(item.inline_data, "mime_type", None)
+            )
             updates: dict[str, Any] = {}
             if media_processing is not None and item.media_processing is None:
                 updates["media_processing"] = media_processing
-            if has_video_meta_overrides:
+            if has_video_meta_overrides and _part_allows_video_metadata(part_mime):
                 existing_vm = item.video_metadata
                 vm_kwargs: dict[str, Any] = {}
                 if existing_vm is not None:
@@ -752,13 +762,24 @@ def _prepare_helium_contents(
             k in item for k in ("file_data", "fileData", "inline_data", "inlineData")
         ):
             copied = dict(item)
+            media_obj = (
+                copied.get("file_data")
+                or copied.get("fileData")
+                or copied.get("inline_data")
+                or copied.get("inlineData")
+            )
+            dict_mime = (
+                media_obj.get("mime_type") or media_obj.get("mimeType")
+                if isinstance(media_obj, Mapping)
+                else None
+            )
             if (
                 media_processing is not None
                 and "media_processing" not in copied
                 and "mediaProcessing" not in copied
             ):
                 copied["media_processing"] = media_processing
-            if has_video_meta_overrides:
+            if has_video_meta_overrides and _part_allows_video_metadata(dict_mime):
                 existing = copied.get("video_metadata") or copied.get("videoMetadata")
                 vm_dict = dict(existing) if isinstance(existing, Mapping) else {}
                 if content_layers is not None and "content_layers" not in vm_dict:

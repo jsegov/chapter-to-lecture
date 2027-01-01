@@ -1535,17 +1535,17 @@ def build_silhouette_alignment_grid(
     width: int = 1536,
     height: int = 1024,
 ) -> bytes:
-    """Synthesize a clean zero-text 3x2 dark obsidian alignment-grid PNG for NB3 ($0)."""
-    canvas = Image.new("RGB", (int(width), int(height)), _hex_to_rgb("#06090F"))
+    """Synthesize a clean zero-text 3x2 transparent RGBA alignment-grid PNG for NB3 ($0)."""
+    canvas = Image.new("RGBA", (int(width), int(height)), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
-    divider_rgb = _hex_to_rgb("#161B22")
+    divider_rgba = (*_hex_to_rgb("#30363D"), 96)
 
     col_w = width // 3
     row_h = height // 2
     for col in (1, 2):
         x = col * col_w
-        draw.line([(x, 0), (x, height)], fill=divider_rgb, width=2)
-    draw.line([(0, row_h), (width, row_h)], fill=divider_rgb, width=2)
+        draw.line([(x, 0), (x, height)], fill=divider_rgba, width=2)
+    draw.line([(0, row_h), (width, row_h)], fill=divider_rgba, width=2)
 
     buf = io.BytesIO()
     canvas.save(buf, format="PNG")
@@ -1792,6 +1792,106 @@ def build_silhouette_sheet_interaction_kwargs(
     }
 
 
+def _flood_fill_border_mask(bg_cand: np.ndarray) -> np.ndarray:
+    """Pure-NumPy border-connected flood fill over boolean ``bg_cand`` (H, W) with zero scipy."""
+    h, w = bg_cand.shape
+    if h == 0 or w == 0:
+        return np.zeros((h, w), dtype=bool)
+    filled = np.zeros((h, w), dtype=bool)
+    filled[0, :] = bg_cand[0, :]
+    filled[-1, :] = bg_cand[-1, :]
+    filled[:, 0] = bg_cand[:, 0]
+    filled[:, -1] = bg_cand[:, -1]
+    if not bool(filled.any()):
+        return filled
+
+    flat_h = bg_cand.ravel()
+    row_breaks = np.zeros(h * w, dtype=bool)
+    row_breaks[0::w] = True
+    row_runs = np.cumsum((~flat_h) | row_breaks)
+    n_row_runs = int(row_runs[-1]) + 1
+
+    flat_v = bg_cand.T.ravel()
+    col_breaks = np.zeros(h * w, dtype=bool)
+    col_breaks[0::h] = True
+    col_runs = np.cumsum((~flat_v) | col_breaks)
+    n_col_runs = int(col_runs[-1]) + 1
+
+    for _ in range(64):
+        prev_count = int(filled.sum())
+        r_active = np.zeros(n_row_runs, dtype=bool)
+        r_active[row_runs[filled.ravel()]] = True
+        filled = (r_active[row_runs] & flat_h).reshape(h, w)
+
+        c_active = np.zeros(n_col_runs, dtype=bool)
+        c_active[col_runs[filled.T.ravel()]] = True
+        filled = (c_active[col_runs] & flat_v).reshape(w, h).T
+        if int(filled.sum()) == prev_count:
+            break
+    return filled
+
+
+def _key_uniform_dark_void_background(
+    cell: np.ndarray,
+    *,
+    bbox_alpha_threshold: int = 16,
+    min_fg_fraction: float = 0.015,
+    max_fg_fraction: float = 0.85,
+) -> bool:
+    """Key out a uniform dark-obsidian exterior background via border-connected flood fill.
+
+    Returns ``True`` (mutating ``cell`` in-place) ONLY when the cell borders form a uniform
+    dark obsidian void (Rec.709 luma <= 36) AND a distinct non-empty figure remains after
+    flood-filling the exterior void (preserving enclosed dark mannequin facets while still
+    rejecting flat solid opaque cells with no figure).
+    """
+    h, w = cell.shape[:2]
+    if h < 16 or w < 16:
+        return False
+
+    c_rgb = cell[..., :3].astype(np.float32)
+    border_rgb = np.concatenate([c_rgb[0, :], c_rgb[-1, :], c_rgb[:, 0], c_rgb[:, -1]], axis=0)
+    bg_rgb = np.median(border_rgb, axis=0)
+    bg_luma = float(0.2126 * bg_rgb[0] + 0.7152 * bg_rgb[1] + 0.0722 * bg_rgb[2])
+    if bg_luma > 36.0:
+        return False
+
+    border_dist = np.linalg.norm(border_rgb - bg_rgb[None, :], axis=1)
+    if float(np.percentile(border_dist, 90)) > 14.0:
+        return False
+
+    dist = np.linalg.norm(c_rgb - bg_rgb[None, None, :], axis=2)
+    tol = max(5.5, min(10.0, float(np.percentile(border_dist, 98)) + 2.0))
+    exterior = _flood_fill_border_mask(dist <= tol)
+
+    fg_frac = float((~exterior).mean())
+    if not (min_fg_fraction <= fg_frac <= max_fg_fraction):
+        return False
+
+    c_alpha = cell[..., 3].copy()
+    c_alpha[exterior] = 0
+
+    # Smooth 1-2px anti-aliased transition strictly on foreground pixels touching the exterior
+    ext_dilated = exterior.copy()
+    ext_dilated[1:, :] |= exterior[:-1, :]
+    ext_dilated[:-1, :] |= exterior[1:, :]
+    ext_dilated[:, 1:] |= exterior[:, :-1]
+    ext_dilated[:, :-1] |= exterior[:, 1:]
+    soft_band = (~exterior) & ext_dilated & (dist < (tol + 8.0))
+    if bool(soft_band.any()):
+        soft_frac = np.clip((dist[soft_band] - tol) / 8.0, 0.0, 1.0)
+        c_alpha[soft_band] = np.clip(
+            np.rint(c_alpha[soft_band].astype(np.float32) * soft_frac), 0.0, 255.0
+        ).astype(np.uint8)
+
+    if int(c_alpha.min()) >= bbox_alpha_threshold:
+        return False
+
+    cell[..., 3] = c_alpha
+    cell[c_alpha == 0, :3] = 0
+    return True
+
+
 def slice_silhouette_pose_sheet(
     sheet_source: str | Path | Image.Image,
     out_dir: str | Path,
@@ -1810,7 +1910,8 @@ def slice_silhouette_pose_sheet(
 
     Splits the ``W x H`` sheet into 6 equal ``(W // 3, H // 2)`` cells, shaves an ``8 px``
     inner border guard, runs Stage 1 RGBA micro-alpha cleanup (``alpha < 8 -> 0``) and dark
-    matte de-fringing, extracts the tight ``alpha >= 16`` bounding box, and scales/pastes
+    matte de-fringing (with a border-connected dark-void flood-fill fallback if NB3 emits an
+    opaque obsidian canvas), extracts the tight ``alpha >= 16`` bounding box, and scales/pastes
     each figure proportionally onto a uniform ``768 x 768`` RGBA canvas with locked bottom
     baseline (``y_bottom = 0.90 * 768``) and ``>= 10%`` transparent side/top margins
     (zero edge clipping, ``min_alpha == 0``).
@@ -1856,6 +1957,13 @@ def slice_silhouette_pose_sheet(
         ch = y1 - y0
         eff_shave = min(int(shave_px), cw // 20, ch // 20)
         cell = arr[y0 + eff_shave : y1 - eff_shave, x0 + eff_shave : x1 - eff_shave].copy()
+
+        # Fallback for opaque dark-obsidian NB3 sprite sheets: border-connected void keying
+        if int(cell[..., 3].min()) >= bbox_alpha_threshold:
+            _key_uniform_dark_void_background(
+                cell,
+                bbox_alpha_threshold=bbox_alpha_threshold,
+            )
 
         # Stage 1 RGBA fringe cleanup (`alpha < 8 -> 0` + dark matte de-fringing)
         c_alpha = cell[..., 3]
@@ -2142,14 +2250,7 @@ def init_world_kit(
     cube_path = plates_dir / BOOK_LUT_CUBE_FILENAME
 
     regen_map = force or regenerate_target == "map" or (not map_path.is_file())
-    regen_sil = (
-        force
-        or regenerate_target == "silhouettes"
-        or (not sheet_path.is_file())
-        or not all(
-            (poses_dir / SILHOUETTE_POSE_SPECS[p].filename).is_file() for p in SILHOUETTE_POSE_ORDER
-        )
-    )
+    regen_sil = force or regenerate_target == "silhouettes" or (not sheet_path.is_file())
     regen_lut = force or regenerate_target == "lut" or (not cube_path.is_file())
 
     map_prompt = build_world_map_prompt(
@@ -2367,7 +2468,22 @@ def init_world_kit(
 
     # 4. Optional `--auto-locate-districts` via `gemini_qa.run_helium_structured_audit()`
     resolved_districts = list(districts)
-    if auto_locate_districts_flag:
+    if (
+        not auto_locate_districts_flag
+        and not force
+        and world_spec_path is None
+        and world_spec is None
+        and bible.world_kit is not None
+        and bible.world_kit.districts
+    ):
+        existing_by_id = {d.district_id: d for d in bible.world_kit.districts}
+        resolved_districts = [
+            d.model_copy(update={"center_norm": existing_by_id[d.district_id].center_norm})
+            if d.district_id in existing_by_id
+            else d
+            for d in resolved_districts
+        ]
+    elif auto_locate_districts_flag:
         assert active_client is not None
         locate_img = preview_path if preview_path.is_file() else map_path
         resolved_districts = auto_locate_districts(

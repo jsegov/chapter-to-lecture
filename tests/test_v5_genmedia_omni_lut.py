@@ -538,9 +538,21 @@ def test_omni_video_request_validation_padding_and_1080p_uri() -> None:
     assert padded.size == (1280, 720)
     assert padded.getpixel((5, 5)) == (6, 9, 15)
 
+    # Transparent RGBA plate with bright RGB in near-zero alpha corners composites onto #06090F
+    rgba_arr = np.zeros((300, 300, 4), dtype=np.uint8)
+    rgba_arr[..., :3] = (137, 152, 140)
+    rgba_arr[..., 3] = 0
+    rgba_arr[80:220, 80:220, :3] = (88, 196, 221)
+    rgba_arr[80:220, 80:220, 3] = 255
+    padded_rgba = genmedia_assets.pad_frame_to_16x9(
+        Image.fromarray(rgba_arr, mode="RGBA"), target_size=(1280, 720)
+    )
+    assert padded_rgba.getpixel((5, 5)) == (6, 9, 15)
+    assert padded_rgba.getpixel((640, 10)) == (6, 9, 15)
+
     img_bytes = _encode_png(padded)
 
-    # 720p default interp request
+    # 720p default interp request (strict VideoResponseFormatParam compliance: no mime_type, duration="4s")
     kw_720 = genmedia_assets.build_omni_video_request_kwargs(
         prompt="Volumetric cyan plane sweeps through duplex",
         mode="first_last_interp",
@@ -550,6 +562,9 @@ def test_omni_video_request_validation_padding_and_1080p_uri() -> None:
     )
     assert kw_720["model"] == "gemini-omni-1.2-flash"
     assert kw_720["response_format"]["resolution"] == "720p"
+    assert kw_720["response_format"]["duration"] == "4s"
+    assert "mime_type" not in kw_720["response_format"]
+    assert "duration_seconds" not in kw_720["response_format"]
     assert "delivery" not in kw_720["response_format"]
     assert "single unbroken continuous camera shot" in kw_720["input"][0]["text"].lower()
     assert sum(1 for p in kw_720["input"] if p["type"] == "image") == 2
@@ -563,6 +578,8 @@ def test_omni_video_request_validation_padding_and_1080p_uri() -> None:
         resolution="1080p",
     )
     assert kw_1080["response_format"]["delivery"] == "uri"
+    assert kw_1080["response_format"]["duration"] == "12s"
+    assert "mime_type" not in kw_1080["response_format"]
     assert sum(1 for p in kw_1080["input"] if p["type"] == "image") == 1
 
     # ambient_loop attaches same plate twice
@@ -572,6 +589,7 @@ def test_omni_video_request_validation_padding_and_1080p_uri() -> None:
         first_frame_bytes=img_bytes,
         duration_s=5.0,
     )
+    assert kw_loop["response_format"]["duration"] == "5s"
     assert sum(1 for p in kw_loop["input"] if p["type"] == "image") == 2
 
     # Duration bounds enforced

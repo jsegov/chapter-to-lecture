@@ -3402,13 +3402,22 @@ def pad_frame_to_16x9(
     pad_rgb: tuple[int, int, int] | None = None,
 ) -> Image.Image:
     """Letterbox/pad any aspect ratio cleanly onto 16:9 corner-matched obsidian without stretching."""
-    rgb_im = img.convert("RGB")
     tw, th = int(target_size[0]), int(target_size[1])
-    if rgb_im.size == (tw, th):
-        return rgb_im.copy()
+    has_transparency = False
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba_im = img.convert("RGBA")
+        alpha_arr = np.asarray(rgba_im, dtype=np.uint8)[..., 3]
+        has_transparency = int(alpha_arr.min()) < 250
+    else:
+        rgba_im = None
 
-    if pad_rgb is None:
-        arr = np.asarray(rgb_im, dtype=np.uint8)
+    if pad_rgb is not None:
+        bg = (int(pad_rgb[0]), int(pad_rgb[1]), int(pad_rgb[2]))
+    elif has_transparency:
+        bg = DEFAULT_LUT_BLACK_FLOOR_RGB
+    else:
+        probe_rgb = img.convert("RGB")
+        arr = np.asarray(probe_rgb, dtype=np.uint8)
         corners = np.array(
             [arr[0, 0], arr[0, -1], arr[-1, 0], arr[-1, -1]],
             dtype=np.float32,
@@ -3418,8 +3427,15 @@ def pad_frame_to_16x9(
             bg = (round(float(med[0])), round(float(med[1])), round(float(med[2])))
         else:
             bg = DEFAULT_LUT_BLACK_FLOOR_RGB
+
+    if has_transparency and rgba_im is not None:
+        bg_layer = Image.new("RGBA", rgba_im.size, (*bg, 255))
+        rgb_im = Image.alpha_composite(bg_layer, rgba_im).convert("RGB")
     else:
-        bg = (int(pad_rgb[0]), int(pad_rgb[1]), int(pad_rgb[2]))
+        rgb_im = img.convert("RGB")
+
+    if rgb_im.size == (tw, th):
+        return rgb_im.copy()
 
     scale = min(tw / max(1, rgb_im.width), th / max(1, rgb_im.height))
     new_w = max(1, min(tw, round(rgb_im.width * scale)))
@@ -3534,12 +3550,17 @@ def build_omni_video_request_kwargs(
             }
         )
 
+    dur_rounded = round(dur, 3)
+    dur_str = (
+        f"{round(dur_rounded)}s"
+        if abs(dur_rounded - round(dur_rounded)) < 1e-6
+        else f"{dur_rounded:g}s"
+    )
     response_format: dict[str, Any] = {
         "type": "video",
-        "mime_type": "video/mp4",
         "aspect_ratio": "16:9",
         "resolution": norm_res,
-        "duration_seconds": round(dur, 3),
+        "duration": dur_str,
     }
     if norm_res == "1080p":
         response_format["delivery"] = "uri"
