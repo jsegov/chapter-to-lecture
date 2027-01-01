@@ -1094,9 +1094,13 @@ def test_chapter4_v3_eight_real_scenes_zero_false_positives() -> None:
     for sp in scene_files:
         rep = lint_scene.lint_file(sp)
         assert rep.syntax_error is None, f"{sp}: {rep.syntax_error}"
-        assert rep.warning_count == 0, f"{sp} warnings: {rep.diagnostics}"
-        if rep.diagnostics:
-            flagged[sp.parent.name] = [(d.rule_id, d.line) for d in rep.diagnostics]
+        legacy_warnings = [
+            d for d in rep.diagnostics if d.severity == "WARNING" and d.rule_id != "CTL017"
+        ]
+        assert not legacy_warnings, f"{sp} legacy warnings: {legacy_warnings}"
+        errors = [d for d in rep.diagnostics if d.severity == "ERROR"]
+        if errors:
+            flagged[sp.parent.name] = [(d.rule_id, d.line) for d in errors]
 
     assert flagged == {
         "scene_02_dictator_and_loop": [("CTL013", 921)],

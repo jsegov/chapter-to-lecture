@@ -25,20 +25,27 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import contextlib
 import difflib
 import html as html_lib
+import io
 import json
+import logging
+import mimetypes
+import multiprocessing
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import unquote, urlsplit
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
@@ -52,6 +59,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import ctl_tokens
 from schemas import (
     AssetAnchorsManifest,
     AssetCacheRecord,
@@ -70,6 +78,8 @@ from schemas import (
     save_project_manifest,
     short_hash,
 )
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Exceptions & Path Resolution
@@ -100,13 +110,41 @@ def resolve_fonts_dir() -> Path:
     return resolve_plugin_root() / "assets" / "fonts"
 
 
+def resolve_icons_dir() -> Path:
+    return resolve_plugin_root() / "assets" / "icons"
+
+
+def resolve_backgrounds_dir() -> Path:
+    return resolve_plugin_root() / "assets" / "backgrounds"
+
+
+def resolve_skill_assets_dir() -> Path:
+    """Resolve ``<PLUGIN_ROOT>/skills/chapter-to-lecture/assets``."""
+    return ctl_tokens.resolve_skill_assets_dir(resolve_plugin_root())
+
+
+def resolve_tokens_path() -> Path:
+    """Resolve ``<PLUGIN_ROOT>/skills/chapter-to-lecture/assets/ctl_tokens.json``."""
+    return resolve_skill_assets_dir() / "ctl_tokens.json"
+
+
+def resolve_vendor_dir() -> Path:
+    """Resolve ``<PLUGIN_ROOT>/skills/chapter-to-lecture/assets/vendor``."""
+    return resolve_skill_assets_dir() / "vendor"
+
+
 def resolve_templates_dir() -> Path:
     return Path(__file__).resolve().parents[1] / "templates"
 
 
+def resolve_web_scenes_dir() -> Path:
+    """Resolve ``skills/chapter-to-lecture/templates/web_scenes``."""
+    return resolve_templates_dir() / "web_scenes"
+
+
 def resolve_icons_path() -> Path:
     """Resolve bundled ``assets/icons/lucide_paths.json`` Lucide vector manifest."""
-    return resolve_plugin_root() / "assets" / "icons" / "lucide_paths.json"
+    return resolve_icons_dir() / "lucide_paths.json"
 
 
 _LUCIDE_ALIASES: dict[str, str] = {
@@ -287,6 +325,377 @@ class CardRenderer(Protocol):
     def close(self) -> None: ...
 
 
+CTL_VIRTUAL_ORIGIN = "https://ctl.local"
+WEB_SCENE_MAX_DURATION_S = 600.0
+DEFAULT_WEB_SCENE_WORKERS = 4
+WEB_SCENE_SHARD_MIN_DURATION_S = 10.0
+WEB_SCENE_MIN_FRAMES_PER_SHARD = 90
+WEB_SCENE_ARCHETYPES: frozenset[str] = frozenset(
+    {
+        "world_3d_orbit",
+        "data_morph_katex",
+        "terminal_notebook_replay",
+        "trace_stream_panel",
+        "act_stinger_v2",
+    }
+)
+WEBGL_ARCHETYPES: frozenset[str] = frozenset({"world_3d_orbit"})
+
+_WEBGL_HTML_RE = re.compile(
+    r"(?:WebGLRenderer|getContext\s*\(\s*['\"]webgl2?['\"]|"
+    r"""data-webgl\s*=\s*['"]?(?:true|1)['"]?(?=[\s>/])|"""
+    r"""data-webgl(?=[\s>/]))""",
+    re.IGNORECASE,
+)
+
+_SFX_PRIORITY_CUES: frozenset[str] = frozenset({"chime_ponder", "bloom_formula", "thud_alert"})
+_SFX_REFRACTORY_S: float = 0.45
+
+_CTL_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+}
+
+
+def _guess_ctl_mime_type(path_or_name: str | Path) -> str:
+    suffix = Path(str(path_or_name)).suffix.lower()
+    if suffix in _CTL_MIME_TYPES:
+        return _CTL_MIME_TYPES[suffix]
+    guessed, _ = mimetypes.guess_type(str(path_or_name))
+    return guessed or "application/octet-stream"
+
+
+def detect_html_uses_webgl(
+    html: str,
+    *,
+    template_name: str | None = None,
+    spec: Mapping[str, Any] | None = None,
+) -> bool:
+    """Return True if a WebScene archetype, spec, or HTML source uses WebGL/WebGL2."""
+    if spec is not None and spec.get("uses_webgl") is True:
+        return True
+    if template_name:
+        clean_tpl = template_name.removesuffix(".html").strip().lower()
+        if clean_tpl in WEBGL_ARCHETYPES:
+            return True
+    return bool(_WEBGL_HTML_RE.search(html or ""))
+
+
+def choose_web_scene_worker_count(
+    *,
+    duration_s: float,
+    fps: int,
+    uses_webgl: bool,
+    max_workers: int = DEFAULT_WEB_SCENE_WORKERS,
+    cpu_count: int | None = None,
+) -> int:
+    """Select smart worker count: force 1 for WebGL2; shard 2D scenes > 10s up to max_workers."""
+    if uses_webgl:
+        return 1
+    cap = max(1, int(max_workers))
+    if float(duration_s) <= WEB_SCENE_SHARD_MIN_DURATION_S or cap <= 1:
+        return 1
+    total_frames = max(1, round(float(duration_s) * int(fps)))
+    available_cpus = max(1, int(cpu_count if cpu_count is not None else (os.cpu_count() or 1)))
+    frame_buckets = max(1, total_frames // WEB_SCENE_MIN_FRAMES_PER_SHARD)
+    return max(1, min(cap, available_cpus, frame_buckets))
+
+
+def _load_json_ref(
+    ref_path: str | Path,
+    *,
+    workspace_dir: Path | None = None,
+    scene_dir: Path | None = None,
+) -> dict[str, Any]:
+    raw = Path(str(ref_path))
+    candidates: list[Path] = []
+    if raw.is_absolute():
+        candidates.append(raw)
+    else:
+        if scene_dir is not None:
+            candidates.append(scene_dir / raw)
+        if workspace_dir is not None:
+            candidates.append(workspace_dir / raw)
+        candidates.append(raw)
+    for cand in candidates:
+        if cand.is_file():
+            loaded = json.loads(cand.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                return loaded
+            return {"value": loaded}
+    raise FileNotFoundError(f"Referenced WebScene JSON payload not found: {ref_path!r}")
+
+
+def resolve_web_scene_data(
+    spec: Mapping[str, Any] | None = None,
+    *,
+    workspace_dir: Path | None = None,
+    scene_dir: Path | None = None,
+    experiment_ref: str | None = None,
+) -> dict[str, Any]:
+    """Resolve frozen Seam B ``window.__ctlData`` from spec, data_ref, and/or experiment_ref."""
+    merged: dict[str, Any] = {}
+    if isinstance(spec, Mapping):
+        for k, v in spec.items():
+            if k not in ("data", "data_ref", "experiment_ref"):
+                merged[k] = v
+
+    eff_exp_ref = experiment_ref or (
+        str(spec.get("experiment_ref"))
+        if (isinstance(spec, Mapping) and spec.get("experiment_ref"))
+        else None
+    )
+    if eff_exp_ref:
+        exp_payload = _load_json_ref(eff_exp_ref, workspace_dir=workspace_dir, scene_dir=scene_dir)
+        merged.update(exp_payload)
+        merged.setdefault("experiment", exp_payload)
+
+    if isinstance(spec, Mapping) and spec.get("data_ref"):
+        ref_payload = _load_json_ref(
+            str(spec["data_ref"]), workspace_dir=workspace_dir, scene_dir=scene_dir
+        )
+        merged.update(ref_payload)
+
+    if isinstance(spec, Mapping) and isinstance(spec.get("data"), Mapping):
+        merged.update(dict(spec["data"]))
+        merged["data"] = dict(spec["data"])
+
+    return merged
+
+
+def _resolve_web_scene_anchors(
+    anchors: Mapping[str, Any] | Path | None,
+    *,
+    duration_s: float,
+    fps: int,
+    spec: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    if isinstance(anchors, Path):
+        if anchors.is_file():
+            loaded = json.loads(anchors.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                return loaded
+        raise FileNotFoundError(f"Audio manifest anchors file not found: {anchors}")
+    if isinstance(anchors, Mapping):
+        out = dict(anchors)
+        out.setdefault("fps", int(fps))
+        out.setdefault("total_scene_duration_s", round(float(duration_s), 6))
+        return out
+    cues = dict(spec.get("cues") or {}) if isinstance(spec, Mapping) else {}
+    beats = list(spec.get("beats") or []) if isinstance(spec, Mapping) else []
+    words = list(spec.get("words") or []) if isinstance(spec, Mapping) else []
+    return {
+        "fps": int(fps),
+        "total_scene_duration_s": round(float(duration_s), 6),
+        "cues": cues,
+        "beats": beats,
+        "words": words,
+    }
+
+
+def _safe_inline_json(obj: Any) -> str:
+    return (
+        json.dumps(obj if obj is not None else {}, ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _build_seam_b_init_script(
+    *,
+    mode: str = "render",
+    tokens: Mapping[str, Any] | None = None,
+    data: Mapping[str, Any] | None = None,
+    anchors: Mapping[str, Any] | None = None,
+) -> str:
+    """Build init script injecting frozen Seam B globals before any page script executes."""
+    return (
+        f"window.__ctlMode = {_safe_inline_json(mode)};\n"
+        f"window.__ctlTokens = {_safe_inline_json(dict(tokens) if tokens else {})};\n"
+        f"window.__ctlData = {_safe_inline_json(dict(data) if data else {})};\n"
+        f"window.__ctlAnchors = {_safe_inline_json(dict(anchors) if anchors else {})};\n"
+    )
+
+
+def _build_ffmpeg_mjpeg_pipe_cmd(
+    *,
+    ffmpeg_bin: str,
+    fps: int,
+    frame_count: int,
+    out_mp4: Path,
+    crf: int = 18,
+    preset: str = "medium",
+    gop: int = 60,
+) -> list[str]:
+    return [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "mjpeg",
+        "-framerate",
+        str(int(fps)),
+        "-i",
+        "pipe:0",
+        "-frames:v",
+        str(int(frame_count)),
+        "-vf",
+        (
+            "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+            "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+        ),
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-level:v",
+        "4.1",
+        "-preset",
+        str(preset),
+        "-crf",
+        str(int(crf)),
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        str(int(gop)),
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
+        "-video_track_timescale",
+        "30000",
+        "-an",
+        "-movflags",
+        "+faststart",
+        str(out_mp4),
+    ]
+
+
+def _merge_sfx_manifests(
+    manifests: list[dict[str, Any] | None],
+    *,
+    fps: int,
+    scene_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Merge per-shard ``window.__ctlCollectSfx()`` payloads with 450ms refractory parity."""
+    valid = [m for m in manifests if isinstance(m, Mapping)]
+    if not valid:
+        return None
+    resolved_scene_id = scene_id or str(valid[0].get("scene_id") or "scene_00_web")
+    resolved_fps = int(valid[0].get("fps") or fps)
+    seen: set[tuple[int, str]] = set()
+    raw_events: list[dict[str, Any]] = []
+    for man in valid:
+        for ev in man.get("events") or []:
+            if not isinstance(ev, Mapping):
+                continue
+            frame = max(0, int(ev.get("frame", 0)))
+            cue_name = str(ev.get("cue_name", ""))
+            if not cue_name:
+                continue
+            key = (frame, cue_name)
+            if key in seen:
+                continue
+            seen.add(key)
+            raw_events.append(
+                {
+                    "frame": frame,
+                    "cue_name": cue_name,
+                    "volume_db": float(ev.get("volume_db", 0.0)),
+                    "beat_id": ev.get("beat_id"),
+                }
+            )
+    raw_events.sort(key=lambda e: (e["frame"], e["cue_name"]))
+    filtered: list[dict[str, Any]] = []
+    last_time_s = float("-inf")
+    for ev in raw_events:
+        time_s = ev["frame"] / float(max(1, resolved_fps))
+        is_priority = ev["cue_name"] in _SFX_PRIORITY_CUES
+        if not is_priority and (time_s - last_time_s) < (_SFX_REFRACTORY_S - 1e-9):
+            continue
+        last_time_s = max(last_time_s, time_s)
+        filtered.append(ev)
+    return {
+        "schema_version": "1.0",
+        "scene_id": resolved_scene_id,
+        "fps": resolved_fps,
+        "events": filtered,
+    }
+
+
+def _concat_mp4_shards_lossless(
+    shard_paths: list[Path],
+    out_mp4: Path,
+    *,
+    ffmpeg_bin: str,
+) -> None:
+    """Losslessly concatenate ordered shard MP4 files via FFmpeg concat demuxer."""
+    if not shard_paths:
+        raise AssetRenderError("Cannot concatenate zero MP4 shards.")
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_mp4 = out_mp4.with_name(f"{out_mp4.stem}.tmp.{os.getpid()}.mp4")
+    concat_file = shard_paths[0].parent / "shards_concat.txt"
+    lines = []
+    for sp in shard_paths:
+        escaped = sp.resolve().as_posix().replace("'", "'\\''")
+        lines.append(f"file '{escaped}'")
+    concat_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(concat_file),
+        "-c",
+        "copy",
+        "-video_track_timescale",
+        "30000",
+        "-movflags",
+        "+faststart",
+        str(tmp_mp4),
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            raise AssetRenderError(
+                f"FFmpeg lossless shard concat failed (exit {res.returncode}): {res.stderr.strip()}"
+            )
+        os.replace(tmp_mp4, out_mp4)
+    except BaseException:
+        tmp_mp4.unlink(missing_ok=True)
+        raise
+
+
 class PlaywrightCardRenderer:
     """Playwright Chromium renderer reusing system Chrome (zero extra download)."""
 
@@ -301,10 +710,11 @@ class PlaywrightCardRenderer:
         from playwright.sync_api import sync_playwright
 
         self._pw = sync_playwright().start()
+        sw_args = ["--enable-unsafe-swiftshader"]
         launch_attempts: list[tuple[str, dict[str, Any]]] = [
-            ("chrome", {"channel": "chrome", "headless": True}),
-            ("msedge", {"channel": "msedge", "headless": True}),
-            ("chromium-headless-shell", {"headless": True}),
+            ("chrome", {"channel": "chrome", "headless": True, "args": sw_args}),
+            ("msedge", {"channel": "msedge", "headless": True, "args": sw_args}),
+            ("chromium-headless-shell", {"headless": True, "args": sw_args}),
         ]
         last_exc: Exception | None = None
         for label, kwargs in launch_attempts:
@@ -317,6 +727,130 @@ class PlaywrightCardRenderer:
         raise AssetRenderError(
             f"Unable to launch Playwright Chromium (tried chrome, msedge, headless shell): {last_exc}"
         ) from last_exc
+
+    @classmethod
+    def _install_ctl_virtual_route(
+        cls,
+        page: Any,
+        *,
+        html: str,
+        tokens_dict: Mapping[str, Any] | None = None,
+        fonts_dir: Path | None = None,
+        vendor_dir: Path | None = None,
+        icons_dir: Path | None = None,
+        backgrounds_dir: Path | None = None,
+        scene_dir: Path | None = None,
+        workspace_dir: Path | None = None,
+    ) -> None:
+        """Install offline ``https://ctl.local/**`` virtual router (zero open TCP ports).
+
+        Serves strictly from in-memory payloads or validated local roots with path-traversal
+        guards (``resolved.is_relative_to(root)``) and aborts every non-``ctl.local`` origin.
+        """
+        resolved_tokens = (
+            dict(tokens_dict)
+            if tokens_dict is not None
+            else ctl_tokens.load_ctl_tokens(resolve_tokens_path())
+        )
+        html_bytes = html.encode("utf-8")
+        tokens_json_bytes = json.dumps(resolved_tokens, ensure_ascii=False, indent=2).encode(
+            "utf-8"
+        )
+        tokens_css_bytes = ctl_tokens.render_css_variables(resolved_tokens).encode("utf-8")
+
+        mount_roots: dict[str, Path | None] = {
+            "fonts": (fonts_dir or resolve_fonts_dir()).resolve(),
+            "vendor": (vendor_dir or resolve_vendor_dir()).resolve(),
+            "icons": (icons_dir or resolve_icons_dir()).resolve(),
+            "backgrounds": (backgrounds_dir or resolve_backgrounds_dir()).resolve(),
+            "scene": scene_dir.resolve() if scene_dir is not None else None,
+            "workspace": workspace_dir.resolve() if workspace_dir is not None else None,
+        }
+
+        def _handle_route(route: Any) -> None:
+            url = route.request.url
+            if url.startswith(("data:", "blob:")):
+                route.continue_()
+                return
+
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" or parsed.netloc != "ctl.local":
+                route.abort()
+                return
+
+            raw_path = unquote(parsed.path or "/")
+            if "\x00" in raw_path:
+                route.fulfill(
+                    status=403,
+                    body=b"Forbidden",
+                    content_type="text/plain; charset=utf-8",
+                )
+                return
+
+            if raw_path in ("/", "/index.html"):
+                route.fulfill(
+                    status=200,
+                    body=html_bytes,
+                    content_type="text/html; charset=utf-8",
+                )
+                return
+            if raw_path == "/tokens.json":
+                route.fulfill(
+                    status=200,
+                    body=tokens_json_bytes,
+                    content_type="application/json; charset=utf-8",
+                )
+                return
+            if raw_path == "/tokens.css":
+                route.fulfill(
+                    status=200,
+                    body=tokens_css_bytes,
+                    content_type="text/css; charset=utf-8",
+                )
+                return
+
+            trimmed = raw_path.lstrip("/")
+            if "/" not in trimmed:
+                route.fulfill(
+                    status=404,
+                    body=b"Not Found",
+                    content_type="text/plain; charset=utf-8",
+                )
+                return
+
+            prefix, subpath = trimmed.split("/", 1)
+            root = mount_roots.get(prefix)
+            if root is None or not subpath:
+                route.fulfill(
+                    status=404,
+                    body=b"Not Found",
+                    content_type="text/plain; charset=utf-8",
+                )
+                return
+
+            target = (root / subpath).resolve()
+            if not target.is_relative_to(root):
+                route.fulfill(
+                    status=403,
+                    body=b"Forbidden",
+                    content_type="text/plain; charset=utf-8",
+                )
+                return
+            if not target.is_file():
+                route.fulfill(
+                    status=404,
+                    body=b"Not Found",
+                    content_type="text/plain; charset=utf-8",
+                )
+                return
+
+            route.fulfill(
+                status=200,
+                body=target.read_bytes(),
+                content_type=_guess_ctl_mime_type(target),
+            )
+
+        page.route("**/*", _handle_route)
 
     def render_card(
         self,
@@ -460,21 +994,51 @@ class PlaywrightCardRenderer:
         duration_s: float,
         keyframe_t_s: float,
         out_mp4: Path,
-        out_keyframe_png: Path,
+        out_keyframe_png: Path | None,
         expected_anchors: list[str],
+        tokens: Mapping[str, Any] | None = None,
+        data: Mapping[str, Any] | None = None,
+        anchors: Mapping[str, Any] | None = None,
+        mode: str = "render",
+        scene_dir: Path | None = None,
+        workspace_dir: Path | None = None,
+        fonts_dir: Path | None = None,
+        vendor_dir: Path | None = None,
+        icons_dir: Path | None = None,
+        backgrounds_dir: Path | None = None,
+        collect_sidecars: bool = False,
+        gate_c_fn: Callable[[Any], Any] | None = None,
+        ffmpeg_crf: int = 18,
+        ffmpeg_preset: str = "medium",
+        ffmpeg_gop: int = 60,
+        frame_start: int = 0,
+        frame_end: int | None = None,
     ) -> dict[str, Any]:
-        """Render a deterministic ``html_motion`` clip via CDP JPEG pipe into FFmpeg."""
+        """Render a deterministic ``html_motion`` or ``WebScene`` clip via ``https://ctl.local/``."""
+        t_start = time.monotonic()
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
             raise AssetRenderError(
-                "`ffmpeg` binary not found on PATH (required for html_motion rendering)."
+                "`ffmpeg` binary not found on PATH (required for html_motion/WebScene rendering)."
             )
 
         width_even = max(2, int(width_px) - (int(width_px) % 2))
         height_even = max(2, int(height_px) - (int(height_px) % 2))
         fps_int = int(fps)
         total_frames = max(1, round(float(duration_s) * fps_int))
+        f_start = max(0, int(frame_start))
+        f_end = total_frames if frame_end is None else min(total_frames, int(frame_end))
+        slice_frames = max(1, f_end - f_start)
         clamped_keyframe_t = max(0.0, min(float(duration_s), float(keyframe_t_s)))
+
+        resolved_tokens = (
+            dict(tokens)
+            if tokens is not None
+            else ctl_tokens.load_ctl_tokens(resolve_tokens_path())
+        )
+        resolved_anchors = _resolve_web_scene_anchors(
+            anchors, duration_s=duration_s, fps=fps_int, spec=data
+        )
 
         browser = self._ensure_browser()
         context = browser.new_context(
@@ -482,131 +1046,129 @@ class PlaywrightCardRenderer:
             device_scale_factor=1,
         )
         page = context.new_page()
-        page.route(
-            "**/*",
-            lambda route: (
-                route.continue_()
-                if route.request.url.startswith(("file://", "data:"))
-                else route.abort()
-            ),
+        page_errors: list[str] = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+        page.add_init_script(
+            _build_seam_b_init_script(
+                mode=mode,
+                tokens=resolved_tokens,
+                data=data or {},
+                anchors=resolved_anchors,
+            )
+        )
+        self._install_ctl_virtual_route(
+            page,
+            html=html,
+            tokens_dict=resolved_tokens,
+            fonts_dir=fonts_dir,
+            vendor_dir=vendor_dir,
+            icons_dir=icons_dir,
+            backgrounds_dir=backgrounds_dir,
+            scene_dir=scene_dir,
+            workspace_dir=workspace_dir,
         )
 
         out_mp4.parent.mkdir(parents=True, exist_ok=True)
-        out_keyframe_png.parent.mkdir(parents=True, exist_ok=True)
+        if out_keyframe_png is not None:
+            out_keyframe_png.parent.mkdir(parents=True, exist_ok=True)
         tmp_mp4 = out_mp4.with_name(f"{out_mp4.stem}.tmp.{os.getpid()}.mp4")
-        tmp_png = out_keyframe_png.with_name(f"{out_keyframe_png.stem}.tmp.{os.getpid()}.png")
+        tmp_png = (
+            out_keyframe_png.with_name(f"{out_keyframe_png.stem}.tmp.{os.getpid()}.png")
+            if out_keyframe_png is not None
+            else None
+        )
         cdp: Any = None
+        metrics: dict[str, Any] = {"anchors": {}, "zeroSize": []}
+        sfx_events: dict[str, Any] | None = None
+        beat_offsets: dict[str, Any] | None = None
+        gate_c_report: Any = None
 
-        with tempfile.TemporaryDirectory(prefix="ctl_motion_") as tmpdir:
-            html_path = Path(tmpdir) / "motion.html"
-            html_path.write_text(html, encoding="utf-8")
-            try:
-                page.goto(html_path.as_uri(), wait_until="load")
-                page.evaluate("() => document.fonts.ready")
+        try:
+            page.goto(f"{CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load")
+            page.evaluate("() => document.fonts.ready")
+            page.evaluate(
+                "async () => { if (window.__ctlReady) { await Promise.resolve(window.__ctlReady); } }"
+            )
 
-                has_clock = page.evaluate("() => typeof window.__ctlSetTime === 'function'")
-                if not has_clock:
-                    raise AssetRenderError(
-                        "html_motion template must define window.__ctlSetTime(tSeconds)."
-                    )
-
-                cdp = context.new_cdp_session(page)
-                ffmpeg_cmd = [
-                    ffmpeg_bin,
-                    "-y",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "mjpeg",
-                    "-framerate",
-                    str(fps_int),
-                    "-i",
-                    "pipe:0",
-                    "-frames:v",
-                    str(total_frames),
-                    "-vf",
-                    (
-                        "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
-                        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
-                    ),
-                    "-c:v",
-                    "libx264",
-                    "-profile:v",
-                    "high",
-                    "-level:v",
-                    "4.1",
-                    "-preset",
-                    "medium",
-                    "-crf",
-                    "18",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-g",
-                    "60",
-                    "-colorspace",
-                    "bt709",
-                    "-color_primaries",
-                    "bt709",
-                    "-color_trc",
-                    "bt709",
-                    "-color_range",
-                    "tv",
-                    "-video_track_timescale",
-                    "30000",
-                    "-an",
-                    "-movflags",
-                    "+faststart",
-                    str(tmp_mp4),
-                ]
-                proc = subprocess.Popen(
-                    ffmpeg_cmd,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
+            has_clock = page.evaluate("() => typeof window.__ctlSetTime === 'function'")
+            if not has_clock:
+                err_suffix = f" (page errors: {'; '.join(page_errors)})" if page_errors else ""
+                raise AssetRenderError(
+                    f"html_motion/WebScene template must define window.__ctlSetTime(tSeconds).{err_suffix}"
                 )
-                assert proc.stdin is not None
-                try:
-                    for idx in range(total_frames):
-                        t_s = idx / float(fps_int)
-                        page.evaluate("(t) => window.__ctlSetTime(t)", t_s)
-                        shot = cdp.send(
-                            "Page.captureScreenshot",
-                            {"format": "jpeg", "quality": 95},
-                        )
-                        proc.stdin.write(base64.b64decode(shot["data"]))
-                    proc.stdin.close()
-                    stderr_bytes = proc.stderr.read() if proc.stderr is not None else b""
-                    ret = proc.wait()
-                except BaseException:
-                    with contextlib.suppress(OSError):
-                        proc.stdin.close()
-                    with contextlib.suppress(OSError):
-                        proc.kill()
-                    proc.wait()
-                    tmp_mp4.unlink(missing_ok=True)
-                    raise
 
-                if ret != 0:
-                    tmp_mp4.unlink(missing_ok=True)
-                    err_text = stderr_bytes.decode("utf-8", errors="replace").strip()
-                    raise AssetRenderError(
-                        f"FFmpeg html_motion encoding failed (exit {ret}): {err_text}"
+            cdp = context.new_cdp_session(page)
+            ffmpeg_cmd = _build_ffmpeg_mjpeg_pipe_cmd(
+                ffmpeg_bin=ffmpeg_bin,
+                fps=fps_int,
+                frame_count=slice_frames,
+                out_mp4=tmp_mp4,
+                crf=ffmpeg_crf,
+                preset=ffmpeg_preset,
+                gop=ffmpeg_gop,
+            )
+            proc = subprocess.Popen(
+                ffmpeg_cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            assert proc.stdin is not None
+            try:
+                for idx in range(f_start, f_end):
+                    t_s = idx / float(fps_int)
+                    page.evaluate(
+                        "async (t) => { await Promise.resolve(window.__ctlSetTime(t)); }",
+                        t_s,
                     )
+                    shot = cdp.send(
+                        "Page.captureScreenshot",
+                        {"format": "jpeg", "quality": 95},
+                    )
+                    proc.stdin.write(base64.b64decode(shot["data"]))
+                proc.stdin.close()
+                stderr_bytes = proc.stderr.read() if proc.stderr is not None else b""
+                ret = proc.wait()
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    proc.stdin.close()
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                proc.wait()
+                tmp_mp4.unlink(missing_ok=True)
+                raise
 
-                os.replace(tmp_mp4, out_mp4)
+            if ret != 0:
+                tmp_mp4.unlink(missing_ok=True)
+                err_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+                raise AssetRenderError(
+                    f"FFmpeg html_motion/WebScene encoding failed (exit {ret}): {err_text}"
+                )
 
-                # Seek to keyframe timestamp, extract [data-anchor] boxes, and capture RGBA PNG
-                page.evaluate("(t) => window.__ctlSetTime(t)", clamped_keyframe_t)
+            os.replace(tmp_mp4, out_mp4)
+
+            if collect_sidecars:
+                sfx_events = page.evaluate(
+                    "() => typeof window.__ctlCollectSfx === 'function' ? window.__ctlCollectSfx() : null"
+                )
+                beat_offsets = page.evaluate(
+                    "() => typeof window.__ctlBeatOffsets === 'function' ? window.__ctlBeatOffsets() : null"
+                )
+
+            # Seek to keyframe timestamp, extract [data-anchor] boxes, and capture optional RGBA PNG
+            if out_keyframe_png is not None or expected_anchors:
+                page.evaluate(
+                    "async (t) => { await Promise.resolve(window.__ctlSetTime(t)); }",
+                    clamped_keyframe_t,
+                )
                 metrics = page.evaluate(
                     """() => {
-                        const root = document.querySelector('#motion-root');
-                        if (!root) { return { error: 'Missing #motion-root element' }; }
+                        const root = document.querySelector('#motion-root, #scene-root');
+                        if (!root) { return { error: 'Missing #motion-root or #scene-root element' }; }
                         const rb = root.getBoundingClientRect();
                         if (rb.width <= 0 || rb.height <= 0) {
-                            return { error: '#motion-root has zero dimensions' };
+                            return { error: 'Motion/WebScene root element has zero dimensions' };
                         }
                         const anchors = {};
                         const zeroSize = [];
@@ -625,6 +1187,7 @@ class PlaywrightCardRenderer:
                             };
                         }
                         return {
+                            rootSelector: '#' + root.id,
                             rootWidth: rb.width,
                             rootHeight: rb.height,
                             zeroSize: zeroSize,
@@ -636,36 +1199,43 @@ class PlaywrightCardRenderer:
                     raise AssetRenderError(str(metrics["error"]))
                 if metrics["zeroSize"]:
                     raise CardOverflowError(
-                        f"html_motion contains zero-size [data-anchor] elements: "
+                        f"html_motion/WebScene contains zero-size [data-anchor] elements: "
                         f"{metrics['zeroSize']}"
                     )
 
-                try:
-                    page.locator("#motion-root").screenshot(
-                        path=str(tmp_png),
-                        type="png",
-                        animations="disabled",
-                    )
-                    # Guarantee crisp RGBA PNG for downstream Manim/PIL draft inspection
-                    with Image.open(tmp_png) as raw_im:
-                        if raw_im.mode != "RGBA":
-                            raw_im.convert("RGBA").save(tmp_png, format="PNG")
-                    os.replace(tmp_png, out_keyframe_png)
-                except BaseException:
-                    tmp_png.unlink(missing_ok=True)
-                    raise
-            finally:
-                if cdp is not None:
-                    with contextlib.suppress(Exception):
-                        cdp.detach()
-                page.close()
-                context.close()
+                if out_keyframe_png is not None and tmp_png is not None:
+                    root_sel = str(metrics.get("rootSelector") or "#motion-root")
+                    try:
+                        page.locator(root_sel).screenshot(
+                            path=str(tmp_png),
+                            type="png",
+                            animations="disabled",
+                        )
+                        # Guarantee crisp RGBA PNG for downstream Manim/PIL draft inspection
+                        with Image.open(tmp_png) as raw_im:
+                            if raw_im.mode != "RGBA":
+                                raw_im.convert("RGBA").save(tmp_png, format="PNG")
+                        os.replace(tmp_png, out_keyframe_png)
+                    except BaseException:
+                        tmp_png.unlink(missing_ok=True)
+                        raise
 
-        with Image.open(out_keyframe_png) as im:
-            phys_w, phys_h = im.size
+            if gate_c_fn is not None:
+                gate_c_report = gate_c_fn(page)
+        finally:
+            if cdp is not None:
+                with contextlib.suppress(Exception):
+                    cdp.detach()
+            page.close()
+            context.close()
+
+        phys_w, phys_h = width_even, height_even
+        if out_keyframe_png is not None and out_keyframe_png.is_file():
+            with Image.open(out_keyframe_png) as im:
+                phys_w, phys_h = im.size
 
         norm_anchors: dict[str, dict[str, float]] = {}
-        for key, raw_box in metrics["anchors"].items():
+        for key, raw_box in (metrics.get("anchors") or {}).items():
             x = _clamp01(raw_box["x"])
             y = _clamp01(raw_box["y"])
             w = _clamp01(min(raw_box["w"], 1.0 - x))
@@ -678,8 +1248,8 @@ class PlaywrightCardRenderer:
                     "h": round(h, 6),
                 }
 
-        actual_duration_s = round(total_frames / float(fps_int), 6)
-        return {
+        actual_duration_s = round(slice_frames / float(fps_int), 6)
+        result: dict[str, Any] = {
             "canvas_px": {
                 "width": width_even,
                 "height": height_even,
@@ -690,11 +1260,93 @@ class PlaywrightCardRenderer:
             "anchors": norm_anchors,
             "routes": {},
             "duration_s": actual_duration_s,
-            "frame_count": total_frames,
+            "frame_count": slice_frames,
+            "wall_s": round(time.monotonic() - t_start, 3),
             "qa_checks": {
                 "overflow_x_px": 0,
                 "overflow_y_px": 0,
             },
+        }
+        if collect_sidecars:
+            result["sfx_events"] = sfx_events
+            result["beat_offsets"] = beat_offsets
+        if gate_c_fn is not None:
+            result["gate_c_report"] = gate_c_report
+        return result
+
+    def render_web_scene(
+        self,
+        html: str,
+        *,
+        out_mp4: Path,
+        duration_s: float,
+        width_px: int = 1920,
+        height_px: int = 1080,
+        fps: int = 30,
+        tokens: Mapping[str, Any] | None = None,
+        data: Mapping[str, Any] | None = None,
+        anchors: Mapping[str, Any] | Path | None = None,
+        mode: str = "render",
+        scene_dir: Path | None = None,
+        workspace_dir: Path | None = None,
+        fonts_dir: Path | None = None,
+        vendor_dir: Path | None = None,
+        icons_dir: Path | None = None,
+        backgrounds_dir: Path | None = None,
+        gate_c_fn: Callable[[Any], Any] | None = None,
+        out_keyframe_png: Path | None = None,
+        keyframe_t_s: float | None = None,
+        ffmpeg_crf: int = 14,
+        ffmpeg_preset: str = "ultrafast",
+        ffmpeg_gop: int = 30,
+    ) -> dict[str, Any]:
+        """Render a full ``WebScene`` in a single Playwright process (up to 600s ceiling)."""
+        dur = float(duration_s)
+        if dur < MOTION_MIN_DURATION_S or dur > WEB_SCENE_MAX_DURATION_S:
+            raise AssetRenderError(
+                f"WebScene duration_s={dur} outside allowed range "
+                f"[{MOTION_MIN_DURATION_S}, {WEB_SCENE_MAX_DURATION_S}]."
+            )
+        kf_t = float(keyframe_t_s) if keyframe_t_s is not None else dur * 0.5
+        res = self.render_motion(
+            html,
+            width_px=width_px,
+            height_px=height_px,
+            fps=fps,
+            duration_s=dur,
+            keyframe_t_s=kf_t,
+            out_mp4=out_mp4,
+            out_keyframe_png=out_keyframe_png,
+            expected_anchors=[],
+            tokens=tokens,
+            data=data,
+            anchors=_resolve_web_scene_anchors(anchors, duration_s=dur, fps=fps, spec=data),
+            mode=mode,
+            scene_dir=scene_dir,
+            workspace_dir=workspace_dir,
+            fonts_dir=fonts_dir,
+            vendor_dir=vendor_dir,
+            icons_dir=icons_dir,
+            backgrounds_dir=backgrounds_dir,
+            collect_sidecars=True,
+            gate_c_fn=gate_c_fn,
+            ffmpeg_crf=ffmpeg_crf,
+            ffmpeg_preset=ffmpeg_preset,
+            ffmpeg_gop=ffmpeg_gop,
+        )
+        return {
+            "raw_mp4_path": str(out_mp4),
+            "sfx_events": res.get("sfx_events"),
+            "beat_offsets": res.get("beat_offsets"),
+            "gate_c_report": res.get("gate_c_report"),
+            "anchors": res.get("anchors") or {},
+            "frame_count": res["frame_count"],
+            "duration_s": res["duration_s"],
+            "fps": int(fps),
+            "wall_s": res["wall_s"],
+            "width_px": res["canvas_px"]["width"],
+            "height_px": res["canvas_px"]["height"],
+            "canvas_px": res["canvas_px"],
         }
 
     def close(self) -> None:
@@ -704,6 +1356,517 @@ class PlaywrightCardRenderer:
         if self._pw is not None:
             self._pw.stop()
             self._pw = None
+
+
+def _render_web_shard_worker(task: dict[str, Any]) -> dict[str, Any]:
+    """Top-level picklable worker rendering a contiguous ``[f_start, f_end)`` WebScene shard.
+
+    Safe across both Linux ``fork``/``spawn`` and macOS ``spawn`` ``ProcessPoolExecutor`` modes.
+    """
+    renderer = PlaywrightCardRenderer()
+    try:
+        res = renderer.render_motion(
+            str(task["html"]),
+            width_px=int(task["width_px"]),
+            height_px=int(task["height_px"]),
+            fps=int(task["fps"]),
+            duration_s=float(task["duration_s"]),
+            keyframe_t_s=0.0,
+            out_mp4=Path(str(task["out_shard_mp4"])),
+            out_keyframe_png=None,
+            expected_anchors=[],
+            tokens=task.get("tokens"),
+            data=task.get("data"),
+            anchors=task.get("anchors"),
+            mode=str(task.get("mode", "render")),
+            scene_dir=Path(task["scene_dir"]) if task.get("scene_dir") else None,
+            workspace_dir=Path(task["workspace_dir"]) if task.get("workspace_dir") else None,
+            fonts_dir=Path(task["fonts_dir"]) if task.get("fonts_dir") else None,
+            vendor_dir=Path(task["vendor_dir"]) if task.get("vendor_dir") else None,
+            icons_dir=Path(task["icons_dir"]) if task.get("icons_dir") else None,
+            backgrounds_dir=Path(task["backgrounds_dir"]) if task.get("backgrounds_dir") else None,
+            collect_sidecars=True,
+            gate_c_fn=None,
+            ffmpeg_crf=int(task.get("ffmpeg_crf", 14)),
+            ffmpeg_preset=str(task.get("ffmpeg_preset", "ultrafast")),
+            ffmpeg_gop=int(task.get("ffmpeg_gop", 30)),
+            frame_start=int(task["f_start"]),
+            frame_end=int(task["f_end"]),
+        )
+        return {
+            "shard_index": int(task["shard_index"]),
+            "shard_mp4": str(task["out_shard_mp4"]),
+            "f_start": int(task["f_start"]),
+            "f_end": int(task["f_end"]),
+            "frame_count": int(res["frame_count"]),
+            "wall_s": float(res["wall_s"]),
+            "sfx_events": res.get("sfx_events"),
+            "beat_offsets": res.get("beat_offsets"),
+        }
+    finally:
+        renderer.close()
+
+
+def _partition_frame_ranges(total_frames: int, workers: int) -> list[tuple[int, int]]:
+    n_workers = max(1, min(int(workers), int(total_frames)))
+    base = total_frames // n_workers
+    rem = total_frames % n_workers
+    ranges: list[tuple[int, int]] = []
+    cursor = 0
+    for idx in range(n_workers):
+        span = base + (1 if idx < rem else 0)
+        ranges.append((cursor, cursor + span))
+        cursor += span
+    return ranges
+
+
+def _inspect_web_scene_sidecars_and_gate_c(
+    html: str,
+    *,
+    width_px: int,
+    height_px: int,
+    fps: int,
+    duration_s: float,
+    tokens: Mapping[str, Any],
+    data: Mapping[str, Any],
+    anchors: Mapping[str, Any],
+    mode: str = "render",
+    scene_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+    fonts_dir: Path | None = None,
+    vendor_dir: Path | None = None,
+    icons_dir: Path | None = None,
+    backgrounds_dir: Path | None = None,
+    gate_c_fn: Callable[[Any], Any] | None = None,
+    out_keyframe_png: Path | None = None,
+    keyframe_t_s: float | None = None,
+    renderer: PlaywrightCardRenderer | None = None,
+) -> dict[str, Any]:
+    """Open a lightweight Playwright page to collect sidecars, keyframe PNG, and run DOM Gate C."""
+    width_even = max(2, int(width_px) - (int(width_px) % 2))
+    height_even = max(2, int(height_px) - (int(height_px) % 2))
+    clamped_kf = max(
+        0.0,
+        min(
+            float(duration_s), float(keyframe_t_s if keyframe_t_s is not None else duration_s * 0.5)
+        ),
+    )
+    temp_renderer: PlaywrightCardRenderer | None = None
+    active_renderer = renderer
+    if active_renderer is None:
+        temp_renderer = PlaywrightCardRenderer()
+        active_renderer = temp_renderer
+
+    try:
+        browser = active_renderer._ensure_browser()
+        context = browser.new_context(
+            viewport={"width": width_even, "height": height_even},
+            device_scale_factor=1,
+        )
+        page = context.new_page()
+        page.add_init_script(
+            _build_seam_b_init_script(mode=mode, tokens=tokens, data=data, anchors=anchors)
+        )
+        PlaywrightCardRenderer._install_ctl_virtual_route(
+            page,
+            html=html,
+            tokens_dict=tokens,
+            fonts_dir=fonts_dir,
+            vendor_dir=vendor_dir,
+            icons_dir=icons_dir,
+            backgrounds_dir=backgrounds_dir,
+            scene_dir=scene_dir,
+            workspace_dir=workspace_dir,
+        )
+        try:
+            page.goto(f"{CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load")
+            page.evaluate("() => document.fonts.ready")
+            page.evaluate(
+                "async () => { if (window.__ctlReady) { await Promise.resolve(window.__ctlReady); } }"
+            )
+            page.evaluate(
+                "async (t) => { await Promise.resolve(window.__ctlSetTime(t)); }",
+                clamped_kf,
+            )
+            sfx_events = page.evaluate(
+                "() => typeof window.__ctlCollectSfx === 'function' ? window.__ctlCollectSfx() : null"
+            )
+            beat_offsets = page.evaluate(
+                "() => typeof window.__ctlBeatOffsets === 'function' ? window.__ctlBeatOffsets() : null"
+            )
+
+            norm_anchors: dict[str, dict[str, float]] = {}
+            metrics = page.evaluate(
+                """() => {
+                    const root = document.querySelector('#motion-root, #scene-root');
+                    if (!root) { return { rootSelector: '#scene-root', anchors: {} }; }
+                    const rb = root.getBoundingClientRect();
+                    const anchors = {};
+                    for (const el of root.querySelectorAll('[data-anchor]')) {
+                        const key = el.getAttribute('data-anchor');
+                        const r = el.getBoundingClientRect();
+                        if (r.width > 0 && r.height > 0 && rb.width > 0 && rb.height > 0) {
+                            anchors[key] = {
+                                x: (r.left - rb.left) / rb.width,
+                                y: (r.top - rb.top) / rb.height,
+                                w: r.width / rb.width,
+                                h: r.height / rb.height,
+                            };
+                        }
+                    }
+                    return { rootSelector: '#' + root.id, anchors: anchors };
+                }"""
+            )
+            for key, raw_box in (metrics.get("anchors") or {}).items():
+                x = _clamp01(raw_box["x"])
+                y = _clamp01(raw_box["y"])
+                w = _clamp01(min(raw_box["w"], 1.0 - x))
+                h = _clamp01(min(raw_box["h"], 1.0 - y))
+                if w > 0.0 and h > 0.0:
+                    norm_anchors[key] = {
+                        "x": round(x, 6),
+                        "y": round(y, 6),
+                        "w": round(w, 6),
+                        "h": round(h, 6),
+                    }
+
+            if out_keyframe_png is not None:
+                out_keyframe_png.parent.mkdir(parents=True, exist_ok=True)
+                tmp_png = out_keyframe_png.with_name(
+                    f"{out_keyframe_png.stem}.tmp.{os.getpid()}.png"
+                )
+                try:
+                    page.locator(str(metrics.get("rootSelector") or "#scene-root")).screenshot(
+                        path=str(tmp_png),
+                        type="png",
+                        animations="disabled",
+                    )
+                    with Image.open(tmp_png) as raw_im:
+                        if raw_im.mode != "RGBA":
+                            raw_im.convert("RGBA").save(tmp_png, format="PNG")
+                    os.replace(tmp_png, out_keyframe_png)
+                except BaseException:
+                    tmp_png.unlink(missing_ok=True)
+                    raise
+
+            gate_c_report = gate_c_fn(page) if gate_c_fn is not None else None
+            return {
+                "sfx_events": sfx_events,
+                "beat_offsets": beat_offsets,
+                "gate_c_report": gate_c_report,
+                "anchors": norm_anchors,
+            }
+        finally:
+            page.close()
+            context.close()
+    finally:
+        if temp_renderer is not None:
+            temp_renderer.close()
+
+
+def render_web_scene_sharded(
+    html: str,
+    *,
+    out_mp4: Path,
+    duration_s: float,
+    width_px: int = 1920,
+    height_px: int = 1080,
+    fps: int = 30,
+    tokens: Mapping[str, Any] | None = None,
+    data: Mapping[str, Any] | None = None,
+    anchors: Mapping[str, Any] | Path | None = None,
+    mode: str = "render",
+    scene_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+    template_name: str | None = None,
+    spec: Mapping[str, Any] | None = None,
+    uses_webgl: bool | None = None,
+    max_workers: int = DEFAULT_WEB_SCENE_WORKERS,
+    gate_c_fn: Callable[[Any], Any] | None = None,
+    out_keyframe_png: Path | None = None,
+    keyframe_t_s: float | None = None,
+    renderer: PlaywrightCardRenderer | None = None,
+    fonts_dir: Path | None = None,
+    vendor_dir: Path | None = None,
+    icons_dir: Path | None = None,
+    backgrounds_dir: Path | None = None,
+    ffmpeg_crf: int = 14,
+    ffmpeg_preset: str = "ultrafast",
+    ffmpeg_gop: int = 30,
+) -> dict[str, Any]:
+    """Render a ``WebScene`` using smart 2D multi-worker sharding or single-worker WebGL2 guard."""
+    t0 = time.monotonic()
+    dur = float(duration_s)
+    if dur < MOTION_MIN_DURATION_S or dur > WEB_SCENE_MAX_DURATION_S:
+        raise AssetRenderError(
+            f"WebScene duration_s={dur} outside allowed range "
+            f"[{MOTION_MIN_DURATION_S}, {WEB_SCENE_MAX_DURATION_S}]."
+        )
+    fps_int = int(fps)
+    if fps_int < 1 or fps_int > 120:
+        raise AssetRenderError(f"WebScene fps={fps_int} outside allowed range [1, 120].")
+
+    width_even = max(2, int(width_px) - (int(width_px) % 2))
+    height_even = max(2, int(height_px) - (int(height_px) % 2))
+    total_frames = max(1, round(dur * fps_int))
+
+    effective_uses_webgl = (
+        bool(uses_webgl)
+        if uses_webgl is not None
+        else detect_html_uses_webgl(html, template_name=template_name, spec=spec)
+    )
+    workers = choose_web_scene_worker_count(
+        duration_s=dur,
+        fps=fps_int,
+        uses_webgl=effective_uses_webgl,
+        max_workers=max_workers,
+    )
+
+    resolved_tokens = (
+        dict(tokens) if tokens is not None else ctl_tokens.load_ctl_tokens(resolve_tokens_path())
+    )
+    resolved_data = (
+        dict(data)
+        if data is not None
+        else resolve_web_scene_data(spec, workspace_dir=workspace_dir, scene_dir=scene_dir)
+    )
+    resolved_anchors = _resolve_web_scene_anchors(
+        anchors, duration_s=dur, fps=fps_int, spec=resolved_data
+    )
+
+    if workers <= 1:
+        temp_renderer: PlaywrightCardRenderer | None = None
+        active_renderer = renderer
+        if active_renderer is None:
+            temp_renderer = PlaywrightCardRenderer()
+            active_renderer = temp_renderer
+        try:
+            res = active_renderer.render_web_scene(
+                html,
+                out_mp4=out_mp4,
+                duration_s=dur,
+                width_px=width_even,
+                height_px=height_even,
+                fps=fps_int,
+                tokens=resolved_tokens,
+                data=resolved_data,
+                anchors=resolved_anchors,
+                mode=mode,
+                scene_dir=scene_dir,
+                workspace_dir=workspace_dir,
+                fonts_dir=fonts_dir,
+                vendor_dir=vendor_dir,
+                icons_dir=icons_dir,
+                backgrounds_dir=backgrounds_dir,
+                gate_c_fn=gate_c_fn,
+                out_keyframe_png=out_keyframe_png,
+                keyframe_t_s=keyframe_t_s,
+                ffmpeg_crf=ffmpeg_crf,
+                ffmpeg_preset=ffmpeg_preset,
+                ffmpeg_gop=ffmpeg_gop,
+            )
+        finally:
+            if temp_renderer is not None:
+                temp_renderer.close()
+        res["uses_webgl"] = effective_uses_webgl
+        res["workers_used"] = 1
+        res["wall_s"] = round(time.monotonic() - t0, 3)
+        return res
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise AssetRenderError(
+            "`ffmpeg` binary not found on PATH (required for WebScene sharding)."
+        )
+
+    ranges = _partition_frame_ranges(total_frames, workers)
+    with tempfile.TemporaryDirectory(prefix="ctl_web_shards_") as shard_tmp:
+        shard_dir = Path(shard_tmp)
+        tasks: list[dict[str, Any]] = []
+        for idx, (f_start, f_end) in enumerate(ranges):
+            tasks.append(
+                {
+                    "shard_index": idx,
+                    "html": html,
+                    "width_px": width_even,
+                    "height_px": height_even,
+                    "fps": fps_int,
+                    "duration_s": dur,
+                    "f_start": f_start,
+                    "f_end": f_end,
+                    "out_shard_mp4": str(shard_dir / f"shard_{idx:02d}.mp4"),
+                    "tokens": resolved_tokens,
+                    "data": resolved_data,
+                    "anchors": resolved_anchors,
+                    "mode": mode,
+                    "scene_dir": str(scene_dir.resolve()) if scene_dir is not None else None,
+                    "workspace_dir": (
+                        str(workspace_dir.resolve()) if workspace_dir is not None else None
+                    ),
+                    "fonts_dir": str((fonts_dir or resolve_fonts_dir()).resolve()),
+                    "vendor_dir": str((vendor_dir or resolve_vendor_dir()).resolve()),
+                    "icons_dir": str((icons_dir or resolve_icons_dir()).resolve()),
+                    "backgrounds_dir": str(
+                        (backgrounds_dir or resolve_backgrounds_dir()).resolve()
+                    ),
+                    "ffmpeg_crf": int(ffmpeg_crf),
+                    "ffmpeg_preset": str(ffmpeg_preset),
+                    "ffmpeg_gop": int(ffmpeg_gop),
+                }
+            )
+
+        shard_results: list[dict[str, Any]] = []
+        mp_ctx = multiprocessing.get_context("spawn")
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=len(tasks), mp_context=mp_ctx
+        ) as pool:
+            futures = [pool.submit(_render_web_shard_worker, t) for t in tasks]
+            for fut in concurrent.futures.as_completed(futures):
+                shard_results.append(fut.result())
+
+        shard_results.sort(key=lambda item: int(item["shard_index"]))
+        ordered_shards = [Path(item["shard_mp4"]) for item in shard_results]
+        _concat_mp4_shards_lossless(ordered_shards, out_mp4, ffmpeg_bin=ffmpeg_bin)
+
+    scene_id_hint = (
+        str(resolved_anchors.get("scene_id")) if resolved_anchors.get("scene_id") else None
+    )
+    shard_sfx_list = [item.get("sfx_events") for item in shard_results]
+    beat_offsets = next(
+        (item.get("beat_offsets") for item in shard_results if item.get("beat_offsets")),
+        None,
+    )
+
+    gate_c_report: Any = None
+    norm_anchors: dict[str, dict[str, float]] = {}
+    if gate_c_fn is not None or out_keyframe_png is not None or beat_offsets is None:
+        inspected = _inspect_web_scene_sidecars_and_gate_c(
+            html,
+            width_px=width_even,
+            height_px=height_even,
+            fps=fps_int,
+            duration_s=dur,
+            tokens=resolved_tokens,
+            data=resolved_data,
+            anchors=resolved_anchors,
+            mode=mode,
+            scene_dir=scene_dir,
+            workspace_dir=workspace_dir,
+            fonts_dir=fonts_dir,
+            vendor_dir=vendor_dir,
+            icons_dir=icons_dir,
+            backgrounds_dir=backgrounds_dir,
+            gate_c_fn=gate_c_fn,
+            out_keyframe_png=out_keyframe_png,
+            keyframe_t_s=keyframe_t_s,
+            renderer=renderer,
+        )
+        gate_c_report = inspected.get("gate_c_report")
+        norm_anchors = inspected.get("anchors") or {}
+        if inspected.get("sfx_events"):
+            shard_sfx_list.append(inspected["sfx_events"])
+        if beat_offsets is None:
+            beat_offsets = inspected.get("beat_offsets")
+
+    merged_sfx = _merge_sfx_manifests(shard_sfx_list, fps=fps_int, scene_id=scene_id_hint)
+    return {
+        "raw_mp4_path": str(out_mp4),
+        "sfx_events": merged_sfx,
+        "beat_offsets": beat_offsets,
+        "gate_c_report": gate_c_report,
+        "uses_webgl": effective_uses_webgl,
+        "workers_used": len(ranges),
+        "wall_s": round(time.monotonic() - t0, 3),
+        "fps": fps_int,
+        "frame_count": total_frames,
+        "duration_s": round(total_frames / float(fps_int), 6),
+        "width_px": width_even,
+        "height_px": height_even,
+        "anchors": norm_anchors,
+        "canvas_px": {
+            "width": width_even,
+            "height": height_even,
+            "dpr": 1,
+            "physical_width": width_even,
+            "physical_height": height_even,
+        },
+    }
+
+
+def render_web_scene_to_raw_mp4(
+    html_or_path: str | Path,
+    *,
+    out_mp4: Path,
+    duration_s: float,
+    width_px: int = 1920,
+    height_px: int = 1080,
+    fps: int = 30,
+    tokens: Mapping[str, Any] | None = None,
+    data: Mapping[str, Any] | None = None,
+    anchors: Mapping[str, Any] | Path | None = None,
+    mode: str = "render",
+    scene_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+    template_name: str | None = None,
+    spec: Mapping[str, Any] | None = None,
+    uses_webgl: bool | None = None,
+    max_workers: int = DEFAULT_WEB_SCENE_WORKERS,
+    gate_c_fn: Callable[[Any], Any] | None = None,
+    out_keyframe_png: Path | None = None,
+    keyframe_t_s: float | None = None,
+    renderer: PlaywrightCardRenderer | None = None,
+    fonts_dir: Path | None = None,
+    vendor_dir: Path | None = None,
+    icons_dir: Path | None = None,
+    backgrounds_dir: Path | None = None,
+    ffmpeg_crf: int = 14,
+    ffmpeg_preset: str = "ultrafast",
+    ffmpeg_gop: int = 30,
+) -> dict[str, Any]:
+    """Public Wave 3-A entrypoint rendering a ``WebScene`` HTML file or string into raw MP4.
+
+    Accepts either an HTML string or a ``Path`` to ``scene.html`` / ``.web_build/index.html``.
+    Returns ``raw_mp4_path``, ``sfx_events``, ``beat_offsets``, ``gate_c_report``,
+    ``uses_webgl``, ``workers_used``, ``wall_s``, ``fps``, ``frame_count``, and ``duration_s``.
+    """
+    if isinstance(html_or_path, Path):
+        if not html_or_path.is_file():
+            raise FileNotFoundError(f"WebScene HTML file not found: {html_or_path}")
+        html_str = html_or_path.read_text(encoding="utf-8")
+        resolved_scene_dir = scene_dir if scene_dir is not None else html_or_path.parent
+    else:
+        html_str = str(html_or_path)
+        resolved_scene_dir = scene_dir
+
+    return render_web_scene_sharded(
+        html_str,
+        out_mp4=Path(out_mp4),
+        duration_s=duration_s,
+        width_px=width_px,
+        height_px=height_px,
+        fps=fps,
+        tokens=tokens,
+        data=data,
+        anchors=anchors,
+        mode=mode,
+        scene_dir=resolved_scene_dir,
+        workspace_dir=workspace_dir,
+        template_name=template_name,
+        spec=spec,
+        uses_webgl=uses_webgl,
+        max_workers=max_workers,
+        gate_c_fn=gate_c_fn,
+        out_keyframe_png=out_keyframe_png,
+        keyframe_t_s=keyframe_t_s,
+        renderer=renderer,
+        fonts_dir=fonts_dir,
+        vendor_dir=vendor_dir,
+        icons_dir=icons_dir,
+        backgrounds_dir=backgrounds_dir,
+        ffmpeg_crf=ffmpeg_crf,
+        ffmpeg_preset=ffmpeg_preset,
+        ffmpeg_gop=ffmpeg_gop,
+    )
 
 
 class TakumiCardRenderer:
@@ -976,11 +2139,11 @@ def _render_html_card_asset(
 
 
 # ---------------------------------------------------------------------------
-# Producer 4: Playwright `html_motion` Deterministic Clip Compiler ($0 API)
+# Producer 4: Playwright `html_motion` & `WebScene` Deterministic Compiler ($0 API)
 # ---------------------------------------------------------------------------
 
 MOTION_MIN_DURATION_S = 0.5
-MOTION_MAX_DURATION_S = 8.0
+MOTION_MAX_DURATION_S = 45.0
 
 
 def _resolve_motion_template_path(
@@ -989,12 +2152,14 @@ def _resolve_motion_template_path(
     *,
     workspace_dir: Path | None = None,
 ) -> Path | None:
-    """Resolve an ``html_motion`` template path (workspace override -> bundled motion/ -> root)."""
+    """Resolve an ``html_motion`` / ``WebScene`` template path (workspace -> web_scenes/ -> motion/ -> root)."""
     tpl_filename = template_name if template_name.endswith(".html") else f"{template_name}.html"
     candidates: list[Path] = []
     if workspace_dir is not None:
+        candidates.append(workspace_dir / "templates" / "web_scenes" / tpl_filename)
         candidates.append(workspace_dir / "templates" / "motion" / tpl_filename)
         candidates.append(workspace_dir / "templates" / tpl_filename)
+    candidates.append(templates_dir / "web_scenes" / tpl_filename)
     candidates.append(templates_dir / "motion" / tpl_filename)
     candidates.append(templates_dir / tpl_filename)
     for cand in candidates:
@@ -1003,8 +2168,23 @@ def _resolve_motion_template_path(
     return None
 
 
+def _template_uses_v5_web_runtime(tpl_path: Path | None, templates_dir: Path) -> bool:
+    """Return True iff ``tpl_path`` lives in ``web_scenes/`` or references ``ctl.local/vendor/``."""
+    if tpl_path is None or not tpl_path.is_file():
+        return False
+    web_scenes_dir = (templates_dir / "web_scenes").resolve()
+    resolved_tpl = tpl_path.resolve()
+    if resolved_tpl.is_relative_to(web_scenes_dir) or resolved_tpl.parent.name == "web_scenes":
+        return True
+    with contextlib.suppress(OSError):
+        text = resolved_tpl.read_text(encoding="utf-8")
+        if "ctl.local/vendor/" in text:
+            return True
+    return False
+
+
 def _prepare_motion_spec(template_name: str, spec: dict[str, Any]) -> dict[str, Any]:
-    """Pre-process ``html_motion`` template data (Pygments code / difflib rubric diffs)."""
+    """Pre-process ``html_motion`` & ``WebScene`` template data (Pygments code / difflib diffs)."""
     data = dict(spec)
     if template_name == "animated_code_diff":
         mode = str(data.get("mode", "rubric")).strip().lower()
@@ -1059,7 +2239,125 @@ def _prepare_motion_spec(template_name: str, spec: dict[str, Any]) -> dict[str, 
                 else:
                     data["rendered_before_lines"] = [html_lib.escape(ln) for ln in b_raw]
                     data["rendered_after_lines"] = [html_lib.escape(ln) for ln in a_raw]
+    elif template_name == "terminal_notebook_replay":
+        language = str(data.get("language", "python"))
+        raw_diff_lines = data.get("diff_lines")
+        if isinstance(raw_diff_lines, list) and raw_diff_lines:
+            rendered_diff: list[dict[str, Any]] = []
+            for entry in raw_diff_lines:
+                if isinstance(entry, Mapping):
+                    txt = str(entry.get("text", ""))
+                    kind = str(entry.get("kind", "context")).lower()
+                    lineno = entry.get("line")
+                else:
+                    txt = str(entry)
+                    kind = "context"
+                    lineno = None
+                hl = _highlight_code_lines(txt, language)[0] if txt else "&nbsp;"
+                rendered_diff.append({"kind": kind, "line": lineno, "html": hl, "text": txt})
+            data["rendered_diff_lines"] = rendered_diff
+        else:
+            before_txt = str(data.get("code_before", data.get("before_text", "")))
+            after_txt = str(data.get("code_after", data.get("after_text", "")))
+            if before_txt or after_txt:
+                b_lines = before_txt.splitlines()
+                a_lines = after_txt.splitlines()
+                b_hl = _highlight_code_lines(before_txt, language) if b_lines else []
+                a_hl = _highlight_code_lines(after_txt, language) if a_lines else []
+                sm = difflib.SequenceMatcher(None, b_lines, a_lines)
+                rendered_diff = []
+                line_num = int(data.get("line_start", 1))
+                for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                    if tag == "equal":
+                        for k in range(i1, i2):
+                            rendered_diff.append(
+                                {
+                                    "kind": "context",
+                                    "line": line_num,
+                                    "html": b_hl[k],
+                                    "text": b_lines[k],
+                                }
+                            )
+                            line_num += 1
+                    elif tag in ("delete", "replace"):
+                        for k in range(i1, i2):
+                            rendered_diff.append(
+                                {
+                                    "kind": "removed",
+                                    "line": line_num,
+                                    "html": b_hl[k],
+                                    "text": b_lines[k],
+                                }
+                            )
+                        if tag == "replace":
+                            for k in range(j1, j2):
+                                rendered_diff.append(
+                                    {
+                                        "kind": "added",
+                                        "line": line_num,
+                                        "html": a_hl[k],
+                                        "text": a_lines[k],
+                                    }
+                                )
+                                line_num += 1
+                    elif tag == "insert":
+                        for k in range(j1, j2):
+                            rendered_diff.append(
+                                {
+                                    "kind": "added",
+                                    "line": line_num,
+                                    "html": a_hl[k],
+                                    "text": a_lines[k],
+                                }
+                            )
+                            line_num += 1
+                data["rendered_diff_lines"] = rendered_diff
     return data
+
+
+def compile_web_scene_template(
+    template_name: str,
+    spec: Mapping[str, Any] | None = None,
+    *,
+    width_px: int = 1920,
+    height_px: int = 1080,
+    templates_dir: Path | None = None,
+    fonts_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+) -> str:
+    """Compile a Tier-A ``templates/web_scenes/*.html`` (or ``motion/*.html``) Jinja2 archetype."""
+    t_dir = templates_dir or resolve_templates_dir()
+    f_dir = fonts_dir or resolve_fonts_dir()
+    clean_name = template_name.removesuffix(".html")
+    tpl_path = _resolve_motion_template_path(template_name, t_dir, workspace_dir=workspace_dir)
+    if tpl_path is None:
+        raise AssetRenderError(
+            f"WebScene / html_motion template {template_name!r} not found under "
+            f"{t_dir / 'web_scenes'} or {t_dir / 'motion'}."
+        )
+
+    search_dirs: list[str] = [str(tpl_path.parent)]
+    for extra_dir in (t_dir / "web_scenes", t_dir / "motion", t_dir):
+        s_dir = str(extra_dir)
+        if extra_dir.is_dir() and s_dir not in search_dirs:
+            search_dirs.append(s_dir)
+
+    env = Environment(
+        loader=FileSystemLoader(search_dirs),
+        autoescape=select_autoescape(["html", "xml"]),
+    )
+    env.globals["icon"] = render_lucide_svg_icon
+    template = env.get_template(tpl_path.name)
+    font_uris = {
+        p.name: f"{CTL_VIRTUAL_ORIGIN}/fonts/{p.name}" for p in sorted(f_dir.glob("*.ttf"))
+    }
+    prepared = _prepare_motion_spec(clean_name, dict(spec or {}))
+    return template.render(
+        spec=prepared,
+        width_px=int(width_px),
+        height_px=int(height_px),
+        font_uris=font_uris,
+    )
 
 
 def _render_html_motion_asset(
@@ -1074,14 +2372,20 @@ def _render_html_motion_asset(
     templates_dir: Path,
     fonts_dir: Path,
     workspace_dir: Path | None = None,
+    scene_dir: Path | None = None,
+    allow_unbounded_duration: bool = False,
+    max_workers: int = DEFAULT_WEB_SCENE_WORKERS,
 ) -> dict[str, Any]:
     clean_name = template_name.removesuffix(".html")
     default_duration = 4.0 if clean_name == "animated_code_diff" else 1.8
     duration_s = float(spec.get("duration_s", default_duration))
-    if duration_s < MOTION_MIN_DURATION_S or duration_s > MOTION_MAX_DURATION_S:
+    max_allowed_dur = (
+        WEB_SCENE_MAX_DURATION_S if allow_unbounded_duration else MOTION_MAX_DURATION_S
+    )
+    if duration_s < MOTION_MIN_DURATION_S or duration_s > max_allowed_dur:
         raise AssetRenderError(
             f"html_motion duration_s={duration_s} outside allowed range "
-            f"[{MOTION_MIN_DURATION_S}, {MOTION_MAX_DURATION_S}]."
+            f"[{MOTION_MIN_DURATION_S}, {max_allowed_dur}]."
         )
 
     fps = int(spec.get("fps", 30))
@@ -1105,39 +2409,79 @@ def _render_html_motion_asset(
     raw_kf = spec.get("keyframe_t_s", spec.get("keyframe_time_s"))
     keyframe_t_s = float(raw_kf) if raw_kf is not None else duration_s * default_keyframe_ratio
 
-    tpl_path = _resolve_motion_template_path(
-        template_name, templates_dir, workspace_dir=workspace_dir
-    )
-    if tpl_path is None:
-        raise AssetRenderError(
-            f"html_motion template {template_name!r} not found under {templates_dir / 'motion'}."
-        )
-
-    search_dirs: list[str] = [str(tpl_path.parent)]
-    for extra_dir in (templates_dir / "motion", templates_dir):
-        s_dir = str(extra_dir)
-        if extra_dir.is_dir() and s_dir not in search_dirs:
-            search_dirs.append(s_dir)
-
-    env = Environment(
-        loader=FileSystemLoader(search_dirs),
-        autoescape=select_autoescape(["html", "xml"]),
-    )
-    env.globals["icon"] = render_lucide_svg_icon
-    template = env.get_template(tpl_path.name)
-    font_uris = {p.name: p.resolve().as_uri() for p in sorted(fonts_dir.glob("*.ttf"))}
-    prepared = _prepare_motion_spec(clean_name, spec)
-    rendered_html = template.render(
-        spec=prepared,
+    rendered_html = compile_web_scene_template(
+        template_name,
+        spec,
         width_px=width_px,
         height_px=height_px,
-        font_uris=font_uris,
+        templates_dir=templates_dir,
+        fonts_dir=fonts_dir,
+        workspace_dir=workspace_dir,
     )
 
     if not hasattr(renderer, "render_motion"):
         raise AssetRenderError(
             f"Configured card_renderer ({type(renderer).__name__}) does not support html_motion; "
             "use PlaywrightCardRenderer."
+        )
+
+    if isinstance(renderer, PlaywrightCardRenderer):
+        resolved_data = resolve_web_scene_data(
+            spec, workspace_dir=workspace_dir, scene_dir=scene_dir
+        )
+        uses_webgl = detect_html_uses_webgl(rendered_html, template_name=clean_name, spec=spec)
+        workers = choose_web_scene_worker_count(
+            duration_s=duration_s,
+            fps=fps,
+            uses_webgl=uses_webgl,
+            max_workers=max_workers,
+        )
+        if workers > 1:
+            sharded = render_web_scene_sharded(
+                rendered_html,
+                out_mp4=out_mp4,
+                duration_s=duration_s,
+                width_px=width_px,
+                height_px=height_px,
+                fps=fps,
+                data=resolved_data,
+                scene_dir=scene_dir,
+                workspace_dir=workspace_dir,
+                template_name=clean_name,
+                spec=spec,
+                uses_webgl=uses_webgl,
+                max_workers=max_workers,
+                out_keyframe_png=out_keyframe_png,
+                keyframe_t_s=keyframe_t_s,
+                renderer=renderer,
+                fonts_dir=fonts_dir,
+                ffmpeg_crf=18,
+                ffmpeg_preset="medium",
+                ffmpeg_gop=60,
+            )
+            return {
+                "canvas_px": sharded["canvas_px"],
+                "anchors": sharded.get("anchors") or {},
+                "routes": {},
+                "duration_s": sharded["duration_s"],
+                "frame_count": sharded["frame_count"],
+                "qa_checks": {"overflow_x_px": 0, "overflow_y_px": 0},
+            }
+
+        return renderer.render_motion(
+            rendered_html,
+            width_px=width_px,
+            height_px=height_px,
+            fps=fps,
+            duration_s=duration_s,
+            keyframe_t_s=keyframe_t_s,
+            out_mp4=out_mp4,
+            out_keyframe_png=out_keyframe_png,
+            expected_anchors=expected_anchors,
+            data=resolved_data,
+            scene_dir=scene_dir,
+            workspace_dir=workspace_dir,
+            fonts_dir=fonts_dir,
         )
 
     return renderer.render_motion(
@@ -1867,6 +3211,12 @@ def _template_file_hash(
         )
         parts = {}
         if tpl_file is not None and tpl_file.is_file():
+            if _template_uses_v5_web_runtime(tpl_file, templates_dir):
+                base_web = tpl_file.parent / "_base_web_scene.html"
+                if not base_web.is_file():
+                    base_web = templates_dir / "web_scenes" / "_base_web_scene.html"
+                if base_web.is_file() and base_web.resolve() != tpl_file.resolve():
+                    parts["_base_web_scene.html"] = file_sha256(base_web)
             parts[tpl_file.name] = file_sha256(tpl_file)
         resolved_icons = icons_path or resolve_icons_path()
         if resolved_icons.is_file():
@@ -1947,6 +3297,8 @@ def expected_asset_spec_hash(
     visual_bible_path: Path | None = None,
     visual_bible_sha256: str | None = None,
     saturation_boost: float | None = None,
+    tokens_sha256: str | None = None,
+    vendor_sha256: str | None = None,
 ) -> str:
     """Compute the canonical Node N3c ``spec_hash`` shared by ``render_assets.py`` & ``render_scene.py``.
 
@@ -1955,9 +3307,9 @@ def expected_asset_spec_hash(
     ``render_assets.compile_asset()`` and ``render_scene._scene_assets_need_rebuild()``
     remain strictly in sync without drift.
 
-    For ``html_card``, ``d2_diagram``, ``mpl_chart``, and ``html_motion``, omits
-    ``visual_bible_sha256`` and ``saturation_boost`` so visual-bible edits invalidate
-    ONLY GenMedia plates.
+    For ``html_motion`` templates living in ``web_scenes/`` or referencing ``ctl.local/vendor/``,
+    incorporates ``tokens_sha256`` and ``vendor_sha256``; leaves all V4 ``html_card``,
+    ``d2_diagram``, ``mpl_chart``, ``editorial_plate``, and legacy ``motion/`` hashes bit-identical.
     """
     data = (
         asset_spec.model_dump(mode="json")
@@ -2003,6 +3355,24 @@ def expected_asset_spec_hash(
             else _resolve_project_saturation_boost(workspace)
         )
 
+    resolved_tokens_sha: str | None = None
+    resolved_vendor_sha: str | None = None
+    if producer == "html_motion":
+        tpl_file = _resolve_motion_template_path(
+            str(template or "act_stinger"), t_dir, workspace_dir=workspace
+        )
+        if _template_uses_v5_web_runtime(tpl_file, t_dir):
+            resolved_tokens_sha = (
+                tokens_sha256
+                if tokens_sha256 is not None
+                else ctl_tokens.tokens_sha256(resolve_tokens_path())
+            )
+            resolved_vendor_sha = (
+                vendor_sha256
+                if vendor_sha256 is not None
+                else ctl_tokens.vendor_sha256(resolve_vendor_dir())
+            )
+
     return compute_asset_spec_hash(
         {
             "producer": producer,
@@ -2016,6 +3386,8 @@ def expected_asset_spec_hash(
         fonts_sha256=f_hash,
         visual_bible_sha256=resolved_vb_sha,
         saturation_boost=resolved_sat_boost,
+        tokens_sha256=resolved_tokens_sha,
+        vendor_sha256=resolved_vendor_sha,
     )
 
 
@@ -2044,6 +3416,298 @@ def _should_bypass_fallback_cache(
     return False
 
 
+def _is_stateless_batch_genmedia_eligible(asset_spec: Mapping[str, Any]) -> bool:
+    """Return True iff an asset spec qualifies for stateless ``generateContent`` JSONL Batch."""
+    producer = str(asset_spec.get("producer", ""))
+    if producer not in GENMEDIA_PRODUCERS:
+        return False
+    spec = asset_spec.get("spec") or {}
+    if not isinstance(spec, Mapping):
+        return False
+    raw_layers = spec.get("layers", 1)
+    if isinstance(raw_layers, bool):
+        return False
+    try:
+        layers = int(raw_layers)
+    except (TypeError, ValueError):
+        return False
+    if layers != 1:
+        return False
+    prev_ix = spec.get("previous_interaction_id")
+    return not (prev_ix is not None and str(prev_ix).strip())
+
+
+def _accumulate_genmedia_billing(billing_out: dict[str, Any], b: Mapping[str, Any]) -> None:
+    billing_out["genmedia_images_generated"] = int(
+        billing_out.get("genmedia_images_generated", 0)
+    ) + int(b.get("genmedia_images_generated", 0))
+    billing_out["genmedia_layers_billed"] = int(billing_out.get("genmedia_layers_billed", 0)) + int(
+        b.get("genmedia_layers_billed", 0)
+    )
+    billing_out["genmedia_vlm_qa_calls"] = int(billing_out.get("genmedia_vlm_qa_calls", 0)) + int(
+        b.get("genmedia_vlm_qa_calls", 0)
+    )
+    billing_out["decision_qa_calls"] = int(billing_out.get("decision_qa_calls", 0)) + int(
+        b.get("decision_qa_calls", 0)
+    )
+    billing_out["helium_qa_calls"] = int(billing_out.get("helium_qa_calls", 0)) + int(
+        b.get("helium_qa_calls", 0)
+    )
+    billing_out["nb3_thought_tokens"] = int(billing_out.get("nb3_thought_tokens", 0)) + int(
+        b.get("nb3_thought_tokens", 0)
+    )
+    billing_out["estimated_api_cost_usd"] = round(
+        float(billing_out.get("estimated_api_cost_usd", 0.0))
+        + float(b.get("estimated_api_cost_usd", 0.0)),
+        6,
+    )
+    if b.get("actual_api_cost_usd") is not None:
+        billing_out["actual_api_cost_usd"] = round(
+            float(billing_out.get("actual_api_cost_usd", 0.0))
+            + float(b.get("actual_api_cost_usd", 0.0)),
+            6,
+        )
+
+
+def _finalize_batched_genmedia_asset(
+    *,
+    asset_id: str,
+    producer: str,
+    spec: Mapping[str, Any],
+    raw_payloads: list[bytes],
+    batch_telemetry: Any,
+    out_dir: Path,
+    visual_bible: BookVisualBible | None,
+    saturation_boost: float,
+    skip_vlm_qa: bool,
+    client: Any | None,
+    book_dir: Path | None,
+    workspace_dir: Path | None,
+    spec_hash_short: str,
+    out_png: Path,
+    expected_anchors: list[str],
+    dpr: int,
+    visual_tier: str,
+    qa_fn: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Bake & Gate B.5 QA a stateless Batch PNG; fall back to Standard Interactions on QA retry."""
+    import dataclasses
+
+    import genmedia_assets
+
+    is_emblem = producer == "icon_emblem"
+    transparent_rgba = bool(spec.get("transparent_rgba", is_emblem))
+    image_size = str(spec.get("image_size", "1K" if is_emblem else "2K"))
+    custom_size = spec.get("custom_size")
+    effective_dpr = max(1, int(dpr))
+    size_tier = genmedia_assets.resolve_image_size_tier(str(custom_size or image_size))
+    thinking_level = str(spec.get("thinking_level", genmedia_assets.DEFAULT_NB3_THINKING_LEVEL))
+
+    batch_cost = round(float(getattr(batch_telemetry, "cost_usd", 0.0)), 6)
+    batch_in_tok = int(getattr(batch_telemetry, "input_tokens", 0))
+    batch_thought_tok = int(getattr(batch_telemetry, "thought_tokens", 0))
+    batch_img_tok = int(getattr(batch_telemetry, "media_output_tokens", 0))
+    batch_cost_src = str(getattr(batch_telemetry, "cost_source", "estimate"))
+
+    billing: dict[str, Any] = {
+        "genmedia_images_generated": 1,
+        "genmedia_layers_billed": max(1, len(raw_payloads)),
+        "genmedia_vlm_qa_calls": 0,
+        "decision_qa_calls": 0,
+        "helium_qa_calls": 0,
+        "nb3_input_tokens": batch_in_tok,
+        "nb3_thought_tokens": batch_thought_tok,
+        "nb3_image_output_tokens": batch_img_tok,
+        "estimated_api_cost_usd": batch_cost,
+        "actual_api_cost_usd": batch_cost,
+        "cost_source": batch_cost_src,
+        "image_size_tier": size_tier,
+        "thinking_level": thinking_level,
+        "service_tier": "batch",
+        "unit_layer_cost_usd": round(genmedia_assets.NB3_IMAGE_COST_USD[size_tier] * 0.5, 6),
+    }
+
+    contact_sheet_path: Path | None = None
+    if visual_bible is not None and visual_bible.style_contact_sheet_path:
+        cand = Path(visual_bible.style_contact_sheet_path)
+        if not cand.is_absolute() and book_dir is not None:
+            cand = book_dir / cand
+        if cand.is_file():
+            contact_sheet_path = cand
+
+    subject_prompt = str(spec.get("prompt", "")).strip() or f"{producer} for {asset_id}"
+
+    raw_img = Image.open(io.BytesIO(raw_payloads[0])).convert("RGBA")
+    baked_img, comp_telemetry = genmedia_assets.postprocess_genmedia_plate(
+        raw_img,
+        transparent_rgba=transparent_rgba,
+        saturation_boost=saturation_boost,
+    )
+    qa_res = genmedia_assets.run_gate_b5_qa(
+        baked_img=baked_img,
+        telemetry=comp_telemetry,
+        transparent_rgba=transparent_rgba,
+        subject_prompt=subject_prompt,
+        contact_sheet_path=contact_sheet_path,
+        layers_expected=1,
+        layers_actual=1,
+        enforce_layer_count=True,
+        skip_vlm_qa=skip_vlm_qa,
+        client=client,
+        qa_fn=qa_fn,
+    )
+    if qa_res.vlm_qa_calls > 0:
+        billing["genmedia_vlm_qa_calls"] += qa_res.vlm_qa_calls
+        billing["decision_qa_calls"] += qa_res.decision_qa_calls
+        billing["helium_qa_calls"] += qa_res.helium_qa_calls
+        billing["estimated_api_cost_usd"] = round(
+            billing["estimated_api_cost_usd"] + qa_res.qa_cost_usd, 6
+        )
+        billing["actual_api_cost_usd"] = round(
+            billing["actual_api_cost_usd"] + qa_res.qa_cost_usd, 6
+        )
+
+    batch_attempt_log = {
+        "attempt": 0,
+        "service_tier": "batch",
+        "status": "passed" if qa_res.passed else "gate_b5_failed",
+        "layers_extracted": len(raw_payloads),
+        "failed_checks": qa_res.failed_checks,
+        "cohesion_score": qa_res.cohesion_score,
+        "detected_tokens": qa_res.detected_tokens,
+        "critique": qa_res.critique,
+        "vlm_qa_calls": qa_res.vlm_qa_calls,
+        "decision_qa_calls": qa_res.decision_qa_calls,
+        "helium_qa_calls": qa_res.helium_qa_calls,
+        "nb3_telemetry": (
+            dataclasses.asdict(batch_telemetry) if dataclasses.is_dataclass(batch_telemetry) else {}
+        ),
+        "metrics": qa_res.metrics,
+    }
+
+    if qa_res.passed:
+        stable_png = out_dir / f"{asset_id}.png"
+        tmp_png = out_png.with_name(f"{out_png.stem}.tmp.{os.getpid()}.png")
+        try:
+            baked_img.save(tmp_png, format="PNG")
+            os.replace(tmp_png, out_png)
+        except BaseException:
+            tmp_png.unlink(missing_ok=True)
+            raise
+        if out_png.resolve() != stable_png.resolve():
+            _atomic_link_or_copy(out_png, stable_png)
+
+        stable_qa = out_dir / f"{asset_id}.qa.json"
+        target_qa = out_dir / f"{asset_id}_{spec_hash_short}.qa.json"
+        qa_payload = {
+            "asset_id": asset_id,
+            "producer": producer,
+            "passed": True,
+            "fallback_used": False,
+            "service_tier": "batch",
+            "cohesion_score": qa_res.cohesion_score,
+            "gate_b5_metrics": qa_res.metrics,
+            "attempts": [batch_attempt_log],
+            "billing": billing,
+        }
+        save_json_atomic(target_qa, qa_payload)
+        if target_qa.resolve() != stable_qa.resolve():
+            _atomic_link_or_copy(target_qa, stable_qa)
+
+        def _rel_qa(p: Path) -> str:
+            if workspace_dir is not None:
+                try:
+                    return (
+                        (p.parent.resolve() / p.name)
+                        .relative_to(workspace_dir.resolve())
+                        .as_posix()
+                    )
+                except ValueError:
+                    pass
+            return p.as_posix()
+
+        phys_w, phys_h = baked_img.size
+        anchors: dict[str, dict[str, float]] = {
+            "subject_bounds": dict(comp_telemetry.subject_bounds)
+        }
+        for anc in expected_anchors:
+            if anc not in anchors:
+                anchors[anc] = dict(comp_telemetry.subject_bounds)
+
+        return {
+            "canvas_px": {
+                "width": max(1, round(phys_w / effective_dpr)),
+                "height": max(1, round(phys_h / effective_dpr)),
+                "dpr": effective_dpr,
+                "physical_width": phys_w,
+                "physical_height": phys_h,
+            },
+            "anchors": anchors,
+            "routes": {},
+            "layers": {},
+            "layer_paths": [],
+            "qa_json_path": _rel_qa(stable_qa),
+            "fallback_used": False,
+            "cohesion_score": qa_res.cohesion_score,
+            "gate_b5_metrics": qa_res.metrics,
+            "qa_checks": {"overflow_x_px": 0, "overflow_y_px": 0},
+            "billing": billing,
+        }
+
+    # Gate B.5 failed (e.g. OCR text leak or cohesion failure) -> retry on Standard Interactions!
+    logger.warning(
+        "NB3 batch plate %r failed Gate B.5 (%s); falling back to Standard Interactions for retry.",
+        asset_id,
+        ", ".join(qa_res.failed_checks) or qa_res.critique,
+    )
+    retry_raw_out = genmedia_assets.render_genmedia_asset(
+        asset_id=asset_id,
+        producer=producer,
+        spec=spec,
+        out_dir=out_dir,
+        visual_bible=visual_bible,
+        saturation_boost=saturation_boost,
+        batch=False,
+        no_genmedia=False,
+        skip_vlm_qa=skip_vlm_qa,
+        client=client,
+        book_dir=book_dir,
+        workspace_dir=workspace_dir,
+        spec_hash_short=spec_hash_short,
+        out_png=out_png,
+        expected_anchors=expected_anchors,
+        dpr=effective_dpr,
+        visual_tier=visual_tier,
+        qa_fn=qa_fn,
+    )
+    retry_billing = dict(retry_raw_out.get("billing") or {})
+    merged_billing = dict(retry_billing)
+    for k in (
+        "genmedia_images_generated",
+        "genmedia_layers_billed",
+        "genmedia_vlm_qa_calls",
+        "decision_qa_calls",
+        "helium_qa_calls",
+        "nb3_input_tokens",
+        "nb3_thought_tokens",
+        "nb3_image_output_tokens",
+    ):
+        merged_billing[k] = int(retry_billing.get(k, 0)) + int(billing.get(k, 0))
+    merged_billing["estimated_api_cost_usd"] = round(
+        float(retry_billing.get("estimated_api_cost_usd", 0.0))
+        + float(billing.get("estimated_api_cost_usd", 0.0)),
+        6,
+    )
+    merged_billing["actual_api_cost_usd"] = round(
+        float(retry_billing.get("actual_api_cost_usd", 0.0))
+        + float(billing.get("actual_api_cost_usd", 0.0)),
+        6,
+    )
+    merged_billing["batch_retry_fallback"] = "standard_interactions"
+    retry_raw_out["billing"] = merged_billing
+    return retry_raw_out
+
+
 def compile_asset(
     asset_spec: AssetSpec | Mapping[str, Any],
     *,
@@ -2064,6 +3728,9 @@ def compile_asset(
     skip_vlm_qa: bool = False,
     genmedia_client: Any | None = None,
     billing_out: dict[str, Any] | None = None,
+    allow_unbounded_duration: bool = False,
+    precomputed_batch_result: tuple[list[bytes], Any] | None = None,
+    qa_fn: Callable[..., Any] | None = None,
 ) -> tuple[AssetCacheRecord, AssetAnchorsManifest, bool]:
     """Compile a single asset spec with content-addressed SHA-256 caching.
 
@@ -2282,6 +3949,8 @@ def compile_asset(
                 templates_dir=t_dir,
                 fonts_dir=f_dir,
                 workspace_dir=workspace_dir,
+                scene_dir=assets_dir.parent,
+                allow_unbounded_duration=allow_unbounded_duration,
             )
         finally:
             if temp_renderer is not None:
@@ -2307,41 +3976,54 @@ def compile_asset(
     elif is_genmedia:
         import genmedia_assets
 
-        raw_out = genmedia_assets.render_genmedia_asset(
-            asset_id=asset_id,
-            producer=producer,
-            spec=spec_payload,
-            out_dir=assets_dir,
-            visual_bible=resolved_bible,
-            saturation_boost=resolved_sat_boost,
-            batch=batch,
-            no_genmedia=no_genmedia,
-            skip_vlm_qa=skip_vlm_qa,
-            client=genmedia_client,
-            book_dir=resolved_book_dir,
-            workspace_dir=workspace_dir,
-            spec_hash_short=sh,
-            out_png=versioned_png,
-            expected_anchors=expected_anchors,
-            dpr=dpr,
-            visual_tier=resolved_visual_tier,
-        )
-        if billing_out is not None and isinstance(raw_out.get("billing"), Mapping):
-            b = raw_out["billing"]
-            billing_out["genmedia_images_generated"] = int(
-                billing_out.get("genmedia_images_generated", 0)
-            ) + int(b.get("genmedia_images_generated", 0))
-            billing_out["genmedia_layers_billed"] = int(
-                billing_out.get("genmedia_layers_billed", 0)
-            ) + int(b.get("genmedia_layers_billed", 0))
-            billing_out["genmedia_vlm_qa_calls"] = int(
-                billing_out.get("genmedia_vlm_qa_calls", 0)
-            ) + int(b.get("genmedia_vlm_qa_calls", 0))
-            billing_out["estimated_api_cost_usd"] = round(
-                float(billing_out.get("estimated_api_cost_usd", 0.0))
-                + float(b.get("estimated_api_cost_usd", 0.0)),
-                6,
+        if precomputed_batch_result is not None and precomputed_batch_result[0]:
+            batch_payloads, batch_tel = precomputed_batch_result
+            raw_out = _finalize_batched_genmedia_asset(
+                asset_id=asset_id,
+                producer=producer,
+                spec=spec_payload,
+                raw_payloads=batch_payloads,
+                batch_telemetry=batch_tel,
+                out_dir=assets_dir,
+                visual_bible=resolved_bible,
+                saturation_boost=resolved_sat_boost,
+                skip_vlm_qa=skip_vlm_qa,
+                client=genmedia_client,
+                book_dir=resolved_book_dir,
+                workspace_dir=workspace_dir,
+                spec_hash_short=sh,
+                out_png=versioned_png,
+                expected_anchors=expected_anchors,
+                dpr=dpr,
+                visual_tier=resolved_visual_tier,
+                qa_fn=qa_fn,
             )
+        else:
+            extra_gm_kwargs: dict[str, Any] = {}
+            if qa_fn is not None:
+                extra_gm_kwargs["qa_fn"] = qa_fn
+            raw_out = genmedia_assets.render_genmedia_asset(
+                asset_id=asset_id,
+                producer=producer,
+                spec=spec_payload,
+                out_dir=assets_dir,
+                visual_bible=resolved_bible,
+                saturation_boost=resolved_sat_boost,
+                batch=batch,
+                no_genmedia=no_genmedia,
+                skip_vlm_qa=skip_vlm_qa,
+                client=genmedia_client,
+                book_dir=resolved_book_dir,
+                workspace_dir=workspace_dir,
+                spec_hash_short=sh,
+                out_png=versioned_png,
+                expected_anchors=expected_anchors,
+                dpr=dpr,
+                visual_tier=resolved_visual_tier,
+                **extra_gm_kwargs,
+            )
+        if billing_out is not None and isinstance(raw_out.get("billing"), Mapping):
+            _accumulate_genmedia_billing(billing_out, raw_out["billing"])
     else:
         raise AssetRenderError(f"Unsupported asset producer: {producer!r}")
 
@@ -2409,6 +4091,178 @@ def compile_asset(
     return record, manifest, False
 
 
+def _is_genmedia_asset_cached(
+    asset_spec: Mapping[str, Any],
+    *,
+    assets_dir: Path,
+    workspace_dir: Path,
+    symbol_palette: Mapping[str, Any],
+    visual_bible_sha256: str,
+    saturation_boost: float,
+    has_live_genmedia: bool,
+) -> bool:
+    """Fast cache-eligibility pre-check so cached plates are never resubmitted to Batch API."""
+    asset_id = str(asset_spec["asset_id"])
+    expected_anchors = list(asset_spec.get("expected_anchors") or [])
+    expected_routes = list(asset_spec.get("expected_routes") or [])
+    spec_hash = expected_asset_spec_hash(
+        asset_spec,
+        workspace=workspace_dir,
+        symbol_palette=symbol_palette,
+        visual_bible_sha256=visual_bible_sha256,
+        saturation_boost=saturation_boost,
+    )
+    sh = short_hash(spec_hash)
+    versioned_png = assets_dir / f"{asset_id}_{sh}.png"
+    versioned_anchors = assets_dir / f"{asset_id}_{sh}.anchors.json"
+    versioned_qa = assets_dir / f"{asset_id}_{sh}.qa.json"
+    stable_qa = assets_dir / f"{asset_id}.qa.json"
+    if not (versioned_png.is_file() and versioned_anchors.is_file()):
+        return False
+    with contextlib.suppress(OSError, ValueError, KeyError, RuntimeError):
+        with Image.open(versioned_png) as im:
+            im.verify()
+        man = AssetAnchorsManifest.model_validate_json(
+            versioned_anchors.read_text(encoding="utf-8")
+        )
+        if man.spec_hash != spec_hash:
+            return False
+        if any(a not in man.anchors for a in expected_anchors):
+            return False
+        if any(r not in man.routes for r in expected_routes):
+            return False
+        return not (
+            man.fallback_used
+            and _should_bypass_fallback_cache(
+                qa_paths=(versioned_qa, stable_qa),
+                has_live_genmedia=has_live_genmedia,
+            )
+        )
+    return False
+
+
+def _run_stateless_genmedia_batch_prepass(
+    selected_scenes: list[dict[str, Any]],
+    *,
+    workspace: Path,
+    symbol_palette: Mapping[str, Any],
+    visual_bible: BookVisualBible,
+    book_dir: Path | None,
+    saturation_boost: float,
+    force: bool,
+    genmedia_client: Any | None,
+) -> tuple[dict[tuple[str, str], tuple[list[bytes], Any]], dict[str, Any]]:
+    """Group all pending single-layer stateless GenMedia plates into ONE generateContent Batch job."""
+    import genmedia_assets
+
+    pending_items: list[tuple[str, str, dict[str, Any]]] = []
+    for sc in selected_scenes:
+        scene_id = str(sc["scene_id"])
+        assets_dir = workspace / "04_scenes" / scene_id / "assets"
+        for asset_spec in sc.get("assets") or []:
+            if not _is_stateless_batch_genmedia_eligible(asset_spec):
+                continue
+            if not force and _is_genmedia_asset_cached(
+                asset_spec,
+                assets_dir=assets_dir,
+                workspace_dir=workspace,
+                symbol_palette=symbol_palette,
+                visual_bible_sha256=visual_bible.visual_bible_sha256,
+                saturation_boost=saturation_boost,
+                has_live_genmedia=True,
+            ):
+                continue
+            pending_items.append((scene_id, str(asset_spec["asset_id"]), dict(asset_spec)))
+
+    if not pending_items:
+        return {}, {"submitted": False, "eligible_count": 0, "collected_count": 0}
+
+    # Disambiguate keys only if two selected scenes share the exact same asset_id
+    id_counts: dict[str, int] = {}
+    for _, aid, _ in pending_items:
+        id_counts[aid] = id_counts.get(aid, 0) + 1
+
+    batch_requests: list[dict[str, Any]] = []
+    key_to_pair: dict[str, tuple[str, str]] = {}
+    for scene_id, asset_id, asset_spec in pending_items:
+        producer = str(asset_spec["producer"])
+        spec_payload = dict(asset_spec.get("spec") or {})
+        is_emblem = producer == "icon_emblem"
+        transparent_rgba = bool(spec_payload.get("transparent_rgba", is_emblem))
+        aspect_ratio = str(spec_payload.get("aspect_ratio", "1:1" if is_emblem else "4:3"))
+        image_size = str(spec_payload.get("image_size", "1K" if is_emblem else "2K"))
+        custom_size = spec_payload.get("custom_size")
+        thinking_level = str(
+            spec_payload.get("thinking_level", genmedia_assets.DEFAULT_NB3_THINKING_LEVEL)
+        )
+
+        refs = genmedia_assets.load_reference_plate_images(
+            visual_bible, book_dir=book_dir, spec=spec_payload
+        )
+        ref_roles = [(rid, role) for rid, role, _ in refs]
+        ref_bytes = [raw for _, _, raw in refs]
+        prompt_text = genmedia_assets.build_genmedia_prompt(
+            spec=spec_payload,
+            producer=producer,
+            visual_bible=visual_bible,
+            layers=1,
+            transparent_rgba=transparent_rgba,
+            ref_roles=ref_roles,
+        )
+        req_body = genmedia_assets.build_nb3_generate_content_request(
+            prompt=prompt_text,
+            ref_images_bytes=ref_bytes,
+            transparent_rgba=transparent_rgba,
+            aspect_ratio=aspect_ratio,
+            image_size=image_size,
+            custom_size=str(custom_size) if custom_size else None,
+            thinking_level=thinking_level,  # type: ignore[arg-type]
+        )
+        batch_key = asset_id if id_counts[asset_id] == 1 else f"{scene_id}__{asset_id}"
+        key_to_pair[batch_key] = (scene_id, asset_id)
+        batch_requests.append({"key": batch_key, "request": req_body})
+
+    active_client = (
+        genmedia_client if genmedia_client is not None else genmedia_assets.make_genmedia_client()
+    )
+    model_id = visual_bible.model_id or genmedia_assets.GENMEDIA_MODEL
+    try:
+        batch_job = genmedia_assets.submit_nb3_batch_job(
+            batch_requests,
+            client=active_client,
+            display_name=f"ctl-{workspace.name}-nb3",
+            model_id=model_id,
+        )
+        collected_by_key = genmedia_assets.poll_and_collect_nb3_batch_job(
+            batch_job,
+            client=active_client,
+            model_id=model_id,
+        )
+    except Exception as exc:  # noqa: BLE001  # Graceful fallback to Standard Interactions
+        logger.warning(
+            "Stateless NB3 generateContent Batch job failed (%s); falling back per-asset to Standard Interactions.",
+            exc,
+        )
+        return {}, {
+            "submitted": True,
+            "eligible_count": len(batch_requests),
+            "collected_count": 0,
+            "error": str(exc),
+        }
+
+    results_by_pair: dict[tuple[str, str], tuple[list[bytes], Any]] = {}
+    for b_key, val in collected_by_key.items():
+        pair = key_to_pair.get(b_key)
+        if pair is not None:
+            results_by_pair[pair] = val
+
+    return results_by_pair, {
+        "submitted": True,
+        "eligible_count": len(batch_requests),
+        "collected_count": len(results_by_pair),
+    }
+
+
 def render_workspace_assets(
     workspace: Path,
     *,
@@ -2423,6 +4277,7 @@ def render_workspace_assets(
     skip_vlm_qa: bool = False,
     visual_bible_path: Path | None = None,
     genmedia_client: Any | None = None,
+    qa_fn: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """Compile assets for selected scenes, write ``asset_index.json`` & optionally merge ``project.json``."""
     storyboard_path = spec_file or (workspace / "02_pedagogy" / "director_storyboard.json")
@@ -2482,10 +4337,36 @@ def render_workspace_assets(
             workspace=workspace,
         )
 
+    # Stateless generateContent JSONL Batch pre-pass for pending single-layer GenMedia plates
+    batch_results_by_pair: dict[tuple[str, str], tuple[list[bytes], Any]] = {}
+    batch_info: dict[str, Any] | None = None
+    can_run_stateless_batch = (
+        batch
+        and needs_genmedia
+        and not no_genmedia
+        and effective_visual_tier != "deterministic_pro"
+        and resolved_bible is not None
+        and (genmedia_client is not None or bool(os.environ.get("GEMINI_API_KEY", "").strip()))
+    )
+    if can_run_stateless_batch and resolved_bible is not None:
+        batch_results_by_pair, batch_info = _run_stateless_genmedia_batch_prepass(
+            selected_scenes,
+            workspace=workspace,
+            symbol_palette=symbol_palette,
+            visual_bible=resolved_bible,
+            book_dir=resolved_book_dir,
+            saturation_boost=effective_sat_boost,
+            force=force,
+            genmedia_client=genmedia_client,
+        )
+
     billing_totals: dict[str, Any] = {
         "genmedia_images_generated": 0,
         "genmedia_layers_billed": 0,
         "genmedia_vlm_qa_calls": 0,
+        "decision_qa_calls": 0,
+        "helium_qa_calls": 0,
+        "nb3_thought_tokens": 0,
         "estimated_api_cost_usd": 0.0,
     }
     summary: dict[str, Any] = {
@@ -2493,6 +4374,8 @@ def render_workspace_assets(
         "visual_tier": "deterministic_pro" if no_genmedia else effective_visual_tier,
         "scenes": {},
     }
+    if batch_info is not None:
+        summary["genmedia_batch"] = batch_info
 
     try:
         for sc in selected_scenes:
@@ -2503,6 +4386,8 @@ def render_workspace_assets(
             scene_records: dict[str, AssetCacheRecord] = {}
             scene_stats: list[dict[str, Any]] = []
             for asset_spec in sc.get("assets") or []:
+                aid_key = str(asset_spec.get("asset_id", ""))
+                pre_batch = batch_results_by_pair.get((scene_id, aid_key))
                 rec, _anc, cached = compile_asset(
                     asset_spec,
                     assets_dir=assets_dir,
@@ -2519,6 +4404,8 @@ def render_workspace_assets(
                     skip_vlm_qa=skip_vlm_qa,
                     genmedia_client=genmedia_client,
                     billing_out=billing_totals,
+                    precomputed_batch_result=pre_batch,
+                    qa_fn=qa_fn,
                 )
                 scene_records[rec.asset_id] = rec
                 stat: dict[str, Any] = {
@@ -2580,6 +4467,11 @@ def render_workspace_assets(
                 billing_totals["genmedia_layers_billed"]
             )
             manifest.telemetry.genmedia_vlm_qa_calls += int(billing_totals["genmedia_vlm_qa_calls"])
+            manifest.telemetry.decision_qa_calls += int(billing_totals.get("decision_qa_calls", 0))
+            manifest.telemetry.helium_qa_calls += int(billing_totals.get("helium_qa_calls", 0))
+            manifest.telemetry.nb3_thought_tokens += int(
+                billing_totals.get("nb3_thought_tokens", 0)
+            )
             added_cost = float(billing_totals["estimated_api_cost_usd"])
             manifest.telemetry.genmedia_estimated_usd = round(
                 manifest.telemetry.genmedia_estimated_usd + added_cost, 6
@@ -2587,6 +4479,11 @@ def render_workspace_assets(
             manifest.telemetry.estimated_api_cost_usd = round(
                 manifest.telemetry.estimated_api_cost_usd + added_cost, 6
             )
+            if billing_totals.get("actual_api_cost_usd") is not None:
+                prev_actual = float(manifest.telemetry.genmedia_actual_usd or 0.0)
+                manifest.telemetry.genmedia_actual_usd = round(
+                    prev_actual + float(billing_totals["actual_api_cost_usd"]), 6
+                )
         manifest.updated_at = datetime.now(UTC)
         save_project_manifest(manifest, project_json)
 
@@ -2642,7 +4539,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--batch",
         action="store_true",
-        help="Use Gemini Batch/Flex tier (service_tier='flex', 50%% off) for GenMedia calls.",
+        help=(
+            "Route stateless single-turn NB3 plates to generateContent JSONL Batch API (50%% off); "
+            "multi-layer & chained edits stay Standard."
+        ),
     )
     parser.add_argument(
         "--skip-vlm-qa",

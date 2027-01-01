@@ -1,0 +1,452 @@
+{% extends "_base_web_scene.html" %}
+{% block archetype %}trace_stream_panel{% endblock %}
+{% block uses_webgl %}false{% endblock %}
+
+{% block vendor_styles %}
+  <link rel="stylesheet" href="https://ctl.local/vendor/katex/katex.min.css" />
+{% endblock %}
+
+{% block extra_css %}
+  .tsp-grid {
+    display: grid;
+    grid-template-columns: 1.28fr 0.72fr;
+    gap: 30px;
+    margin-top: 22px;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .tsp-feed-panel {
+    padding: 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    overflow: hidden;
+  }
+
+  .tsp-gauge-panel {
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    overflow: hidden;
+  }
+
+  .tsp-subhead {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ctl-blue, #58C4DD);
+  }
+
+  .tsp-cards-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  .tsp-trace-card {
+    padding: 18px 22px;
+    border-radius: 14px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1.5px solid var(--ctl-card-border, #30363D);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .tsp-trace-card.status-pass { border-left: 5px solid #83C167; }
+  .tsp-trace-card.status-fail { border-left: 5px solid #FC6255; }
+  .tsp-trace-card.status-split { border-left: 5px solid #F0AC5F; }
+
+  .tsp-trace-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+
+  .tsp-trace-id {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .tsp-badge {
+    padding: 5px 14px;
+    border-radius: 999px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    font-weight: 700;
+    color: #010101;
+    text-transform: uppercase;
+  }
+
+  .tsp-badge.status-pass { background: #83C167; }
+  .tsp-badge.status-fail { background: #FC6255; }
+  .tsp-badge.status-split { background: #F0AC5F; }
+
+  .tsp-excerpt {
+    font-size: 24px;
+    line-height: 1.38;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .tsp-clash-mark {
+    background: rgba(240, 172, 95, 0.24);
+    color: #FFFF00;
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-weight: 600;
+  }
+
+  .tsp-raters {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  #tsp-gauge-svg {
+    width: 340px;
+    height: 230px;
+    display: block;
+  }
+
+  #tsp-katex-box {
+    font-size: 28px;
+    color: var(--ctl-text-primary, #F0F6FC);
+    min-height: 52px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .tsp-counts-row {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+
+  .tsp-count-box {
+    padding: 12px 10px;
+    border-radius: 10px;
+    background: var(--ctl-card-bg-elevated, #161B22);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    text-align: center;
+  }
+
+  .tsp-count-label {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .tsp-count-num {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 32px;
+    font-weight: 700;
+    margin-top: 4px;
+  }
+
+  .tsp-filter-btn {
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid #30363D;
+    background: #0D1117;
+    color: #F0F6FC;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    cursor: pointer;
+  }
+{% endblock %}
+
+{% block content %}
+  <div class="ctl-hud-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
+    <div class="ctl-hud-title-wrap">
+      <div class="ctl-kicker" id="tsp-kicker">
+        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('activity'), color=spec.accent_hex | default('#58C4DD'), size=22) }}{% endif %}
+        <span>{{ spec.kicker | default('LIVE EVALUATION STREAM') }}</span>
+      </div>
+      <h1 class="ctl-title" id="tsp-title">{{ spec.title | default('Evaluation Trace Stream') }}</h1>
+    </div>
+    <div class="ctl-pill" id="tsp-counter-pill" style="background: rgba(88, 196, 221, 0.16); color: #58C4DD; border: 1px solid #58C4DD;">
+      0 / 0 TRACES
+    </div>
+  </div>
+
+  <div class="tsp-grid">
+    <div class="ctl-panel tsp-feed-panel" data-no-overlap="true" data-anchor="trace_feed">
+      <div class="tsp-subhead">
+        <span>STREAMING TRACE DECISIONS</span>
+        <span id="tsp-window-label">ACTIVE WINDOW</span>
+      </div>
+      <div class="tsp-cards-stack" id="tsp-cards-stack"></div>
+      <div class="ctl-interactive-bar" id="tsp-interactive-bar"></div>
+    </div>
+
+    <div class="ctl-panel tsp-gauge-panel" data-no-overlap="true" data-anchor="metric_gauge">
+      <div class="tsp-subhead">
+        <span id="tsp-metric-name">{{ spec.metric_name | default('RUNNING METRIC') }}</span>
+      </div>
+      <svg id="tsp-gauge-svg" viewBox="0 0 340 230" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div id="tsp-katex-box"></div>
+      <div class="tsp-counts-row">
+        <div class="tsp-count-box">
+          <div class="tsp-count-label">PASS</div>
+          <div class="tsp-count-num" id="cnt-pass" style="color: #83C167;">0</div>
+        </div>
+        <div class="tsp-count-box">
+          <div class="tsp-count-label">SPLIT</div>
+          <div class="tsp-count-num" id="cnt-split" style="color: #F0AC5F;">0</div>
+        </div>
+        <div class="tsp-count-box">
+          <div class="tsp-count-label">FAIL</div>
+          <div class="tsp-count-num" id="cnt-fail" style="color: #FC6255;">0</div>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block vendor_scripts %}
+  <script src="https://ctl.local/vendor/d3/d3.min.js"></script>
+  <script src="https://ctl.local/vendor/katex/katex.min.js"></script>
+{% endblock %}
+
+{% block scene_script %}
+<script>
+  (function () {
+    var ctl = window.ctl || window.WebLectureKit;
+    var cfg = window.__ctlSceneData();
+    var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 5.0);
+
+    var titleEl = document.getElementById('tsp-title');
+    var metricNameEl = document.getElementById('tsp-metric-name');
+    var counterPillEl = document.getElementById('tsp-counter-pill');
+    var cardsStackEl = document.getElementById('tsp-cards-stack');
+    var katexBoxEl = document.getElementById('tsp-katex-box');
+    var cntPassEl = document.getElementById('cnt-pass');
+    var cntSplitEl = document.getElementById('cnt-split');
+    var cntFailEl = document.getElementById('cnt-fail');
+
+    if (cfg.title && titleEl) titleEl.textContent = String(cfg.title);
+    if (cfg.metric_name && metricNameEl) metricNameEl.textContent = String(cfg.metric_name);
+
+    var metricTex = String(cfg.formula_tex || 'P_o = \\frac{N_{\\text{agree}}}{N}');
+    ctl.renderMath(katexBoxEl, metricTex, { displayMode: false });
+
+    var traces = Array.isArray(cfg.traces) && cfg.traces.length > 0 ? cfg.traces : [
+      { id: 'T01', status: 'PASS', excerpt: 'Verified constraint matched expected policy.', clash: '', raters: ['A: PASS', 'B: PASS'], score: 1.0 },
+      { id: 'T02', status: 'SPLIT', excerpt: 'Returned borderline multi-unit listing under target cap.', clash: 'multi-unit listing', raters: ['A: PASS', 'B: FAIL'], score: 0.5 },
+      { id: 'T03', status: 'FAIL', excerpt: 'Omitted required exclusion criterion in final answer.', clash: 'Omitted required exclusion', raters: ['A: FAIL', 'B: FAIL'], score: 0.67 },
+    ];
+
+    // Setup D3 semi-circular running metric gauge
+    var svg = window.d3.select('#tsp-gauge-svg');
+    var gaugeGroup = svg.append('g').attr('transform', 'translate(170, 175)');
+    var bgArc = window.d3.arc().innerRadius(104).outerRadius(136).startAngle(-Math.PI / 2).endAngle(Math.PI / 2).cornerRadius(8);
+    var fgArcGen = window.d3.arc().innerRadius(104).outerRadius(136).startAngle(-Math.PI / 2).cornerRadius(8);
+
+    gaugeGroup.append('path').attr('d', bgArc()).attr('fill', '#161B22').attr('stroke', '#30363D').attr('stroke-width', 1.5);
+    var fgArcPath = gaugeGroup.append('path').attr('fill', ctl.color('BLUE', '#58C4DD'));
+    var gaugeText = gaugeGroup
+      .append('text')
+      .attr('text-anchor', 'middle')
+      .attr('y', -18)
+      .attr('fill', '#F0F6FC')
+      .attr('font-family', 'JetBrainsMonoNL, monospace')
+      .attr('font-size', '48px')
+      .attr('font-weight', '700')
+      .text('0.00');
+    var gaugeSub = gaugeGroup
+      .append('text')
+      .attr('text-anchor', 'middle')
+      .attr('y', 18)
+      .attr('fill', '#9BA3B0')
+      .attr('font-family', 'Inter, sans-serif')
+      .attr('font-size', '22px')
+      .text('RUNNING SCORE');
+
+    function _renderExcerptWithClash(container, text, clash) {
+      var full = String(text || '');
+      var sub = String(clash || '');
+      if (!sub || full.indexOf(sub) === -1) {
+        container.textContent = full;
+        return;
+      }
+      var idx = full.indexOf(sub);
+      container.appendChild(document.createTextNode(full.slice(0, idx)));
+      var mark = document.createElement('mark');
+      mark.className = 'tsp-clash-mark';
+      mark.textContent = full.slice(idx, idx + sub.length);
+      container.appendChild(mark);
+      container.appendChild(document.createTextNode(full.slice(idx + sub.length)));
+    }
+
+    function _resolveTraceTime(tr, idx, total) {
+      if (typeof tr.at_s === 'number') return tr.at_s;
+      if (tr.word_cue) {
+        return ctl.wordTime(String(tr.word_cue), { fallbackS: ((idx + 0.5) / Math.max(1, total)) * DURATION * 0.82 });
+      }
+      if (tr.cue_id) {
+        return ctl.at(String(tr.cue_id), ((idx + 0.5) / Math.max(1, total)) * DURATION * 0.82);
+      }
+      return ((idx + 0.35) / Math.max(1, total)) * DURATION * 0.82;
+    }
+
+    var scheduledTimes = traces.map(function (tr, i) {
+      return _resolveTraceTime(tr, i, traces.length);
+    });
+    ctl.sfx('whoosh_in', 0.05, -2.0);
+    for (var si = 0; si < traces.length; si++) {
+      var stLower = String(traces[si].status || 'PASS').toLowerCase();
+      ctl.sfx(stLower === 'split' || stLower === 'fail' ? 'thud_alert' : 'tick_soft', scheduledTimes[si], -2.5);
+    }
+
+    function renderState(_containerEl, state, _tokens) {
+      var activeCount = Math.max(0, Math.min(traces.length, Math.trunc(Number(state.visibleCount || 0))));
+      var filterStatus = state.filterStatus ? String(state.filterStatus).toUpperCase() : 'ALL';
+      counterPillEl.textContent = activeCount + ' / ' + traces.length + ' TRACES';
+
+      var passN = 0;
+      var splitN = 0;
+      var failN = 0;
+      var visibleList = [];
+      for (var i = 0; i < activeCount; i++) {
+        var tr = traces[i];
+        var st = String(tr.status || 'PASS').toUpperCase();
+        if (st === 'PASS') passN += 1;
+        else if (st === 'FAIL') failN += 1;
+        else splitN += 1;
+        if (filterStatus === 'ALL' || st === filterStatus) {
+          visibleList.push(tr);
+        }
+      }
+      cntPassEl.textContent = String(passN);
+      cntSplitEl.textContent = String(splitN);
+      cntFailEl.textContent = String(failN);
+
+      // Sliding window of latest 3 cards prevents vertical overflow past 925px
+      var windowCards = visibleList.slice(Math.max(0, visibleList.length - 3));
+      cardsStackEl.innerHTML = '';
+      for (var j = 0; j < windowCards.length; j++) {
+        var item = windowCards[j];
+        var statusSlug = String(item.status || 'PASS').toLowerCase();
+        var card = document.createElement('div');
+        card.className = 'tsp-trace-card status-' + statusSlug;
+
+        var top = document.createElement('div');
+        top.className = 'tsp-trace-top';
+        var idEl = document.createElement('span');
+        idEl.className = 'tsp-trace-id';
+        idEl.textContent = String(item.id || ('Trace ' + (j + 1)));
+        var badge = document.createElement('span');
+        badge.className = 'tsp-badge status-' + statusSlug;
+        badge.textContent = String(item.status || 'PASS').toUpperCase();
+        top.appendChild(idEl);
+        top.appendChild(badge);
+        card.appendChild(top);
+
+        var ex = document.createElement('p');
+        ex.className = 'tsp-excerpt';
+        _renderExcerptWithClash(ex, item.excerpt || item.text || '', item.clash || item.quote_highlight || '');
+        card.appendChild(ex);
+
+        if (Array.isArray(item.raters) && item.raters.length > 0) {
+          var ratersEl = document.createElement('div');
+          ratersEl.className = 'tsp-raters';
+          ratersEl.textContent = item.raters.join('  ·  ');
+          card.appendChild(ratersEl);
+        }
+        cardsStackEl.appendChild(card);
+      }
+
+      var runningMetric = 0.0;
+      if (activeCount > 0) {
+        var lastTr = traces[activeCount - 1];
+        runningMetric = typeof lastTr.score === 'number'
+          ? ctl.clamp01(lastTr.score)
+          : ctl.clamp01((passN + failN) / activeCount);
+      }
+      var endAng = -Math.PI / 2 + Math.PI * runningMetric;
+      fgArcPath.attr('d', fgArcGen.endAngle(endAng)());
+      fgArcPath.attr(
+        'fill',
+        runningMetric >= 0.7 ? '#83C167' : runningMetric >= 0.45 ? '#F0AC5F' : '#FC6255'
+      );
+      var dec = Number(cfg.metric_decimals != null ? cfg.metric_decimals : 2);
+      gaugeText.text(runningMetric.toFixed(dec));
+      gaugeSub.text(String(cfg.metric_caption || 'RUNNING SCORE'));
+      return true;
+    }
+
+    function setTime(tSeconds, _data, _anchors) {
+      var t = ctl.clamp(Number(tSeconds) || 0, 0, DURATION);
+      var visibleCount = 0;
+      for (var i = 0; i < scheduledTimes.length; i++) {
+        if (t >= scheduledTimes[i] - 1e-6) {
+          visibleCount = i + 1;
+        }
+      }
+      return renderState(document.getElementById('scene-root'), {
+        visibleCount: visibleCount,
+        filterStatus: 'ALL',
+      }, ctl.tokens());
+    }
+
+    function mountInteractive(containerEl, _opts) {
+      var host = containerEl || document.getElementById('tsp-interactive-bar');
+      if (!host) return;
+      host.innerHTML = '';
+      var filters = ['ALL', 'PASS', 'SPLIT', 'FAIL'];
+      for (var i = 0; i < filters.length; i++) {
+        (function (label) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'tsp-filter-btn';
+          btn.textContent = label;
+          btn.addEventListener('click', function () {
+            renderState(document.getElementById('scene-root'), {
+              visibleCount: traces.length,
+              filterStatus: label,
+            }, ctl.tokens());
+          });
+          host.appendChild(btn);
+        })(filters[i]);
+      }
+    }
+
+    var widget = ctl.registerWidget({
+      id: 'trace_stream_panel',
+      renderState: renderState,
+      setTime: setTime,
+      mountInteractive: mountInteractive,
+    });
+
+    if (ctl.mode() === 'interactive') {
+      mountInteractive(document.getElementById('tsp-interactive-bar'), {});
+    }
+
+    window.__ctlSceneTick = function (t) {
+      return widget.setTime(t, cfg, ctl.anchors());
+    };
+    window.__ctlSetTime = window.__ctlSceneTick;
+    window.__ctlSceneTick(0);
+  })();
+</script>
+{% endblock %}

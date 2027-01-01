@@ -20,6 +20,19 @@ The curated stroke-only vector icon path definitions in `assets/icons/lucide_pat
 
 All 4 obsidian ambient mood backdrops (`assets/backgrounds/obsidian_{curiosity,build,derivation,resolution}.png`) and all 8 D-minor procedural micro-SFX audio cues (`assets/sfx/*.wav`) are original assets deterministically synthesized by `skills/chapter-to-lecture/scripts/build_tier1_assets.py` and released under this repository's [MIT License](LICENSE).
 
+## Bundled Offline WebScene Runtime Libraries (`skills/chapter-to-lecture/assets/vendor/`)
+
+The bundled offline browser runtime libraries in `skills/chapter-to-lecture/assets/vendor/` are strictly OSI-approved **MIT** and **ISC** packages (zero non-OSI libraries such as GSAP, zero CDN requests, and zero Node.js required at user runtime). Complete upstream license texts and SHA-256 checksums are verified via [`skills/chapter-to-lecture/assets/vendor/manifest.json`](skills/chapter-to-lecture/assets/vendor/manifest.json):
+
+- **D3** (`d3` `7.9.2`, `d3/d3.min.js`) — **ISC License** — [skills/chapter-to-lecture/assets/vendor/d3/LICENSE.txt](skills/chapter-to-lecture/assets/vendor/d3/LICENSE.txt)
+- **Observable Plot** (`@observablehq/plot` `0.6.19`, `observable-plot/plot.umd.min.js`) — **ISC License** — [skills/chapter-to-lecture/assets/vendor/observable-plot/LICENSE.txt](skills/chapter-to-lecture/assets/vendor/observable-plot/LICENSE.txt)
+- **Flubber** (`flubber` `0.4.2`, `flubber/flubber.min.js`) — **MIT License** — [skills/chapter-to-lecture/assets/vendor/flubber/LICENSE.txt](skills/chapter-to-lecture/assets/vendor/flubber/LICENSE.txt)
+- **KaTeX** (`katex` `0.19.6`, `katex/katex.min.js`, `katex/katex.min.css`, `katex/fonts/*.woff2`) — **MIT License** — [skills/chapter-to-lecture/assets/vendor/katex/LICENSE.txt](skills/chapter-to-lecture/assets/vendor/katex/LICENSE.txt)
+- **Rough.js** (`roughjs` `4.6.6`, `roughjs/rough.js`) — **MIT License** — [skills/chapter-to-lecture/assets/vendor/roughjs/LICENSE.txt](skills/chapter-to-lecture/assets/vendor/roughjs/LICENSE.txt)
+- **xterm.js** (`@xterm/xterm` `6.0.0`, `xterm/xterm.js`, `xterm/xterm.css`) — **MIT License** — [skills/chapter-to-lecture/assets/vendor/xterm/LICENSE.txt](skills/chapter-to-lecture/assets/vendor/xterm/LICENSE.txt)
+- **Three.js** (`three` `0.188.0`, self-contained ESM bundle `three/three.module.js`) — **MIT License** — [skills/chapter-to-lecture/assets/vendor/three/LICENSE.txt](skills/chapter-to-lecture/assets/vendor/three/LICENSE.txt)
+- **WebLectureKit** (`ctl/web_lecture_kit.js`) — first-party deterministic WebScene runtime released under this repository's [MIT License](LICENSE) ([skills/chapter-to-lecture/assets/vendor/ctl/LICENSE.txt](skills/chapter-to-lecture/assets/vendor/ctl/LICENSE.txt))
+
 ## Runtime Dependencies
 
 Python dependencies declared in `pyproject.toml` are installed at runtime via `uv` under their respective open-source licenses. No third-party background music or AGPL dependencies are bundled or required.

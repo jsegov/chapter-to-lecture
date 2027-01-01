@@ -1,14 +1,19 @@
-"""Isolated ManimCE v0.22.1 scene renderer, V4 post-prod encoder & 3x3 QA sheet builder (Stage 5).
+"""Dual-engine ManimCE v0.22.1 & Playwright WebScene renderer, Step 4 post-prod & 3x3 QA (Stage 5).
 
 Key invariants:
-  - Pre-flight stdlib AST gate (``lint_scene.lint_file``) before spawning Manim.
-  - Strictly isolated ``04_scenes/<scene_id>/.manim_media/{draft_480p15,final_1080p30}/``.
-  - Manim fast near-lossless intermediate (``crf=10, preset=ultrafast, --disable_caching``)
-    -> single-pass Step 4 FFmpeg pipeline:
-       1. ``eq=saturation`` grade (Manim canvas)
-       2. Opt-in ``final``-only planar-RGB (``gbrp``) soft optical bloom
-       3. ``video_overlays.json`` compositing at untouched 1.00x saturation (``final``-only)
-       4. Obsidian ``#030509`` edge dip fades + canonical ``bt709`` H.264 normalization
+  - Engine dispatch via ``_resolve_scene_engine()``:
+      * ``"manim"``: Pre-flight stdlib AST gate (``lint_scene.lint_file``) -> isolated
+        ``04_scenes/<scene_id>/.manim_media/{draft_480p15,final_1080p30}/`` render.
+      * ``"web"``: Tier-B ``scene.html`` or Tier-A Jinja2 archetype -> ``.web_build/index.html``,
+        static Web Gate C (``lint_web_scene.lint_web_source``), Playwright CDP render + runtime
+        DOM Gate C (``run_dom_gate_c``), and Step-4 FFmpeg normalization at ``saturation=1.00``
+        for exact ``bt709`` ``-c:v copy`` stream parity with Manim scenes.
+  - Single-pass Step 4 FFmpeg pipeline:
+      1. ``eq=saturation`` grade (Manim canvas; 1.00x untouched for ``WebScene``)
+      2. Opt-in ``final``-only planar-RGB (``gbrp``) soft optical bloom
+      3. ``video_overlays.json`` compositing at untouched 1.00x saturation (``final``-only),
+         including mask-free pass-through for full-bleed ``bezel=False`` / ``corner_radius_px=0``
+      4. Obsidian ``#030509`` edge dip fades + canonical ``bt709`` H.264 normalization
   - Programmatic ``ffprobe`` stream verification -> ``render_meta.json`` (Pydantic ``RenderMeta``).
   - 3x3 Code2Video coordinate-grid ``qa_contact_sheet.png`` generation.
   - Parallel ``ProcessPoolExecutor`` batching with atomic parent-only ``project.json`` merge.
@@ -39,9 +44,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -49,12 +55,19 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import ctl_tokens
 import lint_scene
+import lint_web_scene
 from schemas import (
+    ActualBeatOffsetEntry,
+    ActualBeatOffsets,
     RenderMeta,
+    SceneEngine,
+    SfxEventManifest,
     StreamSpec,
     VideoOverlayManifest,
     VideoOverlaySpec,
+    canonical_sha256,
     compute_assets_bundle_hash,
     compute_render_input_hash,
     file_sha256,
@@ -523,6 +536,11 @@ def build_step4_filtergraph(
             v_idx = 1 + len(extra_inputs)
             extra_inputs.append(ov_mp4)
 
+            is_full_bleed = (
+                entry.corner_radius_px == 0 and rx == 0 and ry == 0 and rw == raw_w and rh == raw_h
+            )
+            effective_mask_png = None if is_full_bleed else mask_png
+
             start_s = entry.start_frame / ov_fps_f
             end_s = entry.end_frame / ov_fps_f
             clip_dur_s = max(0.0, end_s - start_s)
@@ -536,7 +554,7 @@ def build_step4_filtergraph(
                 f"crop={rw}:{rh}",
                 f"fps={fps}",
             ]
-            if entry.apply_saturation_grade and apply_sat:
+            if not is_full_bleed and entry.apply_saturation_grade and apply_sat:
                 ov_chain.append(f"eq=saturation={saturation:.2f}")
             ov_chain.append(f"setpts=PTS-STARTPTS+{start_s:.6f}/TB")
             ov_chain.append("format=rgba")
@@ -548,9 +566,9 @@ def build_step4_filtergraph(
             if fade_out_s > 0.0:
                 alpha_fades.append(f"fade=t=out:st={fade_out_st:.6f}:d={fade_out_s:.6f}:alpha=1")
 
-            if mask_png is not None:
+            if effective_mask_png is not None:
                 m_idx = 1 + len(extra_inputs)
-                extra_inputs.append(mask_png)
+                extra_inputs.append(effective_mask_png)
                 parts.append(f"[{m_idx}:v]format=gray[ov_mask_{idx}]")
                 fade_tail = ("," + ",".join(alpha_fades)) if alpha_fades else ""
                 parts.append(f"[ov_rgb_{idx}][ov_mask_{idx}]alphamerge{fade_tail}[ov_a_{idx}]")
@@ -561,8 +579,9 @@ def build_step4_filtergraph(
             else:
                 ov_label = f"ov_rgb_{idx}"
 
+            ov_x, ov_y = (0, 0) if is_full_bleed else (rx, ry)
             parts.append(
-                f"[comp_{idx}][{ov_label}]overlay={rx}:{ry}:format=rgb:eof_action=pass:"
+                f"[comp_{idx}][{ov_label}]overlay={ov_x}:{ov_y}:format=rgb:eof_action=pass:"
                 f"enable='between(t,{start_s:.6f},{end_excl_s:.6f})'[comp_{idx + 1}]"
             )
         cur = f"comp_{len(overlays)}"
@@ -609,9 +628,6 @@ def _normalize_video_with_ffmpeg(
     try:
         if is_final and video_overlays is not None and video_overlays.overlays:
             active_mask_dir = mask_cache_dir
-            if active_mask_dir is None:
-                temp_mask_dir = tempfile.TemporaryDirectory(prefix="ctl_ov_masks_")
-                active_mask_dir = Path(temp_mask_dir.name)
 
             raw_w = max(2, int(raw_spec.width))
             raw_h = max(2, int(raw_spec.height))
@@ -633,13 +649,28 @@ def _normalize_video_with_ffmpeg(
                 ry = max(0, min(raw_h - 2, round(y * sy)))
                 rw = max(2, min(raw_w - rx, round(w * sx)))
                 rh = max(2, min(raw_h - ry, round(h * sy)))
-                rad = max(
-                    0,
-                    min(round(entry.corner_radius_px * min(sx, sy)), rw // 2, rh // 2),
+                is_full_bleed = (
+                    entry.corner_radius_px == 0
+                    and rx == 0
+                    and ry == 0
+                    and rw == raw_w
+                    and rh == raw_h
                 )
-                mask_png = (
-                    _ensure_rounded_rect_mask(rw, rh, rad, active_mask_dir) if rad > 0 else None
+                rad = (
+                    0
+                    if is_full_bleed
+                    else max(
+                        0,
+                        min(round(entry.corner_radius_px * min(sx, sy)), rw // 2, rh // 2),
+                    )
                 )
+                if is_full_bleed or rad <= 0:
+                    mask_png = None
+                else:
+                    if active_mask_dir is None:
+                        temp_mask_dir = tempfile.TemporaryDirectory(prefix="ctl_ov_masks_")
+                        active_mask_dir = Path(temp_mask_dir.name)
+                    mask_png = _ensure_rounded_rect_mask(rw, rh, rad, active_mask_dir)
                 resolved_overlays.append((entry, ov_mp4, rx, ry, rw, rh, rad, mask_png))
 
         extra_inputs, filter_complex = build_step4_filtergraph(
@@ -1091,13 +1122,15 @@ _scene_assets_need_rebuild = _scene_needs_asset_build
 
 
 def _resolve_project_render_defaults(workspace: Path) -> dict[str, Any]:
-    """Read render defaults from ``project.json`` with V4-compatible fallbacks."""
+    """Read render defaults from ``project.json`` with V4/V5-compatible fallbacks."""
     defaults: dict[str, Any] = {
         "math_engine": os.environ.get("CTL_MATH_ENGINE", "typst"),
         "saturation_boost": 1.30,
         "enable_ambient_canvas": True,
         "enable_bloom": False,
         "scene_edge_fade_s": DEFAULT_EDGE_FADE_S,
+        "web_scene_workers": 4,
+        "enable_web_gate_c": True,
     }
     project_json = workspace / "project.json"
     if project_json.is_file():
@@ -1108,7 +1141,35 @@ def _resolve_project_render_defaults(workspace: Path) -> dict[str, Any]:
             defaults["enable_ambient_canvas"] = bool(cfg.enable_ambient_canvas)
             defaults["enable_bloom"] = bool(cfg.enable_bloom)
             defaults["scene_edge_fade_s"] = float(cfg.scene_edge_fade_s)
+            defaults["web_scene_workers"] = int(cfg.web_scene_workers)
+            defaults["enable_web_gate_c"] = bool(cfg.enable_web_gate_c)
     return defaults
+
+
+def _load_storyboard_scene(workspace: Path, scene_id: str) -> dict[str, Any] | None:
+    """Return raw scene dict for ``scene_id`` from ``director_storyboard.json`` if present."""
+    storyboard_path = workspace / "02_pedagogy" / "director_storyboard.json"
+    if not storyboard_path.is_file():
+        return None
+    with contextlib.suppress(OSError, json.JSONDecodeError, ValueError, TypeError):
+        sb = json.loads(storyboard_path.read_text(encoding="utf-8"))
+        for sc in sb.get("scenes") or []:
+            if isinstance(sc, dict) and str(sc.get("scene_id", "")) == scene_id:
+                return sc
+    return None
+
+
+def _resolve_scene_engine(workspace: Path, scene_id: str) -> Literal["manim", "web"]:
+    """Resolve scene render engine: storyboard ``scene_engine`` -> ``scene.html`` fallback -> ``"manim"``."""
+    sc = _load_storyboard_scene(workspace, scene_id)
+    if sc is not None:
+        raw_engine = sc.get("scene_engine")
+        if raw_engine in ("manim", "web"):
+            return raw_engine  # type: ignore[return-value]
+    scene_dir = workspace / "04_scenes" / scene_id
+    if (scene_dir / "scene.html").is_file() and not (scene_dir / "scene.py").is_file():
+        return "web"
+    return "manim"
 
 
 def _resolve_scene_moods(workspace: Path) -> dict[str, str]:
@@ -1145,12 +1206,23 @@ def _prebuild_missing_scene_assets(workspace: Path, scene_ids: list[str]) -> lis
     fonts_hash: str | None = None
     missing_ids: list[str] = []
     for sid in scene_ids:
-        scene_py = workspace / "04_scenes" / sid / "scene.py"
+        scene_dir = workspace / "04_scenes" / sid
+        scene_py = scene_dir / "scene.py"
+        scene_html = scene_dir / "scene.html"
         audio_manifest_path = workspace / "03_audio" / f"{sid}_audio_manifest.json"
-        if not scene_py.is_file() or not audio_manifest_path.is_file():
+        if not audio_manifest_path.is_file():
             continue
         sc = scenes_by_id.get(sid)
         if not sc or not sc.get("assets"):
+            continue
+        raw_engine = sc.get("scene_engine")
+        is_web_scene = raw_engine == "web" or (
+            raw_engine not in ("manim", "web") and scene_html.is_file() and not scene_py.is_file()
+        )
+        if is_web_scene:
+            if not scene_html.is_file() and not sc.get("web_scene_template"):
+                continue
+        elif not scene_py.is_file():
             continue
         if fonts_hash is None:
             import render_assets
@@ -1199,6 +1271,625 @@ def _ensure_scene_assets(
         )
 
 
+def _resolve_scene_assets_bundle_hash(scene_dir: Path) -> str:
+    """Resolve a scene's compiled ``assets_bundle_hash`` from ``assets/asset_index.json``."""
+    asset_index_path = scene_dir / "assets" / "asset_index.json"
+    if not asset_index_path.is_file():
+        return compute_assets_bundle_hash({})
+    try:
+        idx_data = json.loads(asset_index_path.read_text(encoding="utf-8"))
+        if isinstance(idx_data.get("assets_bundle_hash"), str):
+            return idx_data["assets_bundle_hash"]
+    except (OSError, json.JSONDecodeError):
+        pass
+    return file_sha256(asset_index_path)
+
+
+def _extract_manifest_cues(audio_manifest: Mapping[str, Any]) -> dict[str, float]:
+    """Flatten top-level and per-beat audio cue timestamps from a scene audio manifest."""
+    cues: dict[str, float] = {}
+    top_cues = audio_manifest.get("cues")
+    if isinstance(top_cues, Mapping):
+        for k, v in top_cues.items():
+            with contextlib.suppress(TypeError, ValueError):
+                cues[str(k)] = float(v)
+    for beat in audio_manifest.get("beats") or []:
+        if isinstance(beat, Mapping) and isinstance(beat.get("cues"), Mapping):
+            for k, v in beat["cues"].items():
+                with contextlib.suppress(TypeError, ValueError):
+                    cues[str(k)] = float(v)
+    return cues
+
+
+def _resolve_manifest_duration_s(audio_manifest: Mapping[str, Any]) -> float:
+    """Extract total scene duration in seconds from an audio manifest."""
+    raw_total = audio_manifest.get("total_scene_duration_s")
+    if raw_total is not None:
+        with contextlib.suppress(TypeError, ValueError):
+            val = float(raw_total)
+            if val > 0.0:
+                return val
+    max_end = 0.0
+    for beat in audio_manifest.get("beats") or []:
+        if isinstance(beat, Mapping):
+            with contextlib.suppress(TypeError, ValueError):
+                max_end = max(max_end, float(beat.get("timeline_end_s", 0.0)))
+    return max_end
+
+
+def _find_beat_id_for_time(audio_manifest: Mapping[str, Any], time_s: float) -> str:
+    """Locate the beat ID containing ``time_s`` (or nearest beat) for QA contact-sheet labeling."""
+    beats = [b for b in (audio_manifest.get("beats") or []) if isinstance(b, Mapping)]
+    if not beats:
+        return "scene_full"
+    best_id = str(beats[0].get("beat_id", "scene_full"))
+    best_dist = float("inf")
+    for b in beats:
+        bid = str(b.get("beat_id", "beat"))
+        start_s = float(b.get("timeline_start_s", 0.0))
+        end_s = float(b.get("timeline_end_s", start_s))
+        if start_s - 1e-6 <= time_s <= end_s + 1e-6:
+            return bid
+        dist = min(abs(time_s - start_s), abs(time_s - end_s))
+        if dist < best_dist:
+            best_dist = dist
+            best_id = bid
+    return best_id
+
+
+def _build_web_geometry_report(
+    scene_id: str,
+    audio_manifest: Mapping[str, Any],
+    gate_c_report: Mapping[str, Any] | None,
+    *,
+    duration_s: float,
+) -> dict[str, Any]:
+    """Convert DOM Gate C results into the exact Manim ``geometry_report.json`` schema."""
+    beat_timestamps: list[dict[str, Any]] = []
+    for beat in audio_manifest.get("beats") or []:
+        if not isinstance(beat, Mapping) or not beat.get("beat_id"):
+            continue
+        start_s = float(beat.get("timeline_start_s", 0.0))
+        end_s = float(beat.get("timeline_end_s", start_s))
+        speech_end = float(beat.get("speech_end_s", end_s))
+        climax = max(start_s, min(end_s, speech_end - 0.15))
+        beat_timestamps.append(
+            {
+                "beat_id": str(beat["beat_id"]),
+                "start_s": round(start_s, 4),
+                "end_s": round(end_s, 4),
+                "climax_s": round(climax, 4),
+            }
+        )
+    if not beat_timestamps:
+        total = round(max(0.0, float(duration_s)), 4)
+        beat_timestamps.append(
+            {
+                "beat_id": "scene_full",
+                "start_s": 0.0,
+                "end_s": total,
+                "climax_s": max(0.0, round(total - 0.15, 4)),
+            }
+        )
+
+    violations: list[dict[str, Any]] = []
+    if isinstance(gate_c_report, Mapping):
+        for sev_key, severity in (("errors", "ERROR"), ("warnings", "WARNING")):
+            for item in gate_c_report.get(sev_key) or []:
+                if not isinstance(item, Mapping):
+                    continue
+                t_val = float(item.get("t", 0.0))
+                code = str(item.get("kind") or f"WEB_GATE_C_{severity}")
+                beat_id = _find_beat_id_for_time(audio_manifest, t_val)
+                el_desc = item.get("element") or (
+                    f"{item['element_a']} vs {item['element_b']}"
+                    if ("element_a" in item and "element_b" in item)
+                    else None
+                )
+                label = f"{beat_id}:{el_desc}" if el_desc else beat_id
+                detail_parts = [f"{k}={v}" for k, v in item.items() if k not in ("kind", "t")]
+                violations.append(
+                    {
+                        "severity": severity,
+                        "code": code,
+                        "label": label,
+                        "time_s": round(t_val, 4),
+                        "detail": "; ".join(detail_parts) if detail_parts else code,
+                    }
+                )
+
+    error_count = sum(1 for v in violations if v["severity"] == "ERROR")
+    warning_count = sum(1 for v in violations if v["severity"] == "WARNING")
+    passed = error_count == 0 and (
+        bool(gate_c_report.get("passed", True)) if isinstance(gate_c_report, Mapping) else True
+    )
+    if not passed and error_count == 0 and isinstance(gate_c_report, Mapping):
+        error_count = max(1, int(gate_c_report.get("error_count", 1)))
+
+    return {
+        "schema_version": "1.0",
+        "scene_id": scene_id,
+        "passed": passed,
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "beat_timestamps_s": beat_timestamps,
+        "violations": violations,
+    }
+
+
+def _build_web_actual_beat_offsets(
+    scene_id: str,
+    audio_manifest: Mapping[str, Any],
+    *,
+    fps: int,
+    duration_s: float,
+    raw_beat_offsets: Mapping[str, Any] | None = None,
+) -> ActualBeatOffsets:
+    """Build exact planned ``ActualBeatOffsets`` for deterministic ``WebScene`` timelines."""
+    manifest_beats = [
+        b
+        for b in (audio_manifest.get("beats") or [])
+        if isinstance(b, Mapping) and b.get("beat_id")
+    ]
+    if isinstance(raw_beat_offsets, Mapping):
+        candidate_dict = dict(raw_beat_offsets)
+        candidate_dict["scene_id"] = scene_id
+        candidate_dict["fps"] = int(fps)
+        with contextlib.suppress(ValueError, TypeError):
+            validated = ActualBeatOffsets.model_validate(candidate_dict)
+            if (
+                not validated.has_overrun
+                and len(validated.beats) == len(manifest_beats)
+                and abs(validated.actual_total_s - float(duration_s)) <= 0.05
+            ):
+                return validated
+
+    entries: list[ActualBeatOffsetEntry] = []
+    max_end = 0.0
+    for b in manifest_beats:
+        start_s = round(float(b.get("timeline_start_s", 0.0)), 4)
+        end_s = round(float(b.get("timeline_end_s", start_s)), 4)
+        max_end = max(max_end, end_s)
+        entries.append(
+            ActualBeatOffsetEntry(
+                beat_id=str(b["beat_id"]),
+                planned_start_s=start_s,
+                planned_end_s=end_s,
+                actual_start_s=start_s,
+                actual_end_s=end_s,
+                overrun_s=0.0,
+                cue_misses=[],
+            )
+        )
+    total_s = round(float(duration_s) if duration_s > 0.0 else max_end, 4)
+    return ActualBeatOffsets(
+        schema_version="1.0",
+        scene_id=scene_id,
+        fps=int(fps),
+        planned_total_s=total_s,
+        actual_total_s=total_s,
+        has_overrun=False,
+        total_overrun_s=0.0,
+        max_overrun_s=0.0,
+        beats=entries,
+    )
+
+
+def _normalize_web_sfx_manifest(
+    scene_id: str,
+    raw_sfx: Mapping[str, Any] | None,
+    *,
+    fps: int,
+) -> SfxEventManifest | None:
+    """Validate non-empty ``WebScene`` SFX events into canonical ``SfxEventManifest``."""
+    if not isinstance(raw_sfx, Mapping):
+        return None
+    raw_events = raw_sfx.get("events")
+    if not isinstance(raw_events, list) or not raw_events:
+        return None
+    payload = {
+        "schema_version": "1.0",
+        "scene_id": scene_id,
+        "fps": int(raw_sfx.get("fps") or fps),
+        "events": raw_events,
+    }
+    return SfxEventManifest.model_validate(payload)
+
+
+def _render_web_scene_single(
+    *,
+    workspace: Path,
+    scene_id: str,
+    quality: str,
+    profile: dict[str, Any],
+    scene_dir: Path,
+    audio_manifest_path: Path,
+    skip_qa_sheet: bool,
+    force: bool,
+    effective_bloom: bool,
+    resolved_fade_in: float,
+    resolved_fade_out: float,
+    web_scene_workers: int,
+    enable_web_gate_c: bool,
+    t0: float,
+) -> dict[str, Any]:
+    """Render one ``scene_engine='web'`` scene (Tier-A compiled or Tier-B ``scene.html``)."""
+    import render_assets
+
+    tier_name = str(profile["tier_name"])
+    width_px = int(profile["width"])
+    height_px = int(profile["height"])
+    fps = int(profile["fps"])
+
+    audio_manifest = json.loads(audio_manifest_path.read_text(encoding="utf-8"))
+    duration_s = _resolve_manifest_duration_s(audio_manifest)
+    if duration_s <= 0.0:
+        return {
+            "ok": False,
+            "scene_id": scene_id,
+            "scene_engine": "web",
+            "stage": "web_source",
+            "error": f"Audio manifest {audio_manifest_path} has non-positive duration ({duration_s}).",
+        }
+
+    scene_dir.mkdir(parents=True, exist_ok=True)
+    scene_html = scene_dir / "scene.html"
+    storyboard_scene = _load_storyboard_scene(workspace, scene_id)
+    raw_template = storyboard_scene.get("web_scene_template") if storyboard_scene else None
+    template_name = (
+        str(raw_template).strip()
+        if isinstance(raw_template, str) and raw_template.strip()
+        else None
+    )
+    raw_spec = storyboard_scene.get("web_scene_spec") if storyboard_scene else None
+    web_spec: dict[str, Any] = dict(raw_spec) if isinstance(raw_spec, Mapping) else {}
+    raw_exp_ref = storyboard_scene.get("experiment_ref") if storyboard_scene else None
+    exp_ref = (
+        str(raw_exp_ref).strip() if isinstance(raw_exp_ref, str) and raw_exp_ref.strip() else None
+    )
+
+    try:
+        resolved_data = render_assets.resolve_web_scene_data(
+            web_spec,
+            workspace_dir=workspace,
+            scene_dir=scene_dir,
+            experiment_ref=exp_ref,
+        )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        return {
+            "ok": False,
+            "scene_id": scene_id,
+            "scene_engine": "web",
+            "stage": "web_source",
+            "error": f"Failed to resolve WebScene data payload: {exc}",
+        }
+
+    # Source resolution: Tier-B `scene.html` OR Tier-A compiled into `.web_build/index.html`
+    if scene_html.is_file():
+        source_html_path = scene_html
+        html_text = scene_html.read_text(encoding="utf-8")
+        effective_template_name: str | None = (
+            None if (template_name is None or template_name == "custom") else template_name
+        )
+        code_path_rel = f"04_scenes/{scene_id}/scene.html"
+    else:
+        if not template_name or template_name == "custom":
+            return {
+                "ok": False,
+                "scene_id": scene_id,
+                "scene_engine": "web",
+                "stage": "web_source",
+                "error": (
+                    f"Missing WebScene source for {scene_id}: neither {scene_html} nor a "
+                    f"storyboard web_scene_template was found."
+                ),
+            }
+        compile_spec = {"duration_s": duration_s, **resolved_data}
+        try:
+            html_text = render_assets.compile_web_scene_template(
+                template_name,
+                compile_spec,
+                width_px=width_px,
+                height_px=height_px,
+                workspace_dir=workspace,
+            )
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            return {
+                "ok": False,
+                "scene_id": scene_id,
+                "scene_engine": "web",
+                "stage": "web_compile",
+                "error": f"Failed to compile WebScene template {template_name!r}: {exc}",
+            }
+        build_dir = scene_dir / ".web_build"
+        build_dir.mkdir(parents=True, exist_ok=True)
+        source_html_path = build_dir / "index.html"
+        existing_html = (
+            source_html_path.read_text(encoding="utf-8") if source_html_path.is_file() else None
+        )
+        if existing_html != html_text:
+            tmp_html = source_html_path.with_name(f"index.tmp.{os.getpid()}.html")
+            try:
+                tmp_html.write_text(html_text, encoding="utf-8")
+                os.replace(tmp_html, source_html_path)
+            except BaseException:
+                tmp_html.unlink(missing_ok=True)
+                raise
+        effective_template_name = template_name
+        code_path_rel = f"04_scenes/{scene_id}/.web_build/index.html"
+
+    # Step 1: Mandatory Static Web Gate C (`WCTL001`–`WCTL008`)
+    web_lint_report = lint_web_scene.lint_web_source(
+        html_text,
+        path=source_html_path,
+        audio_manifest=audio_manifest_path,
+    )
+    if not web_lint_report.passed:
+        return {
+            "ok": False,
+            "scene_id": scene_id,
+            "scene_engine": "web",
+            "stage": "web_lint",
+            "error": f"WebScene static lint failed with {web_lint_report.error_count} error(s).",
+            "lint_report": web_lint_report.to_dict(),
+        }
+
+    # Step 2: Scene-level SHA-256 N4 Cache Check (zero API / zero browser boot on hit)
+    plugin_root = resolve_plugin_root()
+    tokens_path = ctl_tokens.resolve_tokens_path(plugin_root)
+    vendor_dir = ctl_tokens.resolve_vendor_dir(plugin_root)
+    tokens_dict = ctl_tokens.load_ctl_tokens(tokens_path)
+    tokens_hash = ctl_tokens.tokens_sha256(tokens_path)
+    web_kit_hash = ctl_tokens.web_kit_sha256(vendor_dir)
+    vendor_hash = ctl_tokens.vendor_sha256(vendor_dir)
+    code_hash = file_sha256(source_html_path)
+    audio_manifest_hash = file_sha256(audio_manifest_path)
+    assets_bundle_hash = _resolve_scene_assets_bundle_hash(scene_dir)
+    data_payload_hash = canonical_sha256(resolved_data)
+
+    web_saturation = 1.00
+    render_input_hash = compute_render_input_hash(
+        code_sha256=code_hash,
+        lecture_kit_sha256=vendor_hash,
+        audio_manifest_sha256=audio_manifest_hash,
+        assets_bundle_sha256=assets_bundle_hash,
+        fps=fps,
+        resolution=(width_px, height_px),
+        math_engine="web",
+        saturation_boost=web_saturation,
+        quality=tier_name,  # type: ignore[arg-type]
+        enable_bloom=effective_bloom,
+        scene_edge_fade_s=(resolved_fade_in, resolved_fade_out),
+        scene_engine="web",
+        web_kit_sha256=web_kit_hash,
+        tokens_sha256=tokens_hash,
+        data_payload_sha256=data_payload_hash,
+    )
+
+    out_mp4 = scene_dir / str(profile["mp4_name"])
+    tier_meta_path = _tier_render_meta_path(scene_dir, quality)
+    render_meta_path = scene_dir / "render_meta.json"
+    if not force and out_mp4.is_file():
+        for candidate_meta_path in (tier_meta_path, render_meta_path):
+            if not candidate_meta_path.is_file():
+                continue
+            try:
+                existing = RenderMeta.model_validate_json(
+                    candidate_meta_path.read_text(encoding="utf-8")
+                )
+                if (
+                    existing.quality == tier_name
+                    and existing.render_input_hash == render_input_hash
+                    and file_sha256(out_mp4) == existing.mp4_sha256
+                ):
+                    if candidate_meta_path != tier_meta_path:
+                        save_json_atomic(tier_meta_path, existing)
+                    return {
+                        "ok": True,
+                        "scene_id": scene_id,
+                        "scene_engine": "web",
+                        "code_path": code_path_rel,
+                        "status": "cached",
+                        "cached": True,
+                        "render_meta": existing.model_dump(mode="json"),
+                    }
+            except (OSError, ValueError, KeyError, RuntimeError):
+                continue
+
+    # Step 3: Isolated Playwright CDP WebScene Render + Runtime DOM Gate C
+    web_tier_dir = scene_dir / ".web_build" / tier_name
+    web_tier_dir.mkdir(parents=True, exist_ok=True)
+    raw_mp4 = web_tier_dir / f"{scene_id}_raw.mp4"
+    raw_mp4.unlink(missing_ok=True)
+
+    # Clear stale sidecars before rendering so prior-run violations/SFX never leak
+    (scene_dir / "geometry_report.json").unlink(missing_ok=True)
+    (scene_dir / "web_gate_c_report.json").unlink(missing_ok=True)
+    (scene_dir / "actual_beat_offsets.json").unlink(missing_ok=True)
+    (scene_dir / "video_overlays.json").unlink(missing_ok=True)
+    (scene_dir / "sfx_events.json").unlink(missing_ok=True)
+
+    manifest_cues = _extract_manifest_cues(audio_manifest)
+    gate_c_fn: Callable[[Any], Any] | None = None
+    if enable_web_gate_c:
+
+        def _run_gate_c(page: Any) -> dict[str, Any]:
+            return lint_web_scene.run_dom_gate_c(
+                page,
+                cues=manifest_cues,
+                duration_s=duration_s,
+                width_px=width_px,
+                height_px=height_px,
+                scene_id=scene_id,
+            )
+
+        gate_c_fn = _run_gate_c
+
+    # Sync anchors fps with the active render tier (15 draft / 30 final) for beat_offsets & SFX
+    web_anchors = dict(audio_manifest)
+    web_anchors["fps"] = fps
+    web_anchors["scene_id"] = scene_id
+    web_anchors["total_scene_duration_s"] = duration_s
+
+    # Avoid spawning nested ProcessPoolExecutor inside a daemonic batch worker process
+    effective_web_workers = (
+        1 if multiprocessing.current_process().daemon else max(1, int(web_scene_workers))
+    )
+
+    try:
+        web_res = render_assets.render_web_scene_to_raw_mp4(
+            source_html_path,
+            out_mp4=raw_mp4,
+            duration_s=duration_s,
+            width_px=width_px,
+            height_px=height_px,
+            fps=fps,
+            tokens=tokens_dict,
+            data=resolved_data,
+            anchors=web_anchors,
+            mode="render",
+            scene_dir=scene_dir,
+            workspace_dir=workspace,
+            template_name=effective_template_name,
+            spec=web_spec if web_spec else None,
+            max_workers=effective_web_workers,
+            gate_c_fn=gate_c_fn,
+            vendor_dir=vendor_dir,
+            ffmpeg_crf=int(profile["manim_crf"]),
+            ffmpeg_preset="ultrafast",
+            ffmpeg_gop=int(profile["gop"]),
+        )
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+        raw_mp4.unlink(missing_ok=True)
+        return {
+            "ok": False,
+            "scene_id": scene_id,
+            "scene_engine": "web",
+            "stage": "web_render",
+            "error": str(exc),
+        }
+
+    # Persist WebScene sidecars: web_gate_c_report.json, geometry_report.json,
+    # actual_beat_offsets.json, and (when non-empty) sfx_events.json.
+    raw_gate_c = web_res.get("gate_c_report")
+    if isinstance(raw_gate_c, Mapping):
+        gate_c_payload: dict[str, Any] = dict(raw_gate_c)
+    else:
+        gate_c_payload = {
+            "schema_version": "1.0",
+            "scene_id": scene_id,
+            "width_px": width_px,
+            "height_px": height_px,
+            "duration_s": round(duration_s, 4),
+            "skipped": not enable_web_gate_c,
+            "passed": True,
+            "error_count": 0,
+            "warning_count": 0,
+            "errors": [],
+            "warnings": [],
+            "checks": {},
+        }
+    save_json_atomic(scene_dir / "web_gate_c_report.json", gate_c_payload)
+
+    geo_report = _build_web_geometry_report(
+        scene_id,
+        audio_manifest,
+        gate_c_payload if enable_web_gate_c else None,
+        duration_s=duration_s,
+    )
+    save_json_atomic(scene_dir / "geometry_report.json", geo_report)
+
+    offsets_model = _build_web_actual_beat_offsets(
+        scene_id,
+        audio_manifest,
+        fps=fps,
+        duration_s=duration_s,
+        raw_beat_offsets=web_res.get("beat_offsets"),
+    )
+    save_json_atomic(scene_dir / "actual_beat_offsets.json", offsets_model)
+
+    sfx_manifest = _normalize_web_sfx_manifest(scene_id, web_res.get("sfx_events"), fps=fps)
+    if sfx_manifest is not None:
+        save_json_atomic(scene_dir / "sfx_events.json", sfx_manifest)
+
+    # Step 4: FFmpeg Normalization & Stream Parity (saturation=1.00 untouched hex fidelity!)
+    try:
+        stream_spec = _call_normalize_video_with_ffmpeg(
+            raw_mp4,
+            out_mp4,
+            profile=profile,
+            saturation=web_saturation,
+            enable_bloom=effective_bloom,
+            edge_fade_in_s=resolved_fade_in,
+            edge_fade_out_s=resolved_fade_out,
+            video_overlays=None,
+            workspace=workspace,
+            mask_cache_dir=web_tier_dir / "_overlay_masks",
+        )
+        raw_mp4.unlink(missing_ok=True)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+        return {
+            "ok": False,
+            "scene_id": scene_id,
+            "scene_engine": "web",
+            "stage": "ffmpeg_normalize",
+            "error": str(exc),
+        }
+
+    # Step 5: 3x3 Visual Anchor-Grid Contact Sheet & RenderMeta
+    contact_sheet_paths: list[str] = []
+    if not skip_qa_sheet:
+        contact_sheet_paths = generate_contact_sheets(
+            source_html_path,
+            out_mp4,
+            scene_dir,
+            duration_s=stream_spec.duration_s,
+            geometry_report=geo_report,
+            audio_manifest=audio_manifest,
+            workspace=workspace,
+        )
+
+    wall_s = round(time.monotonic() - t0, 3)
+    try:
+        artifact_rel = out_mp4.resolve().relative_to(workspace).as_posix()
+    except ValueError:
+        artifact_rel = out_mp4.as_posix()
+
+    meta = RenderMeta(
+        schema_version="1.0",
+        scene_id=scene_id,
+        quality=tier_name,  # type: ignore[arg-type]
+        artifact_path=artifact_rel,
+        code_hash=code_hash,
+        render_input_hash=render_input_hash,
+        mp4_sha256=file_sha256(out_mp4),
+        color_graded=True,
+        saturation=web_saturation,
+        stream_spec=stream_spec,
+        geometry_passed=bool(geo_report.get("passed", True)),
+        geometry_error_count=int(geo_report.get("error_count", 0)),
+        has_timing_overrun=bool(offsets_model.has_overrun),
+        max_overrun_s=float(offsets_model.max_overrun_s),
+        contact_sheet_paths=contact_sheet_paths,
+        render_wall_s=wall_s,
+    )
+    save_json_atomic(tier_meta_path, meta)
+    save_json_atomic(render_meta_path, meta)
+
+    return {
+        "ok": True,
+        "scene_id": scene_id,
+        "scene_engine": "web",
+        "code_path": code_path_rel,
+        "status": "rendered",
+        "cached": False,
+        "render_meta": meta.model_dump(mode="json"),
+        "web_gate_c_passed": bool(gate_c_payload.get("passed", True)),
+        "uses_webgl": bool(web_res.get("uses_webgl", False)),
+        "workers_used": int(web_res.get("workers_used", 1)),
+    }
+
+
 def render_single_scene(
     workspace_str: str,
     scene_id: str,
@@ -1215,12 +1906,14 @@ def render_single_scene(
     edge_fade_in_s: float | None = None,
     edge_fade_out_s: float | None = None,
     scene_mood: str | None = None,
+    web_scene_workers: int | None = None,
+    enable_web_gate_c: bool | None = None,
 ) -> dict[str, Any]:
-    """Render one scene inside its isolated ``.manim_media/<tier>/`` directory.
+    """Render one ManimCE or ``WebScene`` scene inside its isolated per-tier directory.
 
     Writes ONLY per-scene artifacts (MP4, ``render_meta_<tier>.json``, ``render_meta.json``,
     ``qa_contact_sheet.png``, plus ``geometry_report.json``, ``actual_beat_offsets.json``,
-    ``video_overlays.json``, and ``sfx_events.json`` via ``LectureScene``).
+    ``video_overlays.json`` / ``web_gate_c_report.json``, and ``sfx_events.json``).
     Never mutates ``project.json``.
     """
     t0 = time.monotonic()
@@ -1230,8 +1923,9 @@ def render_single_scene(
     scene_dir = workspace / "04_scenes" / scene_id
     scene_py = scene_dir / "scene.py"
     audio_manifest_path = workspace / "03_audio" / f"{scene_id}_audio_manifest.json"
+    engine: SceneEngine = _resolve_scene_engine(workspace, scene_id)
 
-    if not scene_py.is_file():
+    if engine == "manim" and not scene_py.is_file():
         return {"ok": False, "scene_id": scene_id, "error": f"Missing scene script: {scene_py}"}
     if not audio_manifest_path.is_file():
         return {
@@ -1271,10 +1965,34 @@ def render_single_scene(
         if (isinstance(scene_mood, str) and scene_mood.strip())
         else _resolve_scene_mood(workspace, scene_id)
     )
+    resolved_web_workers = (
+        int(web_scene_workers) if web_scene_workers is not None else defaults["web_scene_workers"]
+    )
+    resolved_web_gate_c = (
+        bool(enable_web_gate_c) if enable_web_gate_c is not None else defaults["enable_web_gate_c"]
+    )
 
     # Step 0: Ensure storyboard assets exist if invoked standalone (never mutates project.json)
     if ensure_assets:
         _ensure_scene_assets(workspace, scene_id, update_project=False)
+
+    if engine == "web":
+        return _render_web_scene_single(
+            workspace=workspace,
+            scene_id=scene_id,
+            quality=quality,
+            profile=profile,
+            scene_dir=scene_dir,
+            audio_manifest_path=audio_manifest_path,
+            skip_qa_sheet=skip_qa_sheet,
+            force=force,
+            effective_bloom=effective_bloom,
+            resolved_fade_in=resolved_fade_in,
+            resolved_fade_out=resolved_fade_out,
+            web_scene_workers=resolved_web_workers,
+            enable_web_gate_c=resolved_web_gate_c,
+            t0=t0,
+        )
 
     # Step 1: Mandatory pre-flight AST gate
     lint_report = lint_scene.lint_file(
@@ -1295,17 +2013,7 @@ def render_single_scene(
     code_hash = file_sha256(scene_py)
     lecture_kit_hash = file_sha256(SCRIPTS_DIR / "lecture_kit.py")
     audio_manifest_hash = file_sha256(audio_manifest_path)
-    asset_index_path = scene_dir / "assets" / "asset_index.json"
-    assets_bundle_hash = compute_assets_bundle_hash({})
-    if asset_index_path.is_file():
-        try:
-            idx_data = json.loads(asset_index_path.read_text(encoding="utf-8"))
-            if isinstance(idx_data.get("assets_bundle_hash"), str):
-                assets_bundle_hash = idx_data["assets_bundle_hash"]
-            else:
-                assets_bundle_hash = file_sha256(asset_index_path)
-        except (OSError, json.JSONDecodeError):
-            assets_bundle_hash = file_sha256(asset_index_path)
+    assets_bundle_hash = _resolve_scene_assets_bundle_hash(scene_dir)
 
     overlays_path = scene_dir / "video_overlays.json"
     pre_overlays_sha = file_sha256_or_none(overlays_path) if quality == "final" else None
@@ -1350,6 +2058,7 @@ def render_single_scene(
                     return {
                         "ok": True,
                         "scene_id": scene_id,
+                        "scene_engine": "manim",
                         "status": "cached",
                         "cached": True,
                         "render_meta": existing.model_dump(mode="json"),
@@ -1554,6 +2263,7 @@ def render_single_scene(
     return {
         "ok": not timing_failed,
         "scene_id": scene_id,
+        "scene_engine": "manim",
         "status": "timing_overrun" if timing_failed else "rendered",
         "cached": False,
         "render_meta": meta.model_dump(mode="json"),
@@ -1580,7 +2290,9 @@ def _discover_workspace_scene_ids(workspace: Path) -> list[str]:
     scenes_root = workspace / "04_scenes"
     if scenes_root.is_dir():
         return sorted(
-            d.name for d in scenes_root.iterdir() if d.is_dir() and (d / "scene.py").is_file()
+            d.name
+            for d in scenes_root.iterdir()
+            if d.is_dir() and ((d / "scene.py").is_file() or (d / "scene.html").is_file())
         )
     return []
 
@@ -1601,6 +2313,13 @@ def _merge_render_meta_into_project(
         if not meta_dict or sid not in manifest.scenes:
             continue
         entry = manifest.scenes[sid]
+        engine = res.get("scene_engine")
+        if engine in ("manim", "web"):
+            entry.scene_engine = engine
+            if engine == "web":
+                code_path = res.get("code_path")
+                if isinstance(code_path, str) and code_path:
+                    entry.code_path = code_path
         entry.code_hash = meta_dict["code_hash"]
         entry.render_input_hash = meta_dict["render_input_hash"]
         entry.duration_s = float(meta_dict["stream_spec"]["duration_s"])
@@ -1608,7 +2327,14 @@ def _merge_render_meta_into_project(
         if meta_dict["quality"] == "draft_480p15":
             entry.draft_mp4_path = meta_dict["artifact_path"]
             entry.draft_render_hash = meta_dict["render_input_hash"]
-            if entry.status in ("pending", "stale", "audio_ready", "assets_ready"):
+            if entry.status in (
+                "pending",
+                "stale",
+                "audio_ready",
+                "assets_ready",
+                "draft_rendered",
+                "qa_failed",
+            ):
                 entry.status = "draft_rendered" if entry.geometry_passed else "qa_failed"
         else:
             entry.final_mp4_path = meta_dict["artifact_path"]
@@ -1636,6 +2362,8 @@ def render_scenes_batch(
     enable_bloom: bool | None = None,
     edge_fade_in_s: float | None = None,
     edge_fade_out_s: float | None = None,
+    web_scene_workers: int | None = None,
+    enable_web_gate_c: bool | None = None,
 ) -> dict[str, Any]:
     """Render one or more scenes concurrently, atomically merging results into ``project.json``."""
     ws = workspace.resolve()
@@ -1660,6 +2388,12 @@ def render_scenes_batch(
     )
     resolved_fade_out = (
         float(edge_fade_out_s) if edge_fade_out_s is not None else defaults["scene_edge_fade_s"]
+    )
+    resolved_web_workers = (
+        int(web_scene_workers) if web_scene_workers is not None else defaults["web_scene_workers"]
+    )
+    resolved_web_gate_c = (
+        bool(enable_web_gate_c) if enable_web_gate_c is not None else defaults["enable_web_gate_c"]
     )
     if resolved_fade_in < 0.0 or resolved_fade_out < 0.0:
         raise ValueError(
@@ -1693,6 +2427,8 @@ def render_scenes_batch(
                 edge_fade_in_s=resolved_fade_in,
                 edge_fade_out_s=resolved_fade_out,
                 scene_mood=scene_moods.get(sid, "curiosity"),
+                web_scene_workers=resolved_web_workers,
+                enable_web_gate_c=resolved_web_gate_c,
             )
             results.append(res)
             _merge_render_meta_into_project(ws, [res])
@@ -1718,6 +2454,8 @@ def render_scenes_batch(
                     edge_fade_in_s=resolved_fade_in,
                     edge_fade_out_s=resolved_fade_out,
                     scene_mood=scene_moods.get(sid, "curiosity"),
+                    web_scene_workers=resolved_web_workers,
+                    enable_web_gate_c=resolved_web_gate_c,
                 ): sid
                 for sid in scene_ids
             }

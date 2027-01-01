@@ -1,6 +1,6 @@
 """Stage 2 deterministic pre-render storyboard linter (`lint_storyboard.py`).
 
-Enforces all 12 deterministic v4 rules (`L01`-`L12`) at $0 API cost before Stage 3 TTS begins:
+Enforces all 15 deterministic v4/v5 rules (`L01`-`L15`) at $0 API cost before Stage 3 TTS begins:
   - L01: Schema, Provenance & Silent `omitted_topics[]` Ref Integrity (`DirectorStoryboard`, `omitted_topics[]`, `chapter_knowledge.json`)
   - L02: Empirical 3b1b WPM, Per-Beat Sanity, Pause-Tier & Silence Budget (165-185 overall, 175-205 active, 8-14% silence)
   - L03: Spoken-Math, Vocal-Tag Presence & TTS Tag Hygiene (bans LaTeX, Unicode math, SSML, `<long pause>`, caption leaks)
@@ -12,10 +12,13 @@ Enforces all 12 deterministic v4 rules (`L01`-`L12`) at $0 API cost before Stage
   - L09: Visual Design, Anti-Slide-Deck Caps & Copyright Policy (`<= 4` colors, `RESERVED_EMPTY`, `redraw_first`, HTML card caps & two-tier overlap)
   - L10: TeX-Free Math Dry-Run Gate (`tex2typst` + `typst.compile()` when `math_engine == "typst"`)
   - L11: Standalone YouTube Self-Containment Gate (zero handout/study-sheet mentions, zero spoken/visual book/page/chapter/figure/further-reading plugs anywhere including final beat, internal IDs guard, unclosed sibling crowding guard, muted `source_citation` allowance)
-  - L12: Visual-Cadence Anti-Box-Spam Guard (WARNING-only: consecutive multi-box/column slide spam, static single-asset freezes > 45s without anchor changes, monotone text-wall runs)
+  - L12: Visual-Cadence & Shot Rhythm Guard (legacy V1-V4: WARNING-only; V5 mode: ERROR with >20s static window, shot/camera diversity, editorial_plate parallax/rack-focus)
+  - L13: Transition Continuity & Object Permanence (V5 mode ERROR: >=40% carry_morph, <=20% fade_clear, zero consecutive fade_clear, carry_objects[] continuity)
+  - L14: Anti-Slide-Deck Composition Cap (V5 mode ERROR: <=20% SPLIT_STAGE_COMPARE, zero consecutive splits, <=2 boxed assets/containers per beat w/ single act7 exception)
+  - L15: Concrete-Before-Abstraction (V5 mode WARNING, ERROR w/ --strict: first primary eq_id intro requires CONCRETE_TO_SYMBOL_MORPH / LIVE_PARAM_EXPLORER or concrete preceding carry_objects[]; exempts rewrites/callbacks/act7)
 
 CLI usage:
-    python lint_storyboard.py --workspace <chapter_dir> [--strict] [--json]
+    python lint_storyboard.py --workspace <chapter_dir> [--v5] [--strict] [--json]
 """
 
 from __future__ import annotations
@@ -160,7 +163,7 @@ _L11_INTERNAL_ID_RE = re.compile(
     re.IGNORECASE,
 )
 
-# L12: Visual-cadence anti-box-spam & monotone text-wall patterns (WARNING-only)
+# L12: Visual-cadence anti-box-spam & monotone text-wall patterns
 _L12_BOX_SPAM_RE = re.compile(
     r"\b(?:"
     r"(?:3|three|4|four)[-\s]+(?:column|col|card|box|panel|pillar|tile)s?"
@@ -174,6 +177,31 @@ _L12_DYNAMIC_ACTION_RE = re.compile(
     r"\b(?:morph|transform|plot|graph|chart|zoom|spotlight|trace|animate|sweep|gauge|slider|diagram|square|matrix|number\s+line)\b",
     re.IGNORECASE,
 )
+_L12_LAYER_REVEAL_RE = re.compile(
+    r"\b(?:reveal_layer|overlay_layer|layer[\s_-]*[1-9]\d*|reveal\s+(?:the\s+)?[a-z0-9_-]+\s+layer|layer\s+reveal)\b",
+    re.IGNORECASE,
+)
+_L12_EDITORIAL_MOTION_SHOTS: frozenset[str] = frozenset({"PARALLAX_PUSH", "RACK_FOCUS_DETAIL"})
+_L13_CARRY_TRANSITIONS: frozenset[str] = frozenset({"carry_morph", "spatial_pan", "rack_handoff"})
+_L14_BOXED_ASSET_PRODUCERS: frozenset[str] = frozenset({"html_card", "d2_diagram", "mpl_chart"})
+_L14_WORD_TO_INT: dict[str, int] = {
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+}
+_L14_EXPLICIT_BOX_COUNT_RE = re.compile(
+    r"\b(?:(?P<num>[3-9]|[1-9]\d)|(?P<word>three|four|five|six|seven|eight|nine))"
+    r"[-\s]+(?:glass\s*cards?|metric\s*stat\s*cards?|callout\s*banners?|cards?|boxes?|panels?|tiles?|columns?|pillars?)\b",
+    re.IGNORECASE,
+)
+_L14_BOX_CTOR_RE = re.compile(
+    r"\b(?:GlassCard|MetricStatCard|CalloutBanner|EditorialFrame)\b",
+)
+_L15_CONCRETE_SHOTS: frozenset[str] = frozenset({"CONCRETE_TO_SYMBOL_MORPH", "LIVE_PARAM_EXPLORER"})
 
 # Metadata / structural / duplicate keys skipped when counting rendered html_card words
 _SPEC_NON_TEXT_KEYS: frozenset[str] = frozenset(
@@ -333,6 +361,7 @@ class LintMetrics(StrictModel):
     max_consecutive_card_scenes: int = 0
     max_html_card_words: int = 0
     cadence_warning_count: int = 0
+    v5_motion_mode: bool = False
 
 
 class StoryboardLintReport(StrictModel):
@@ -1967,12 +1996,42 @@ def _check_l11_standalone_self_containment(
     return len(findings) - before
 
 
+def _is_v5_motion_storyboard(
+    storyboard: DirectorStoryboard,
+    strict_v5: bool = False,
+) -> bool:
+    """Return True when V5 motion grammar (`L12` ERROR + `L13`–`L15`) should run.
+
+    Legacy V1–V4 storyboards (all V5 motion fields ``None`` and ``scene_engine == "manim"``
+    without ``--v5``) retain legacy ``L12`` WARNING-only semantics.
+    """
+    if strict_v5:
+        return True
+    for scene in storyboard.scenes:
+        if scene.scene_engine == "web":
+            return True
+        for beat in scene.beats:
+            vt = beat.visual_track
+            if (
+                vt.shot_type is not None
+                or vt.transition_in is not None
+                or vt.camera_move is not None
+            ):
+                return True
+    return False
+
+
 def _check_l12_visual_cadence(
     storyboard: DirectorStoryboard,
     findings: list[LintFinding],
+    *,
+    is_v5: bool = False,
 ) -> int:
-    """Enforce V4 Rule L12 (`L12a`-`L12c`) Visual-Cadence Anti-Box-Spam Guard (WARNING-only)."""
+    """Enforce Rule L12 (`L12a`-`L12c` legacy WARNING; V5 ERROR + `L12d`/`L12e`)."""
     before = len(findings)
+    severity: Literal["ERROR", "WARNING"] = "ERROR" if is_v5 else "WARNING"
+    static_window_s = 20.0 if is_v5 else 45.0
+    min_run_beats = 1 if is_v5 else 3
 
     for scene in storyboard.scenes:
         # L12a: Consecutive or repeated multi-box / multi-column slide layouts
@@ -1985,7 +2044,7 @@ def _check_l12_visual_cadence(
                 _add(
                     findings,
                     "L12",
-                    "WARNING",
+                    severity,
                     f"[L12a] Consecutive multi-box/column layout across {len(run)} beats "
                     f"({run[0]}..{run[-1]}); vary visual modality with editorial plates, "
                     "diagrams, equations, or kinetic choreography instead of repeated card grids.",
@@ -2020,7 +2079,7 @@ def _check_l12_visual_cadence(
             _add(
                 findings,
                 "L12",
-                "WARNING",
+                severity,
                 f"[L12a] Scene contains {len(box_spam_beats)} multi-box/column layout beats "
                 f"({', '.join(box_spam_beats)}); alternate with visual demonstrations, diagrams, "
                 "or focal single-subject compositions.",
@@ -2028,12 +2087,12 @@ def _check_l12_visual_cadence(
                 beat_id=box_spam_beats[-1],
             )
 
-        # L12b: Static single-asset freeze (>= 3 beats, > 45s, < 2 distinct target anchors)
+        # L12b: Static single-asset freeze (> 45s legacy / > 20s V5, < 2 anchors/layer reveals)
         cur_asset_id: str | None = None
         cur_asset_beats: list[Any] = []
 
         def _flush_asset_run(aid: str | None, run: list[Any], sid: str) -> None:
-            if aid is None or len(run) < 3:
+            if aid is None or len(run) < min_run_beats:
                 return
             run_sec = sum(
                 float(b.audio_track.estimated_speech_sec) + float(b.audio_track.visual_hold_s)
@@ -2045,14 +2104,27 @@ def _check_l12_visual_cadence(
                 for ev in b.visual_track.visual_events
                 if ev.target_anchor
             }
-            if run_sec > 45.0 and len(distinct_anchors) < 2:
+            if is_v5:
+                distinct_layer_reveals = {
+                    re.sub(r"[\s-]+", "_", m.group(0).strip().lower())
+                    for b in run
+                    for ev in b.visual_track.visual_events
+                    if ev.action
+                    for m in _L12_LAYER_REVEAL_RE.finditer(ev.action)
+                }
+                progression_count = len(distinct_anchors) + len(distinct_layer_reveals)
+            else:
+                progression_count = len(distinct_anchors)
+
+            if run_sec > static_window_s and progression_count < 2:
                 _add(
                     findings,
                     "L12",
-                    "WARNING",
+                    severity,
                     f"[L12b] Static single-asset freeze on {aid!r} across {len(run)} consecutive "
-                    f"beats ({run_sec:.1f}s > 45.0s) with only {len(distinct_anchors)} distinct "
-                    "target_anchor(s); add spotlight/anchor progression, layer reveals, or a visual cut.",
+                    f"beat(s) ({run_sec:.1f}s > {static_window_s:.1f}s) with only "
+                    f"{progression_count} distinct target_anchor/layer progression(s); "
+                    "add spotlight/anchor progression, layer reveals, or a visual cut.",
                     scene_id=sid,
                     beat_id=run[-1].beat_id,
                 )
@@ -2076,7 +2148,7 @@ def _check_l12_visual_cadence(
                 _add(
                     findings,
                     "L12",
-                    "WARNING",
+                    severity,
                     f"[L12c] Monotone text-wall run across {len(run)} consecutive beats "
                     f"({run[0]}..{run[-1]}) with no equations, no assets, "
                     "on_screen_text_max_words >= 18, and no dynamic visual action; "
@@ -2103,7 +2175,311 @@ def _check_l12_visual_cadence(
                 text_wall_run = []
         _flush_text_wall(text_wall_run, scene.scene_id)
 
+        if not is_v5:
+            continue
+
+        # L12d (V5): Scenes with >= 4 beats require >= 3 distinct shot_types & >= 2 non-static camera_moves
+        if len(scene.beats) >= 4:
+            distinct_shots = {
+                b.visual_track.shot_type
+                for b in scene.beats
+                if b.visual_track.shot_type is not None
+            }
+            if len(distinct_shots) < 3:
+                _add(
+                    findings,
+                    "L12",
+                    "ERROR",
+                    f"[L12d] Scene has {len(scene.beats)} beats (>= 4) but uses only "
+                    f"{len(distinct_shots)} distinct shot_type(s) {sorted(distinct_shots)} "
+                    "(need >= 3 distinct shot_types).",
+                    scene_id=scene.scene_id,
+                )
+            non_static_moves = sum(
+                1
+                for b in scene.beats
+                if b.visual_track.camera_move is not None and b.visual_track.camera_move != "static"
+            )
+            if non_static_moves < 2:
+                _add(
+                    findings,
+                    "L12",
+                    "ERROR",
+                    f"[L12d] Scene has {len(scene.beats)} beats (>= 4) but only "
+                    f"{non_static_moves} beat(s) declare a non-'static' camera_move "
+                    "(need >= 2 non-static camera_moves).",
+                    scene_id=scene.scene_id,
+                )
+
+        # L12e (V5): Every editorial_plate asset must appear in >= 1 PARALLAX_PUSH or RACK_FOCUS_DETAIL beat
+        for asset in scene.assets:
+            if asset.producer != "editorial_plate":
+                continue
+            has_motion_shot = False
+            for beat in scene.beats:
+                vt = beat.visual_track
+                referenced = asset.asset_id in vt.asset_refs or any(
+                    ev.target_asset == asset.asset_id for ev in vt.visual_events
+                )
+                if referenced and vt.shot_type in _L12_EDITORIAL_MOTION_SHOTS:
+                    has_motion_shot = True
+                    break
+            if not has_motion_shot:
+                _add(
+                    findings,
+                    "L12",
+                    "ERROR",
+                    f"[L12e] Editorial plate {asset.asset_id!r} never appears in a "
+                    "PARALLAX_PUSH or RACK_FOCUS_DETAIL beat; choreograph hero plates "
+                    "with parallax push or rack-focus detail rather than static mounting.",
+                    scene_id=scene.scene_id,
+                )
+
     return len(findings) - before
+
+
+def _beat_introduced_object_ids(beat: Any) -> set[str]:
+    """Collect structured visual object IDs present or introduced in a beat."""
+    vt = beat.visual_track
+    ids: set[str] = set(vt.carry_objects)
+    ids.update(vt.asset_refs)
+    for eq in vt.display_latex:
+        if eq.eq_id:
+            ids.add(eq.eq_id)
+    for ev in vt.visual_events:
+        if ev.target_asset:
+            ids.add(ev.target_asset)
+        if ev.target_anchor:
+            ids.add(ev.target_anchor)
+    for slot in (vt.experiment_ref, vt.world_state_ref, vt.explorable_widget):
+        if slot:
+            ids.add(slot)
+    return ids
+
+
+def _check_l13_transition_continuity(
+    storyboard: DirectorStoryboard,
+    findings: list[LintFinding],
+) -> None:
+    """Enforce V5 Rule L13: Transition Continuity & Object Permanence (ERROR)."""
+    for scene in storyboard.scenes:
+        beats = scene.beats
+        if len(beats) < 2:
+            continue
+
+        intra_beats = beats[1:]
+        n_intra = len(intra_beats)
+
+        carry_count = sum(1 for b in intra_beats if b.visual_track.transition_in == "carry_morph")
+        carry_share = carry_count / n_intra
+        if carry_share < 0.40 - 1e-9:
+            _add(
+                findings,
+                "L13",
+                "ERROR",
+                f"[L13a] Intra-scene carry_morph share is {carry_share * 100:.1f}% "
+                f"({carry_count}/{n_intra} beats b02..bN, need >= 40.0%); thread visual "
+                "objects continuously instead of wiping between beats.",
+                scene_id=scene.scene_id,
+            )
+
+        fade_count = sum(1 for b in intra_beats if b.visual_track.transition_in == "fade_clear")
+        fade_share = fade_count / n_intra
+        if fade_share > 0.20 + 1e-9:
+            _add(
+                findings,
+                "L13",
+                "ERROR",
+                f"[L13b] Intra-scene fade_clear share is {fade_share * 100:.1f}% "
+                f"({fade_count}/{n_intra} beats b02..bN, cap <= 20.0%); replace full-stage "
+                "wipes with carry_morph, spatial_pan, or rack_handoff.",
+                scene_id=scene.scene_id,
+            )
+
+        for idx in range(1, len(beats)):
+            prev_beat = beats[idx - 1]
+            curr_beat = beats[idx]
+            prev_tr = prev_beat.visual_track.transition_in
+            curr_tr = curr_beat.visual_track.transition_in
+
+            if prev_tr == "fade_clear" and curr_tr == "fade_clear":
+                _add(
+                    findings,
+                    "L13",
+                    "ERROR",
+                    f"[L13c] Consecutive fade_clear transitions on {prev_beat.beat_id} -> "
+                    f"{curr_beat.beat_id}; never wipe the stage twice in a row.",
+                    scene_id=scene.scene_id,
+                    beat_id=curr_beat.beat_id,
+                )
+
+            if curr_tr in _L13_CARRY_TRANSITIONS:
+                carry = [obj.strip() for obj in curr_beat.visual_track.carry_objects if obj.strip()]
+                prev_ids = _beat_introduced_object_ids(prev_beat)
+                if not carry:
+                    _add(
+                        findings,
+                        "L13",
+                        "ERROR",
+                        f"[L13d] transition_in={curr_tr!r} requires non-empty carry_objects[] "
+                        f"referencing an ID from previous beat {prev_beat.beat_id}.",
+                        scene_id=scene.scene_id,
+                        beat_id=curr_beat.beat_id,
+                    )
+                elif not (set(carry) & prev_ids):
+                    _add(
+                        findings,
+                        "L13",
+                        "ERROR",
+                        f"[L13d] transition_in={curr_tr!r} carry_objects={carry} shares no "
+                        f"object ID with previous beat {prev_beat.beat_id} "
+                        f"(available: {sorted(prev_ids)}).",
+                        scene_id=scene.scene_id,
+                        beat_id=curr_beat.beat_id,
+                    )
+
+
+def _count_beat_boxed_containers(beat: Any, assets_by_id: dict[str, Any]) -> int:
+    """Count boxed assets and explicitly declared boxed containers in a beat."""
+    vt = beat.visual_track
+    boxed_refs = sum(
+        1
+        for aid in vt.asset_refs
+        if aid in assets_by_id and assets_by_id[aid].producer in _L14_BOXED_ASSET_PRODUCERS
+    )
+
+    lz = vt.layout_zones
+    text_blob = " ".join(
+        part
+        for part in (
+            lz.top_header,
+            lz.main_stage,
+            lz.left_zone,
+            lz.right_zone,
+            *(ev.action for ev in vt.visual_events if ev.action),
+        )
+        if part
+    )
+    explicit_max = 0
+    for match in _L14_EXPLICIT_BOX_COUNT_RE.finditer(text_blob):
+        num_str = match.group("num")
+        word_str = match.group("word")
+        val = int(num_str) if num_str else _L14_WORD_TO_INT.get((word_str or "").lower(), 0)
+        explicit_max = max(explicit_max, val)
+
+    ctor_mentions = len(_L14_BOX_CTOR_RE.findall(text_blob))
+    return max(boxed_refs, explicit_max, ctor_mentions)
+
+
+def _check_l14_anti_slide_deck(
+    storyboard: DirectorStoryboard,
+    findings: list[LintFinding],
+) -> None:
+    """Enforce V5 Rule L14: Anti-Slide-Deck Composition Cap (ERROR)."""
+    synthesis_exception_used = False
+
+    for scene in storyboard.scenes:
+        assets_by_id = {a.asset_id: a for a in scene.assets}
+        beats = scene.beats
+        n_beats = len(beats)
+
+        split_count = sum(1 for b in beats if b.visual_track.shot_type == "SPLIT_STAGE_COMPARE")
+        split_share = split_count / n_beats if n_beats > 0 else 0.0
+        if split_count > 0 and split_share > 0.20 + 1e-9:
+            _add(
+                findings,
+                "L14",
+                "ERROR",
+                f"[L14a] SPLIT_STAGE_COMPARE share is {split_share * 100:.1f}% "
+                f"({split_count}/{n_beats} beats, hard cap <= 20.0%); break out of "
+                "split-stage slide loops with full-bleed dioramas or morph beats.",
+                scene_id=scene.scene_id,
+            )
+
+        for idx in range(1, n_beats):
+            if (
+                beats[idx - 1].visual_track.shot_type == "SPLIT_STAGE_COMPARE"
+                and beats[idx].visual_track.shot_type == "SPLIT_STAGE_COMPARE"
+            ):
+                _add(
+                    findings,
+                    "L14",
+                    "ERROR",
+                    f"[L14b] Consecutive SPLIT_STAGE_COMPARE beats ({beats[idx - 1].beat_id} -> "
+                    f"{beats[idx].beat_id}); never chain two split-stage layouts back to back.",
+                    scene_id=scene.scene_id,
+                    beat_id=beats[idx].beat_id,
+                )
+
+        for beat in beats:
+            boxed_count = _count_beat_boxed_containers(beat, assets_by_id)
+            if boxed_count > 2:
+                if scene.act == "act7_synthesis_callback" and not synthesis_exception_used:
+                    synthesis_exception_used = True
+                    continue
+                _add(
+                    findings,
+                    "L14",
+                    "ERROR",
+                    f"[L14c] Beat stages {boxed_count} boxed assets/containers (hard cap <= 2 "
+                    "per beat; single synthesis-grid exception allowed only on "
+                    "act7_synthesis_callback).",
+                    scene_id=scene.scene_id,
+                    beat_id=beat.beat_id,
+                )
+
+
+def _check_l15_concrete_before_abstraction(
+    storyboard: DirectorStoryboard,
+    findings: list[LintFinding],
+    *,
+    strict: bool = False,
+) -> None:
+    """Enforce V5 Rule L15: Concrete-Before-Abstraction on first primary eq_id intro."""
+    severity: Literal["ERROR", "WARNING"] = "ERROR" if strict else "WARNING"
+    seen_eq_ids: set[str] = set()
+    prev_beat: Any | None = None
+
+    for scene in storyboard.scenes:
+        for beat in scene.beats:
+            vt = beat.visual_track
+            for eq_ref in vt.display_latex:
+                eq_id = (eq_ref.eq_id or "").strip()
+                if not eq_id or eq_id in seen_eq_ids:
+                    continue
+                seen_eq_ids.add(eq_id)
+
+                # Explicit synthesis/recap exemption
+                if scene.act == "act7_synthesis_callback":
+                    continue
+
+                if vt.shot_type in _L15_CONCRETE_SHOTS:
+                    continue
+
+                preceding_concrete_carry = False
+                if prev_beat is not None:
+                    prev_vt = prev_beat.visual_track
+                    prev_is_concrete = (
+                        len(prev_vt.display_latex) == 0 and prev_vt.shot_type != "KINETIC_TYPO_BEAT"
+                    ) or prev_vt.shot_type == "LIVE_PARAM_EXPLORER"
+                    prev_carry_pool = set(prev_vt.carry_objects) | set(prev_vt.asset_refs)
+                    shared_carry = bool(set(vt.carry_objects) & prev_carry_pool)
+                    preceding_concrete_carry = prev_is_concrete and shared_carry
+
+                if not preceding_concrete_carry:
+                    _add(
+                        findings,
+                        "L15",
+                        severity,
+                        f"[L15] First introduction of primary equation {eq_id!r} lacks "
+                        "concrete-before-abstraction staging; use "
+                        "shot_type='CONCRETE_TO_SYMBOL_MORPH' or 'LIVE_PARAM_EXPLORER', "
+                        "or follow a concrete visual beat sharing carry_objects[].",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+
+            prev_beat = beat
 
 
 def lint_storyboard_data(
@@ -2111,8 +2487,9 @@ def lint_storyboard_data(
     *,
     workspace: Path,
     strict: bool = False,
+    strict_v5: bool = False,
 ) -> StoryboardLintReport:
-    """Run all 12 deterministic rules (`L01`-`L12`) over parsed storyboard JSON."""
+    """Run all 15 deterministic rules (`L01`-`L15`) over parsed storyboard JSON."""
     findings: list[LintFinding] = []
     knowledge, figure_policy, math_engine = _load_workspace_context(workspace, findings)
 
@@ -2133,6 +2510,8 @@ def lint_storyboard_data(
             metrics=LintMetrics(),
             findings=findings,
         )
+
+    is_v5 = _is_v5_motion_storyboard(storyboard, strict_v5)
 
     block_coverage_ratio, omitted_topic_count = _check_l01_provenance(
         storyboard, knowledge, findings
@@ -2162,7 +2541,12 @@ def lint_storyboard_data(
     ) = _check_l09_visual_and_copyright(storyboard, knowledge, figure_policy, findings)
     _check_l10_math_dry_run(storyboard, math_engine, findings)
     standalone_leak_count = _check_l11_standalone_self_containment(storyboard, findings)
-    cadence_warning_count = _check_l12_visual_cadence(storyboard, findings)
+    cadence_warning_count = _check_l12_visual_cadence(storyboard, findings, is_v5=is_v5)
+
+    if is_v5:
+        _check_l13_transition_continuity(storyboard, findings)
+        _check_l14_anti_slide_deck(storyboard, findings)
+        _check_l15_concrete_before_abstraction(storyboard, findings, strict=strict)
 
     error_count = sum(1 for f in findings if f.severity == "ERROR")
     warning_count = sum(1 for f in findings if f.severity == "WARNING")
@@ -2192,6 +2576,7 @@ def lint_storyboard_data(
         max_consecutive_card_scenes=max_consecutive_card_scenes,
         max_html_card_words=max_html_card_words,
         cadence_warning_count=cadence_warning_count,
+        v5_motion_mode=is_v5,
     )
 
     return StoryboardLintReport(
@@ -2208,6 +2593,7 @@ def lint_workspace(
     *,
     storyboard_path: Path | None = None,
     strict: bool = False,
+    strict_v5: bool = False,
 ) -> tuple[int, StoryboardLintReport | None, str | None]:
     """Lint a workspace's storyboard and write ``02_pedagogy/storyboard_lint_report.json``.
 
@@ -2223,7 +2609,12 @@ def lint_workspace(
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return 2, None, f"Failed to read/parse storyboard JSON: {exc}"
 
-    report = lint_storyboard_data(raw_data, workspace=workspace, strict=strict)
+    report = lint_storyboard_data(
+        raw_data,
+        workspace=workspace,
+        strict=strict,
+        strict_v5=strict_v5,
+    )
     report_path = workspace / "02_pedagogy" / "storyboard_lint_report.json"
     save_json_atomic(report_path, report)
 
@@ -2234,7 +2625,7 @@ def lint_workspace(
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lint_storyboard.py",
-        description="Stage 2 deterministic storyboard linter (rules L01-L12).",
+        description="Stage 2 deterministic storyboard linter (rules L01-L15).",
     )
     parser.add_argument(
         "--workspace",
@@ -2249,9 +2640,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Optional explicit path to director_storyboard.json.",
     )
     parser.add_argument(
+        "--v5",
+        action="store_true",
+        help="Force V5 cinema motion grammar enforcement (L12 ERROR + L13-L15).",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
-        help="Fail with exit code 1 on warnings as well as errors.",
+        help="Fail with exit code 1 on warnings as well as errors (and upgrade L15 to ERROR).",
     )
     parser.add_argument(
         "--json",
@@ -2270,6 +2666,7 @@ def main(argv: list[str] | None = None) -> int:
         workspace=args.workspace,
         storyboard_path=args.storyboard,
         strict=args.strict,
+        strict_v5=args.v5,
     )
 
     if fatal_err is not None or report is None:

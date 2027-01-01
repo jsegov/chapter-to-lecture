@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0",
+  "surfaces": {
+    "canvas_bg": "#000000",
+    "obsidian_void": "#06090F",
+    "obsidian_edge": "#030509",
+    "obsidian_center": "#0B111C",
+    "obsidian_dim_bg": "#04060A",
+    "card_bg": "#0D1117",
+    "card_bg_top": "#131924",
+    "card_bg_bottom": "#0B0F17",
+    "card_bg_elevated": "#161B22",
+    "card_border": "#30363D",
+    "dark_ink": "#010101",
+    "scrim_bg": "#05080E"
+  },
+  "palette": {
+    "BLUE": "#58C4DD",
+    "YELLOW": "#FFFF00",
+    "TEAL": "#5CD0B3",
+    "GREEN": "#83C167",
+    "RED": "#FC6255",
+    "ORANGE": "#FF862F",
+    "GOLD": "#F0AC5F",
+    "PURPLE": "#9A72AC",
+    "PINK": "#D147BD",
+    "WHITE": "#FFFFFF",
+    "GREY_A": "#DDDDDD",
+    "GREY_B": "#BBBBBB",
+    "GREY_C": "#888888",
+    "GREY_D": "#444444",
+    "GREY_E": "#222222",
+    "TEXT_PRIMARY": "#F0F6FC",
+    "TEXT_MUTED": "#9BA3B0"
+  },
+  "typography": {
+    "serif": "CMU Serif",
+    "sans": "Inter",
+    "mono": "JetBrainsMonoNL",
+    "min_body_px_1080p": 24,
+    "min_mono_px_1080p": 17
+  },
+  "safe_zones_1080p": {
+    "width_px": 1920,
+    "height_px": 1080,
+    "safe_frame": {
+      "x": 69,
+      "y": 61,
+      "w": 1782,
+      "h": 864
+    },
+    "caption_safe_y_px": 925
+  },
+  "easings": {
+    "in_out_cubic": [0.65, 0.0, 0.35, 1.0],
+    "out_cubic": [0.33, 1.0, 0.68, 1.0],
+    "in_cubic": [0.32, 0.0, 0.67, 0.0],
+    "out_expo": [0.16, 1.0, 0.3, 1.0],
+    "out_back": [0.34, 1.35, 0.64, 1.0]
+  }
+}

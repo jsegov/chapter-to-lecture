@@ -1,0 +1,503 @@
+{% extends "_base_web_scene.html" %}
+{% block archetype %}data_morph_katex{% endblock %}
+{% block uses_webgl %}false{% endblock %}
+
+{% block vendor_styles %}
+  <link rel="stylesheet" href="https://ctl.local/vendor/katex/katex.min.css" />
+{% endblock %}
+
+{% block extra_css %}
+  .dm-grid {
+    display: grid;
+    grid-template-columns: 1.05fr 0.95fr;
+    gap: 32px;
+    margin-top: 24px;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .dm-left-panel {
+    position: relative;
+    padding: 24px 28px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .dm-right-col {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    min-height: 0;
+  }
+
+  .dm-formula-panel {
+    padding: 26px 30px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .dm-rail-panel {
+    padding: 24px 30px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    flex: 1;
+  }
+
+  .dm-panel-label {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: var(--ctl-blue, #58C4DD);
+  }
+
+  #morph-svg {
+    width: 100%;
+    height: 410px;
+    display: block;
+    overflow: visible;
+  }
+
+  #plot-strip {
+    width: 100%;
+    height: 118px;
+    overflow: hidden;
+  }
+
+  #katex-host {
+    min-height: 96px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 36px;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .dm-scalar-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .dm-scalar-val {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 56px;
+    font-weight: 700;
+    color: var(--ctl-yellow, #FFFF00);
+  }
+
+  .dm-band-track {
+    position: relative;
+    width: 100%;
+    height: 42px;
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    border: 1px solid var(--ctl-card-border, #30363D);
+    background: var(--ctl-card-bg, #0D1117);
+  }
+
+  .dm-band-seg {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--ctl-dark-ink, #010101);
+  }
+
+  .dm-rail-wrap {
+    position: relative;
+    padding-top: 20px;
+  }
+
+  .dm-rail-marker {
+    position: absolute;
+    top: 4px;
+    left: 0;
+    width: 8px;
+    height: 68px;
+    border-radius: 4px;
+    background: var(--ctl-blue, #58C4DD);
+    border: 1.5px solid var(--ctl-text-primary, #F0F6FC);
+    box-shadow: 0 0 14px rgba(88, 196, 221, 0.85);
+    transform: translateX(-4px);
+  }
+
+  .dm-band-legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 10px;
+  }
+
+  .dm-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 24px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .dm-legend-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+
+  .dm-slider-label {
+    font-size: 20px;
+    color: var(--ctl-text-primary, #F0F6FC);
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+  }
+
+  .dm-slider-input {
+    width: 240px;
+    accent-color: var(--ctl-blue, #58C4DD);
+  }
+{% endblock %}
+
+{% block content %}
+  <div class="ctl-hud-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
+    <div class="ctl-hud-title-wrap">
+      <div class="ctl-kicker" id="dm-kicker">{{ spec.kicker | default('DISTRIBUTION TO SCALAR') }}</div>
+      <h1 class="ctl-title" id="dm-title">{{ spec.title | default('Metric Calibration Morph') }}</h1>
+    </div>
+    <div class="ctl-pill" id="dm-phase-pill" style="background: rgba(88, 196, 221, 0.16); color: #58C4DD; border: 1px solid #58C4DD;">
+      MORPHER
+    </div>
+  </div>
+
+  <div class="dm-grid">
+    <div class="ctl-panel dm-left-panel" id="morph-stage" data-no-overlap="true" data-anchor="morph_stage">
+      <div class="dm-panel-label" id="dm-stage-label">DISTRIBUTION SHAPE</div>
+      <svg id="morph-svg" viewBox="0 0 820 410" xmlns="http://www.w3.org/2000/svg">
+        <g id="morph-grid-layer"></g>
+        <path id="morph-shape" fill="#58C4DD" fill-opacity="0.24" stroke="#58C4DD" stroke-width="3.5"></path>
+        <g id="rough-highlight-layer"></g>
+        <g id="morph-labels-layer"></g>
+      </svg>
+      <div id="plot-strip" aria-label="Sample distribution ticks"></div>
+    </div>
+
+    <div class="dm-right-col">
+      <div class="ctl-panel dm-formula-panel" id="formula-panel" data-no-overlap="true" data-anchor="formula_panel">
+        <div class="dm-panel-label" id="dm-formula-label">SYMBOLIC DEFINITION</div>
+        <div id="katex-host"></div>
+        <p class="ctl-body" id="dm-formula-note"></p>
+      </div>
+
+      <div class="ctl-panel dm-rail-panel" id="calibration-rail" data-no-overlap="true" data-anchor="calibration_rail">
+        <div class="dm-scalar-row">
+          <div class="dm-panel-label" id="dm-rail-label">CALIBRATION RAIL</div>
+          <div class="dm-scalar-val" id="dm-scalar-val">0.00</div>
+        </div>
+        <div class="dm-rail-wrap" id="dm-rail-wrap">
+          <div class="dm-band-track" id="dm-band-track"></div>
+          <div class="dm-rail-marker" id="dm-rail-marker"></div>
+        </div>
+        <div class="dm-band-legend" id="dm-band-legend"></div>
+        <div class="ctl-interactive-bar" id="dm-interactive-bar"></div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block vendor_scripts %}
+  <script src="https://ctl.local/vendor/katex/katex.min.js"></script>
+  <script src="https://ctl.local/vendor/d3/d3.min.js"></script>
+  <script src="https://ctl.local/vendor/observable-plot/plot.umd.min.js"></script>
+  <script src="https://ctl.local/vendor/flubber/flubber.min.js"></script>
+  <script src="https://ctl.local/vendor/roughjs/rough.js"></script>
+{% endblock %}
+
+{% block scene_script %}
+<script>
+  (function () {
+    var ctl = window.ctl || window.WebLectureKit;
+    var cfg = window.__ctlSceneData();
+    var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 5.0);
+
+    var titleEl = document.getElementById('dm-title');
+    var kickerEl = document.getElementById('dm-kicker');
+    var phasePillEl = document.getElementById('dm-phase-pill');
+    var stageLabelEl = document.getElementById('dm-stage-label');
+    var formulaNoteEl = document.getElementById('dm-formula-note');
+    var scalarValEl = document.getElementById('dm-scalar-val');
+    var katexHost = document.getElementById('katex-host');
+    var bandTrackEl = document.getElementById('dm-band-track');
+    var bandLegendEl = document.getElementById('dm-band-legend');
+    var railMarkerEl = document.getElementById('dm-rail-marker');
+    var morphPathEl = document.getElementById('morph-shape');
+    var roughLayerEl = document.getElementById('rough-highlight-layer');
+    var gridLayerEl = document.getElementById('morph-grid-layer');
+    var plotStripEl = document.getElementById('plot-strip');
+
+    if (cfg.title && titleEl) titleEl.textContent = String(cfg.title);
+    if (cfg.kicker && kickerEl) kickerEl.textContent = String(cfg.kicker);
+    if (cfg.stage_label && stageLabelEl) stageLabelEl.textContent = String(cfg.stage_label);
+    if (formulaNoteEl) {
+      formulaNoteEl.textContent = String(
+        cfg.formula_note || 'Continuous transition from empirical bars into the normalized scalar readout.'
+      );
+    }
+
+    var formulaTex = String(
+      cfg.formula_tex ||
+        '\\theta = \\frac{\\color{' +
+          '#58C4DD}{A} - \\color{' +
+          '#F0AC5F}{B}}{1 - \\color{' +
+          '#F0AC5F}{B}}'
+    );
+    ctl.renderMath(katexHost, formulaTex, { displayMode: true });
+
+    // Parameterized calibration bands strictly from JSON (generic normalized [0, 1] fallback only)
+    var defaultBands = [
+      { label: 'Low', min: 0.0, max: 0.35, color: ctl.color('RED', '#FC6255') },
+      { label: 'Mid', min: 0.35, max: 0.70, color: ctl.color('GOLD', '#F0AC5F') },
+      { label: 'High', min: 0.70, max: 1.0, color: ctl.color('GREEN', '#83C167') },
+    ];
+    var bands = Array.isArray(cfg.bands) && cfg.bands.length > 0 ? cfg.bands : defaultBands;
+    var railMin = Number(cfg.rail_min != null ? cfg.rail_min : bands[0].min);
+    var railMax = Number(cfg.rail_max != null ? cfg.rail_max : bands[bands.length - 1].max);
+    var railSpan = Math.max(1e-6, railMax - railMin);
+
+    function _renderBands(activeBands) {
+      bandTrackEl.innerHTML = '';
+      bandLegendEl.innerHTML = '';
+      for (var i = 0; i < activeBands.length; i++) {
+        var b = activeBands[i];
+        var widthPct = ((Number(b.max) - Number(b.min)) / railSpan) * 100;
+        var seg = document.createElement('div');
+        seg.className = 'dm-band-seg';
+        seg.style.width = widthPct.toFixed(3) + '%';
+        seg.style.background = String(b.color || ctl.color('BLUE', '#58C4DD'));
+        seg.textContent = String(b.short_label || b.label || '');
+        bandTrackEl.appendChild(seg);
+
+        var leg = document.createElement('div');
+        leg.className = 'dm-legend-item';
+        var sw = document.createElement('span');
+        sw.className = 'dm-legend-swatch';
+        sw.style.background = String(b.color || ctl.color('BLUE', '#58C4DD'));
+        leg.appendChild(sw);
+        var txt = document.createElement('span');
+        txt.textContent = String(b.label || '') + ' (' + Number(b.min).toFixed(2) + '–' + Number(b.max).toFixed(2) + ')';
+        leg.appendChild(txt);
+        bandLegendEl.appendChild(leg);
+      }
+    }
+    _renderBands(bands);
+
+    // Build source bar-silhouette polygon path & target diamond/badge polygon path for Flubber
+    var rawBars = Array.isArray(cfg.bars) && cfg.bars.length > 0 ? cfg.bars : [0.22, 0.54, 0.86, 0.61, 0.34];
+    function _buildHistogramPath(values) {
+      var n = Math.max(1, values.length);
+      var left = 56;
+      var right = 764;
+      var base = 360;
+      var maxH = 290;
+      var step = (right - left) / n;
+      var pts = ['M ' + left + ' ' + base];
+      for (var i = 0; i < n; i++) {
+        var v = ctl.clamp01(Number(values[i]) || 0);
+        var x0 = left + i * step + 8;
+        var x1 = left + (i + 1) * step - 8;
+        var yTop = base - Math.max(18, v * maxH);
+        pts.push('L ' + x0.toFixed(1) + ' ' + base);
+        pts.push('L ' + x0.toFixed(1) + ' ' + yTop.toFixed(1));
+        pts.push('L ' + x1.toFixed(1) + ' ' + yTop.toFixed(1));
+        pts.push('L ' + x1.toFixed(1) + ' ' + base);
+      }
+      pts.push('L ' + right + ' ' + base);
+      pts.push('Z');
+      return pts.join(' ');
+    }
+
+    function _buildScalarGaugePath(normVal) {
+      var cx = ctl.lerp(180, 640, ctl.clamp01(normVal));
+      var cy = 205;
+      var rx = 116;
+      var ry = 116;
+      var pts = [];
+      for (var k = 0; k < 24; k++) {
+        var ang = (k / 24) * Math.PI * 2;
+        var px = cx + Math.cos(ang) * rx;
+        var py = cy + Math.sin(ang) * ry;
+        pts.push((k === 0 ? 'M ' : 'L ') + px.toFixed(1) + ' ' + py.toFixed(1));
+      }
+      pts.push('Z');
+      return pts.join(' ');
+    }
+
+    // D3 horizontal gridlines inside SVG
+    var d3Grid = window.d3.select(gridLayerEl);
+    var gridYs = [70, 142, 215, 288, 360];
+    d3Grid
+      .selectAll('line')
+      .data(gridYs)
+      .join('line')
+      .attr('x1', 44)
+      .attr('x2', 776)
+      .attr('y1', function (d) { return d; })
+      .attr('y2', function (d) { return d; })
+      .attr('stroke', '#30363D')
+      .attr('stroke-width', 1)
+      .attr('stroke-dasharray', '4 6');
+
+    // Observable Plot compact distribution tick strip
+    var samples = Array.isArray(cfg.samples) && cfg.samples.length > 0
+      ? cfg.samples
+      : rawBars.map(function (v, idx) { return { x: idx / Math.max(1, rawBars.length - 1), y: v }; });
+    if (window.Plot && typeof window.Plot.plot === 'function') {
+      var plotNode = window.Plot.plot({
+        width: 820,
+        height: 110,
+        marginTop: 10,
+        marginBottom: 28,
+        marginLeft: 32,
+        marginRight: 20,
+        style: {
+          background: 'transparent',
+          color: '#9BA3B0',
+          fontFamily: 'JetBrainsMonoNL, monospace',
+          fontSize: '15px',
+        },
+        x: { domain: [railMin, railMax], label: null },
+        marks: [
+          window.Plot.ruleY([0], { stroke: '#30363D' }),
+          window.Plot.tickX(samples, {
+            x: function (d) { return typeof d === 'number' ? d : Number(d.x); },
+            stroke: ctl.color('TEAL', '#5CD0B3'),
+            strokeWidth: 3,
+          }),
+        ],
+      });
+      plotStripEl.innerHTML = '';
+      plotStripEl.appendChild(plotNode);
+    }
+
+    // Seeded rough.js deterministic highlight circle
+    var roughSeed = Number(cfg.rough_seed || 42);
+    var rc = ctl.roughSvg(document.getElementById('morph-svg'), roughSeed);
+    var roughNode = null;
+    function _drawRoughHighlight(normVal, opacity) {
+      roughLayerEl.innerHTML = '';
+      if (opacity <= 0.01) return;
+      var cx = ctl.lerp(180, 640, ctl.clamp01(normVal));
+      roughNode = rc.ellipse(cx, 205, 266, 266, {
+        seed: roughSeed,
+        stroke: ctl.color('YELLOW', '#FFFF00'),
+        strokeWidth: 3.0,
+        roughness: 1.35,
+      });
+      roughNode.setAttribute('opacity', opacity.toFixed(4));
+      roughLayerEl.appendChild(roughNode);
+    }
+
+    var valueStart = Number(cfg.value_start != null ? cfg.value_start : railMin + railSpan * 0.28);
+    var valueEnd = Number(cfg.value_end != null ? cfg.value_end : railMin + railSpan * 0.78);
+    var decimals = Number(cfg.decimals != null ? cfg.decimals : 2);
+    var sourcePath = _buildHistogramPath(rawBars);
+    var targetPathEnd = _buildScalarGaugePath((valueEnd - railMin) / railSpan);
+    var morphInterp = window.flubber.interpolate(sourcePath, targetPathEnd, { maxSegmentLength: 6 });
+
+    ctl.sfx('whoosh_in', 0.08, -2.0);
+    ctl.sfx('bloom_formula', DURATION * 0.48, -1.5);
+
+    function renderState(_containerEl, state, _tokens) {
+      var mP = ctl.clamp01(Number(state.morphProgress || 0));
+      var val = Number(state.value != null ? state.value : ctl.lerp(valueStart, valueEnd, mP));
+      var normVal = ctl.clamp01((val - railMin) / railSpan);
+      var roughOp = ctl.clamp01(Number(state.roughOpacity || 0));
+
+      var activeInterp = state.customTarget
+        ? window.flubber.interpolate(sourcePath, _buildScalarGaugePath(normVal), { maxSegmentLength: 6 })
+        : morphInterp;
+      morphPathEl.setAttribute('d', activeInterp(mP));
+      morphPathEl.setAttribute(
+        'stroke',
+        mP < 0.5 ? ctl.color('BLUE', '#58C4DD') : ctl.color('TEAL', '#5CD0B3')
+      );
+
+      scalarValEl.textContent = val.toFixed(decimals);
+      railMarkerEl.style.left = (normVal * 100).toFixed(3) + '%';
+      phasePillEl.textContent = mP < 0.35 ? 'DISTRIBUTION' : mP < 0.80 ? 'MORPHING' : 'CALIBRATED';
+
+      katexHost.style.opacity = String(ctl.clamp01(Number(state.formulaOpacity != null ? state.formulaOpacity : 1)).toFixed(4));
+      _drawRoughHighlight(normVal, roughOp);
+      return true;
+    }
+
+    function setTime(tSeconds, _data, _anchors) {
+      var t = ctl.clamp(Number(tSeconds) || 0, 0, DURATION);
+      var morphP = ctl.progress(t, DURATION * 0.14, DURATION * 0.68, 'in_out_cubic');
+      var formulaP = ctl.progress(t, DURATION * 0.05, DURATION * 0.36, 'out_cubic');
+      var roughP = ctl.progress(t, DURATION * 0.64, DURATION * 0.86, 'out_cubic');
+      var curVal = ctl.lerp(valueStart, valueEnd, morphP);
+      return renderState(document.getElementById('scene-root'), {
+        morphProgress: morphP,
+        value: curVal,
+        formulaOpacity: formulaP,
+        roughOpacity: roughP,
+        customTarget: false,
+      }, ctl.tokens());
+    }
+
+    function mountInteractive(containerEl, opts) {
+      var host = containerEl || document.getElementById('dm-interactive-bar');
+      if (!host) return;
+      host.innerHTML = '';
+      var lbl = document.createElement('label');
+      lbl.className = 'dm-slider-label';
+      lbl.textContent = String((opts && opts.label) || 'Metric Value');
+      var slider = document.createElement('input');
+      slider.type = 'range';
+      slider.className = 'dm-slider-input';
+      slider.min = String(railMin);
+      slider.max = String(railMax);
+      slider.step = '0.01';
+      slider.value = String(valueEnd);
+      slider.addEventListener('input', function () {
+        var v = Number(slider.value);
+        renderState(document.getElementById('scene-root'), {
+          morphProgress: 1.0,
+          value: v,
+          formulaOpacity: 1.0,
+          roughOpacity: 1.0,
+          customTarget: true,
+        }, ctl.tokens());
+      });
+      host.appendChild(lbl);
+      host.appendChild(slider);
+    }
+
+    var widget = ctl.registerWidget({
+      id: 'data_morph_katex',
+      renderState: renderState,
+      setTime: setTime,
+      mountInteractive: mountInteractive,
+    });
+
+    if (ctl.mode() === 'interactive') {
+      mountInteractive(document.getElementById('dm-interactive-bar'), {});
+    }
+
+    window.__ctlSceneTick = function (t) {
+      return widget.setTime(t, cfg, ctl.anchors());
+    };
+    window.__ctlSetTime = window.__ctlSceneTick;
+    window.__ctlSceneTick(0);
+  })();
+</script>
+{% endblock %}

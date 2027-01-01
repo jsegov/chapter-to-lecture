@@ -1,9 +1,11 @@
-"""100% stdlib AST linter for ManimCE v0.22.1 scenes (`CTL001`–`CTL016`).
+"""100% stdlib AST linter for ManimCE v0.22.1 scenes (`CTL001`–`CTL020`) & WebScene hook dispatch.
 
 Dual-mode tool with zero third-party dependencies (runs via ``uv run --no-project``):
   1. Antigravity ``PostToolUse`` hook mode (``--hook``):
-     Reads camelCase protojson from stdin, triggers ONLY on
-     ``(^|/)04_scenes/[^/]+/scene\\.py$`` resolved against stdin ``cwd``,
+     Reads camelCase protojson from stdin, triggers on
+     ``(^|/)04_scenes/[^/]+/scene\\.py$`` (``CTL001``–``CTL020``) AND
+     ``(^|/)04_scenes/[^/]+/scene\\.html$`` (delegated to sibling ``lint_web_scene.py``
+     ``WCTL001``–``WCTL008``) resolved against stdin ``cwd``,
      emits ``{}`` when ``error_count == 0`` (warnings never overwrite tool results),
      and emits single-key ``{"overwriteResult": "..."}`` when ``error_count >= 1``
      (always failing open with exit code ``0``).
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import io
 import json
 import os
@@ -32,6 +35,7 @@ from typing import Any
 # ---------------------------------------------------------------------------
 
 SCENE_PATH_RE = re.compile(r"(^|/)04_scenes/([^/]+)/scene\.py$")
+WEB_SCENE_PATH_RE = re.compile(r"(^|/)04_scenes/([^/]+)/scene\.html$")
 
 BANNED_IMPORTS_CTL001 = frozenset(
     {
@@ -91,10 +95,16 @@ MATH_STRING_FUNCS = frozenset(
 )
 TYPST_INK_FUNCS = frozenset({"Typst", "SafeTypstProse", "Formula", "MathTypst"})
 IMAGE_CONSTRUCTORS = frozenset(
-    {"ImageMobject", "AnchorOverlayCard", "ImageMobjectFromCamera", "EditorialFrame"}
+    {
+        "ImageMobject",
+        "AnchorOverlayCard",
+        "ImageMobjectFromCamera",
+        "EditorialFrame",
+        "ParallaxDiorama",
+    }
 )
 IMAGE_LOADER_METHODS = frozenset(
-    {"load_card", "load_editorial_frame", "mount_video_slot", "overlay_layer"}
+    {"load_card", "load_editorial_frame", "load_diorama", "mount_video_slot", "overlay_layer"}
 )
 
 BANNED_UNSAFE_IMPORTS = frozenset(
@@ -283,8 +293,62 @@ ON_SCREEN_TEXT_METHODS = frozenset(
         "swap_header",
         "mount_video_slot",
         "load_editorial_frame",
+        "load_diorama",
+        "add_hud_callout",
     }
 )
+
+CTL017_BOXED_CARD_CLASSES = frozenset({"GlassCard", "MetricStatCard", "CalloutBanner"})
+CTL017_MORPH_OR_UPDATER_FUNCS = frozenset(
+    {
+        "ReplacementTransform",
+        "Transform",
+        "TransformMatchingShapes",
+        "TransformMatchingTex",
+        "FadeTransform",
+        "morph_formula",
+        "always_redraw",
+        "add_updater",
+        "handoff",
+    }
+)
+CTL017_SIDE_ZONES = frozenset({"LEFT_ZONE", "RIGHT_ZONE"})
+CTL017_ACT_STINGER_RE = re.compile(r"^act\d*_?stinger", re.IGNORECASE)
+
+CTL018_MATH_CALLS = frozenset({"Formula", "MathTypst", "morph_formula", "SafeAxes"})
+CTL018_PLATE_MOTION_METHODS = frozenset(
+    {"dolly_to", "pan_to", "reveal_layer", "overlay_layer", "start_micro_drift"}
+)
+CTL018_SCENE_CAMERA_MOVE_METHODS = frozenset(
+    {"camera_push", "dolly_to", "pan_to", "camera_zoom_to"}
+)
+
+CTL019_ZOOM_METHODS = frozenset({"camera_push", "dolly_to", "camera_zoom_to"})
+
+CTL020_TEXT_FUNCS = frozenset(
+    {
+        "ProseText",
+        "Text",
+        "SafeTitle",
+        "HeaderBar",
+        "GlassCard",
+        "MetricStatCard",
+        "CalloutBanner",
+        "SafeBullets",
+        "SafeBraceLabel",
+        "EditorialFrame",
+    }
+)
+CTL020_TEXT_METHODS = frozenset(
+    {
+        "add_hud_callout",
+        "swap_header",
+        "load_editorial_frame",
+        "load_diorama",
+        "mount_video_slot",
+    }
+)
+CTL020_ASCII_OP_RE = re.compile(r"<->|<=|>=|!=|->|<-|=>")
 
 _SKIP_HELPER_NAMES = frozenset({"construct", "setup", "tear_down", "__init__"})
 _TAINT_PASSTHROUGH_FUNCS = frozenset(
@@ -872,7 +936,12 @@ def _extract_text_args_for_builtin(call: ast.Call, short: str | None) -> list[as
                 out.append(call.args[2])
             if (kw := _get_kwarg(call, "label")) is not None:
                 out.append(kw)
-        elif attr in ("load_editorial_frame", "mount_video_slot"):
+        elif attr == "add_hud_callout":
+            if len(call.args) >= 2:
+                out.append(call.args[1])
+            if (kw := _get_kwarg(call, "label")) is not None:
+                out.append(kw)
+        elif attr in ("load_editorial_frame", "load_diorama", "mount_video_slot"):
             for kw_name in (
                 "eyebrow",
                 "caption",
@@ -1135,6 +1204,87 @@ def _load_assets_from_index(
     return result
 
 
+def _load_asset_metadata(
+    assets_dir: Path,
+    raw_index: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Extract V5 producer/template/width_px/layer_count metadata for CTL017 & CTL018."""
+    result: dict[str, dict[str, Any]] = {}
+    entries = raw_index.get("assets", {})
+    items: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(entries, dict):
+        items = [(k, v) for k, v in entries.items() if isinstance(v, dict)]
+    elif isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, dict) and isinstance(entry.get("asset_id"), str):
+                items.append((entry["asset_id"], entry))
+
+    for asset_id, meta in items:
+        producer = meta.get("producer") if isinstance(meta.get("producer"), str) else ""
+        template = meta.get("template") if isinstance(meta.get("template"), str) else ""
+        width_px = meta.get("width_px") if isinstance(meta.get("width_px"), int) else 0
+        layer_count = 0
+        if isinstance(meta.get("layers"), dict):
+            layer_count = max(layer_count, len(meta["layers"]))
+        if isinstance(meta.get("layer_paths"), list):
+            layer_count = max(layer_count, len(meta["layer_paths"]))
+        if isinstance(meta.get("layer_count"), int):
+            layer_count = max(layer_count, int(meta["layer_count"]))
+
+        candidates: list[Path] = []
+        raw_anchors_path = meta.get("anchors_path")
+        if isinstance(raw_anchors_path, str):
+            p = Path(raw_anchors_path)
+            if p.is_absolute():
+                candidates.append(p)
+            else:
+                candidates.append(assets_dir / p.name)
+                if len(assets_dir.parents) > 2:
+                    candidates.append(assets_dir.parents[2] / p)
+        candidates.append(assets_dir / f"{asset_id}.anchors.json")
+        for cand in candidates:
+            if cand.is_file():
+                try:
+                    adata = json.loads(cand.read_text(encoding="utf-8"))
+                    if isinstance(adata, dict):
+                        if not producer and isinstance(adata.get("producer"), str):
+                            producer = adata["producer"]
+                        if not template and isinstance(adata.get("template"), str):
+                            template = adata["template"]
+                        cpx = adata.get("canvas_px")
+                        if isinstance(cpx, dict) and isinstance(cpx.get("width"), int):
+                            width_px = max(width_px, int(cpx["width"]))
+                        if isinstance(adata.get("layers"), dict):
+                            layer_count = max(layer_count, len(adata["layers"]))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    pass
+                break
+
+        result[asset_id] = {
+            "producer": producer,
+            "template": template,
+            "width_px": width_px,
+            "layer_count": layer_count,
+        }
+    return result
+
+
+def _resolve_scene_asset_meta(scene_path: Path | None) -> dict[str, dict[str, Any]]:
+    if scene_path is None:
+        return {}
+    assets_dir = scene_path.resolve().parent / "assets"
+    index_path = assets_dir / "asset_index.json"
+    if not index_path.is_file():
+        return {}
+    try:
+        raw_index = json.loads(index_path.read_text(encoding="utf-8"))
+        if isinstance(raw_index, dict):
+            return _load_asset_metadata(assets_dir, raw_index)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        pass
+    return {}
+
+
 # ---------------------------------------------------------------------------
 # AST Linter Visitor
 # ---------------------------------------------------------------------------
@@ -1148,6 +1298,7 @@ class _SceneLinter(ast.NodeVisitor):
         math_engine: str,
         manifest_data: dict[str, Any] | None,
         assets_data: dict[str, dict[str, set[str]]] | None,
+        asset_meta: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.source = source
         self.math_engine = math_engine
@@ -1169,6 +1320,7 @@ class _SceneLinter(ast.NodeVisitor):
         self.num_vars: dict[str, float] = {}
         self._in_loop_depth: int = 0
         self._current_fn_param_defaults: dict[str, ast.AST] = {}
+        self._assigned_call_target: dict[int, str] = {}
 
         # Intramodule pre-pass summaries (CTL014, CTL015, CTL016)
         self.func_filled: dict[str, tuple[Any, ...]] = {}
@@ -1181,24 +1333,59 @@ class _SceneLinter(ast.NodeVisitor):
         self.move_along_route_dots: set[str] = set()
         self.traced_path_calls: list[tuple[ast.Call, str | None]] = []
 
-        # Audio manifest context (CTL009)
+        # CTL017-CTL019 V5 motion & HUD hygiene state
+        self.boxed_card_calls: list[ast.Call] = []
+        self.swap_header_calls: list[ast.Call] = []
+        self.begin_beat_calls: int = 0
+        self.morph_or_updater_count: int = 0
+        self.fade_out_count: int = 0
+        self.editorial_side_zone_vars: dict[str, ast.Call] = {}
+        self.ctl017b_reported_calls: set[int] = set()
+        self.plate_records: list[tuple[ast.Call, str | None, bool, str | None]] = []
+        self.plate_motion_vars: set[str] = set()
+        self.chained_plate_motion_calls: set[int] = set()
+        self.scene_has_camera_push: bool = False
+        self.scene_has_any_plate_motion: bool = False
+        self.active_micro_drift: dict[str, ast.AST] = {}
+        self.active_camera_updater: ast.AST | None = None
+        self.math_active_in_beat: bool = False
+        self.unpinned_headers: set[str] = set()
+        self.swap_header_unpinned_var: str | None = None
+
+        # Audio manifest context (CTL009, CTL017, CTL018)
         self.manifest_beats: set[str] | None = None
         self.manifest_cues: set[str] | None = None
+        self.total_scene_duration_s: float | None = None
         self.referenced_cues: set[str] = set()
-        if isinstance(manifest_data, dict) and isinstance(manifest_data.get("beats"), list):
-            self.manifest_beats = set()
-            self.manifest_cues = set()
-            for beat in manifest_data["beats"]:
-                if isinstance(beat, dict):
-                    bid = beat.get("beat_id")
-                    if isinstance(bid, str):
-                        self.manifest_beats.add(bid)
-                    cues = beat.get("cues")
-                    if isinstance(cues, dict):
-                        self.manifest_cues.update(k for k in cues if isinstance(k, str))
+        if isinstance(manifest_data, dict):
+            raw_dur = manifest_data.get("total_scene_duration_s")
+            if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur > 0:
+                self.total_scene_duration_s = float(raw_dur)
+            if isinstance(manifest_data.get("beats"), list):
+                self.manifest_beats = set()
+                self.manifest_cues = set()
+                max_end = 0.0
+                for beat in manifest_data["beats"]:
+                    if isinstance(beat, dict):
+                        bid = beat.get("beat_id")
+                        if isinstance(bid, str):
+                            self.manifest_beats.add(bid)
+                        cues = beat.get("cues")
+                        if isinstance(cues, dict):
+                            self.manifest_cues.update(k for k in cues if isinstance(k, str))
+                        end_s = beat.get("timeline_end_s")
+                        if (
+                            isinstance(end_s, (int, float))
+                            and not isinstance(end_s, bool)
+                            and end_s > max_end
+                        ):
+                            max_end = float(end_s)
+                if self.total_scene_duration_s is None and max_end > 0.0:
+                    self.total_scene_duration_s = max_end
 
-        # Asset index context (CTL012)
+        # Asset index & V5 asset metadata context (CTL012, CTL017, CTL018)
         self.assets_data = assets_data
+        self.asset_meta = asset_meta or {}
 
     def _add(
         self,
@@ -1253,6 +1440,7 @@ class _SceneLinter(ast.NodeVisitor):
         if isinstance(node, ast.Call) and _short_call_name(node.func) in (
             "load_card",
             "load_editorial_frame",
+            "load_diorama",
         ):
             arg0 = node.args[0] if node.args else _get_kwarg(node, "asset_id")
             if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
@@ -1859,6 +2047,12 @@ class _SceneLinter(ast.NodeVisitor):
             "str_vars": dict(self.str_vars),
             "num_vars": dict(self.num_vars),
             "param_defaults": dict(self._current_fn_param_defaults),
+            "editorial_side_zone_vars": dict(self.editorial_side_zone_vars),
+            "active_micro_drift": dict(self.active_micro_drift),
+            "active_camera_updater": self.active_camera_updater,
+            "math_active_in_beat": self.math_active_in_beat,
+            "unpinned_headers": set(self.unpinned_headers),
+            "swap_header_unpinned_var": self.swap_header_unpinned_var,
         }
 
     def _restore_scope(self, saved: dict[str, Any]) -> None:
@@ -1905,6 +2099,19 @@ class _SceneLinter(ast.NodeVisitor):
             **{k: v for k, v in self.num_vars.items() if k.startswith("self.")},
         }
         self._current_fn_param_defaults = saved["param_defaults"]
+        self.editorial_side_zone_vars = {
+            **{
+                k: v
+                for k, v in saved["editorial_side_zone_vars"].items()
+                if not k.startswith("self.")
+            },
+            **{k: v for k, v in self.editorial_side_zone_vars.items() if k.startswith("self.")},
+        }
+        self.active_micro_drift = dict(saved["active_micro_drift"])
+        self.active_camera_updater = saved["active_camera_updater"]
+        self.math_active_in_beat = saved["math_active_in_beat"]
+        self.unpinned_headers = set(saved["unpinned_headers"])
+        self.swap_header_unpinned_var = saved["swap_header_unpinned_var"]
 
     def _clear_single_binding(self, key: str) -> None:
         self.image_vars.discard(key)
@@ -1919,9 +2126,17 @@ class _SceneLinter(ast.NodeVisitor):
         self.route_dot_vars.discard(key)
         self.str_vars.pop(key, None)
         self.num_vars.pop(key, None)
+        self.editorial_side_zone_vars.pop(key, None)
+        self.unpinned_headers.discard(key)
 
     def _visit_function_like(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         saved = self._snapshot_scope()
+        # Reset per-method flow tracking so sibling methods don't bleed drift/HUD state
+        self.active_micro_drift = {}
+        self.active_camera_updater = None
+        self.math_active_in_beat = False
+        self.unpinned_headers = set()
+        self.swap_header_unpinned_var = None
         _, _, vararg_name, param_defaults = _extract_fn_param_map(node, False)
         self._current_fn_param_defaults = param_defaults
         # Clear shadowed parameter names from inherited bindings and register numeric defaults
@@ -2193,6 +2408,8 @@ class _SceneLinter(ast.NodeVisitor):
             self.card_asset_map.pop(key, None)
 
         base, _ = _unwrap_transform_chain(value, self.num_vars)
+        if isinstance(base, ast.Call):
+            self._assigned_call_target[id(base)] = key
         if isinstance(base, ast.Call) and _short_call_name(base.func) == "VGroup":
             self.vgroup_vars.add(key)
             self.vgroup_len[key] = len(base.args)
@@ -2327,7 +2544,7 @@ class _SceneLinter(ast.NodeVisitor):
             )
         self.generic_visit(node)
 
-    # ---- Calls (CTL001..CTL016) -------------------------------------------
+    # ---- Calls (CTL001..CTL020) -------------------------------------------
 
     def visit_Call(self, node: ast.Call) -> None:
         short = _short_call_name(node.func)
@@ -2350,6 +2567,10 @@ class _SceneLinter(ast.NodeVisitor):
         self._check_ctl014_call(node, short)
         self._check_ctl015_call(node, short)
         self._check_ctl016_call(node, short)
+        self._check_ctl017_call(node, short)
+        self._check_ctl018_call(node, short, dotted)
+        self._check_ctl019_call(node, short, dotted)
+        self._check_ctl020_call(node, short)
 
         self.generic_visit(node)
 
@@ -2792,7 +3013,7 @@ class _SceneLinter(ast.NodeVisitor):
     def _check_ctl012_call(self, node: ast.Call, short: str | None) -> None:
         if self.assets_data is None:
             return
-        if short in ("load_card", "load_editorial_frame", "mount_video_slot"):
+        if short in ("load_card", "load_editorial_frame", "load_diorama", "mount_video_slot"):
             arg0 = node.args[0] if node.args else _get_kwarg(node, "asset_id")
             if (
                 isinstance(arg0, ast.Constant)
@@ -2957,6 +3178,303 @@ class _SceneLinter(ast.NodeVisitor):
                     )
                     break
 
+    def _resolve_zone_name(self, node: ast.AST | None) -> str | None:
+        if node is None:
+            return None
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value.strip()
+        return _short_call_name(node)
+
+    def _check_ctl017_call(self, node: ast.Call, short: str | None) -> None:
+        if short is None:
+            return
+
+        if short == "begin_beat":
+            self.begin_beat_calls += 1
+        elif short in CTL017_BOXED_CARD_CLASSES:
+            self.boxed_card_calls.append(node)
+        elif short == "swap_header":
+            self.swap_header_calls.append(node)
+        elif short in CTL017_MORPH_OR_UPDATER_FUNCS:
+            self.morph_or_updater_count += 1
+        elif short == "FadeOut":
+            self.fade_out_count += 1
+
+        # CTL017(a): Double-bezel guard on mount_video_slot
+        if short == "mount_video_slot":
+            arg0 = node.args[0] if node.args else _get_kwarg(node, "asset_id")
+            asset_id: str | None = None
+            if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
+                asset_id = arg0.value
+            elif arg0 is not None:
+                lits = _iter_string_literals(arg0, self.str_vars)
+                if len(lits) == 1:
+                    asset_id = lits[0]
+
+            bezel_kw = _get_kwarg(node, "bezel")
+            bezel_is_false = isinstance(bezel_kw, ast.Constant) and bezel_kw.value is False
+            zone_name = self._resolve_zone_name(_get_kwarg(node, "zone"))
+            is_full_bleed = zone_name == "FULL_BLEED"
+
+            meta = self.asset_meta.get(asset_id or "", {})
+            template = str(meta.get("template") or "")
+            producer = str(meta.get("producer") or "")
+            width_px = int(meta.get("width_px") or 0)
+
+            is_act_stinger = bool(
+                (asset_id and CTL017_ACT_STINGER_RE.search(asset_id))
+                or template.lower().startswith("act_stinger")
+            )
+            is_1920_html_motion = producer == "html_motion" and width_px >= 1920
+
+            if (is_act_stinger or is_1920_html_motion or is_full_bleed) and not bezel_is_false:
+                reason = (
+                    "zone=FULL_BLEED"
+                    if is_full_bleed
+                    else (
+                        f"act_stinger asset `{asset_id}`"
+                        if is_act_stinger
+                        else f"1920px html_motion clip `{asset_id}`"
+                    )
+                )
+                self._add(
+                    "CTL017",
+                    "ERROR",
+                    node,
+                    f"`mount_video_slot(...)` on {reason} requires explicit `bezel=False` to avoid double-bezel framing",
+                    "Pass `bezel=False, zone=FULL_BLEED` on full-bleed stingers and 1920px html_motion slots.",
+                )
+            return
+
+        # CTL017(b): Multi-layer editorial plate caged in LEFT_ZONE/RIGHT_ZONE via load_editorial_frame
+        if short == "load_editorial_frame":
+            arg0 = node.args[0] if node.args else _get_kwarg(node, "asset_id")
+            asset_id = (
+                arg0.value
+                if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str)
+                else None
+            )
+            zone_name = self._resolve_zone_name(_get_kwarg(node, "zone"))
+            if zone_name in CTL017_SIDE_ZONES:
+                assigned_key = self._assigned_call_target.get(id(node))
+                if assigned_key is not None:
+                    self.editorial_side_zone_vars[assigned_key] = node
+                layer_count = int(self.asset_meta.get(asset_id or "", {}).get("layer_count") or 0)
+                if layer_count >= 2:
+                    self.ctl017b_reported_calls.add(id(node))
+                    self._add(
+                        "CTL017",
+                        "ERROR",
+                        node,
+                        f"`load_editorial_frame({asset_id!r}, zone={zone_name})` cages a multi-layer ({layer_count}-layer) plate inside a side bezel",
+                        "Mount multi-layer editorial plates full-bleed via `self.load_diorama(...)` / `ParallaxDiorama`.",
+                    )
+            return
+
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "overlay_layer":
+            recv_key = self._binding_key(node.func.value)
+            if recv_key is not None and recv_key in self.editorial_side_zone_vars:
+                origin_call = self.editorial_side_zone_vars[recv_key]
+                if id(origin_call) not in self.ctl017b_reported_calls:
+                    self.ctl017b_reported_calls.add(id(origin_call))
+                    self._add(
+                        "CTL017",
+                        "ERROR",
+                        origin_call,
+                        f"Multi-layer plate `{recv_key}` (`.overlay_layer(...)`) mounted via `load_editorial_frame(..., zone=LEFT_ZONE/RIGHT_ZONE)`",
+                        "Use unboxed full-bleed `self.load_diorama(...)` / `ParallaxDiorama` instead of caging multi-layer plates in side zones.",
+                    )
+
+    def _check_ctl018_call(self, node: ast.Call, short: str | None, dotted: str) -> None:
+        if short is None:
+            return
+
+        # Beat boundary resets per-beat math flag (does NOT stop unstopped drift/camera updaters)
+        if short in BEAT_METHODS:
+            self.math_active_in_beat = False
+
+        # Record plate instantiations for CTL018(b)
+        if short in ("ParallaxDiorama", "load_diorama", "load_editorial_frame"):
+            assigned_key = self._assigned_call_target.get(id(node))
+            arg0 = node.args[0] if node.args else _get_kwarg(node, "asset_id")
+            asset_id = (
+                arg0.value
+                if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str)
+                else None
+            )
+            layer_count = int(self.asset_meta.get(asset_id or "", {}).get("layer_count") or 0)
+            is_diorama_or_multi = short in ("ParallaxDiorama", "load_diorama") or layer_count >= 2
+            self.plate_records.append((node, assigned_key, is_diorama_or_multi, asset_id))
+
+        # Track motion calls for CTL018(b)
+        if short in CTL018_SCENE_CAMERA_MOVE_METHODS:
+            recv = node.func.value if isinstance(node.func, ast.Attribute) else None
+            if recv is None or (isinstance(recv, ast.Name) and recv.id == "self"):
+                self.scene_has_camera_push = True
+                self.scene_has_any_plate_motion = True
+
+        if isinstance(node.func, ast.Attribute) and node.func.attr in CTL018_PLATE_MOTION_METHODS:
+            self.scene_has_any_plate_motion = True
+            recv_key = self._binding_key(node.func.value)
+            if recv_key is not None:
+                self.plate_motion_vars.add(recv_key)
+            elif isinstance(node.func.value, ast.Call):
+                self.chained_plate_motion_calls.add(id(node.func.value))
+
+        # CTL018(a): Micro-drift & camera-frame updater scope guard (NEVER during math beats)
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "start_micro_drift":
+            recv_key = self._binding_key(node.func.value) or "<drift>"
+            self.active_micro_drift[recv_key] = node
+            if self.math_active_in_beat:
+                self._add(
+                    "CTL018",
+                    "ERROR",
+                    node,
+                    "`start_micro_drift()` started during a math/axes beat risks Cairo subpixel shimmer on equations",
+                    "Restrict `start_micro_drift()` strictly to diorama beats and call `.stop_micro_drift()` before math.",
+                )
+            return
+
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "stop_micro_drift":
+            recv_key = self._binding_key(node.func.value)
+            if recv_key is not None:
+                self.active_micro_drift.pop(recv_key, None)
+            else:
+                self.active_micro_drift.clear()
+            return
+
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "add_updater":
+            if dotted.endswith("camera.frame.add_updater"):
+                self.active_camera_updater = node
+                if self.math_active_in_beat:
+                    self._add(
+                        "CTL018",
+                        "ERROR",
+                        node,
+                        "Continuous `camera.frame.add_updater(...)` active during a math/axes beat",
+                        "Remove camera-frame continuous updaters before rendering `Formula`/`MathTypst`/`SafeAxes`.",
+                    )
+            return
+
+        if isinstance(node.func, ast.Attribute) and node.func.attr in (
+            "clear_updaters",
+            "remove_updater",
+        ):
+            if dotted.endswith(("camera.frame.clear_updaters", "camera.frame.remove_updater")):
+                self.active_camera_updater = None
+            else:
+                recv_key = self._binding_key(node.func.value)
+                if recv_key is not None:
+                    self.active_micro_drift.pop(recv_key, None)
+            return
+
+        if short in CTL018_MATH_CALLS:
+            self.math_active_in_beat = True
+            if self.active_micro_drift:
+                self._add(
+                    "CTL018",
+                    "ERROR",
+                    node,
+                    f"`{short}(...)` invoked while `start_micro_drift()` is still active (missing `.stop_micro_drift()`)",
+                    "Call `.stop_micro_drift()` on the diorama before any `Formula`/`MathTypst`/`morph_formula`/`SafeAxes` beat.",
+                )
+            if self.active_camera_updater is not None:
+                self._add(
+                    "CTL018",
+                    "ERROR",
+                    node,
+                    f"`{short}(...)` invoked while continuous `camera.frame.add_updater(...)` is active",
+                    "Call `self.camera.frame.clear_updaters()` before math derivation beats.",
+                )
+
+    def _check_ctl019_call(self, node: ast.Call, short: str | None, dotted: str) -> None:
+        if short is None:
+            return
+
+        if short == "HeaderBar":
+            pin_kw = _get_kwarg(node, "hud_pinned")
+            if isinstance(pin_kw, ast.Constant) and pin_kw.value is False:
+                assigned_key = self._assigned_call_target.get(id(node))
+                self.unpinned_headers.add(assigned_key or "<headerbar_unpinned>")
+            return
+
+        if short == "swap_header":
+            pin_kw = _get_kwarg(node, "hud_pinned")
+            assigned_key = self._assigned_call_target.get(id(node))
+            if isinstance(pin_kw, ast.Constant) and pin_kw.value is False:
+                self.unpinned_headers.add("<swap_header>")
+                if assigned_key is not None:
+                    self.unpinned_headers.add(assigned_key)
+                    self.swap_header_unpinned_var = assigned_key
+            else:
+                # Swapping to a pinned header replaces the prior swap_header
+                self.unpinned_headers.discard("<swap_header>")
+                if self.swap_header_unpinned_var is not None:
+                    self.unpinned_headers.discard(self.swap_header_unpinned_var)
+                    self.swap_header_unpinned_var = None
+            return
+
+        if short == "hide_header":
+            self.unpinned_headers.clear()
+            self.swap_header_unpinned_var = None
+            return
+
+        if short in ("FadeOut", "exit_mob", "remove"):
+            targets: list[ast.AST] = list(node.args)
+            if (mob_kw := _get_kwarg(node, "mobject")) is not None:
+                targets.append(mob_kw)
+            for tgt in targets:
+                tkey = self._binding_key(tgt)
+                if tkey is not None and tkey in self.unpinned_headers:
+                    self.unpinned_headers.discard(tkey)
+                    if tkey == self.swap_header_unpinned_var:
+                        self.unpinned_headers.discard("<swap_header>")
+                        self.swap_header_unpinned_var = None
+            return
+
+        is_zoom_call = short in CTL019_ZOOM_METHODS
+        is_frame_width_zoom = (
+            isinstance(node.func, ast.Attribute)
+            and "camera.frame.animate" in dotted
+            and (
+                (node.func.attr == "set" and _get_kwarg(node, "width") is not None)
+                or node.func.attr == "set_width"
+            )
+        )
+        if (is_zoom_call or is_frame_width_zoom) and self.unpinned_headers:
+            zoom_label = f"{dotted}(...)" if dotted else f"{short}(...)"
+            self._add(
+                "CTL019",
+                "ERROR",
+                node,
+                f"Camera zoom `{zoom_label}` while unpinned `HeaderBar(..., hud_pinned=False)` is active risks clipping header outside SAFE_FRAME",
+                "Keep default `hud_pinned=True` on `HeaderBar`/`swap_header`, or call `self.hide_header()` / `FadeOut(header)` before zooming.",
+            )
+
+    def _check_ctl020_call(self, node: ast.Call, short: str | None) -> None:
+        if short is None:
+            return
+        is_target_func = short in CTL020_TEXT_FUNCS
+        is_target_method = (
+            isinstance(node.func, ast.Attribute) and node.func.attr in CTL020_TEXT_METHODS
+        )
+        if not (is_target_func or is_target_method):
+            return
+
+        candidate_args = _extract_text_args_for_builtin(node, short)
+        for arg_node in candidate_args:
+            for text in _iter_string_literals(arg_node, self.str_vars):
+                m = CTL020_ASCII_OP_RE.search(text)
+                if m:
+                    self._add(
+                        "CTL020",
+                        "ERROR",
+                        arg_node,
+                        f"Raw ASCII comparison/arrow token `{m.group(0)}` in display text `{short}(...)` renders poorly in prose typography",
+                        'Replace with Unicode `≤`, `≥`, `≠`, `→`, `←`, `↔`, `⇒` (`font="Inter"` or `Formula(...)`).',
+                    )
+                    break
+
     def finalize(self) -> None:
         if self.manifest_cues is not None:
             for cue in sorted(self.manifest_cues - self.referenced_cues):
@@ -2982,6 +3500,106 @@ class _SceneLinter(ast.NodeVisitor):
                     "Use `route, dot, anim = card.trace_route(edge_id, ...)` from `lecture_kit` for exact 90° corners and pixel-locked arc-length dot sync.",
                 )
 
+        # CTL017(c): Boxed cards > 5/min (manifest duration) & swap_header > 1 per 2.5 beats
+        if (
+            self.total_scene_duration_s is not None
+            and self.total_scene_duration_s > 0.0
+            and self.boxed_card_calls
+        ):
+            duration_min = self.total_scene_duration_s / 60.0
+            cards_per_min = len(self.boxed_card_calls) / duration_min
+            if cards_per_min > 5.0 + 1e-9:
+                self._add(
+                    "CTL017",
+                    "ERROR",
+                    self.boxed_card_calls[-1],
+                    f"Boxed card density is {cards_per_min:.1f}/min ({len(self.boxed_card_calls)} cards in {self.total_scene_duration_s:.1f}s > 5.0/min cap)",
+                    "Replace stacked `GlassCard`/`MetricStatCard`/`CalloutBanner` walls with unboxed `ParallaxDiorama` callouts, visual morphs, or `WebScene`.",
+                )
+
+        beat_count = len(self.manifest_beats) if self.manifest_beats else self.begin_beat_calls
+        if (
+            beat_count > 0
+            and len(self.swap_header_calls) >= 2
+            and len(self.swap_header_calls) > (beat_count / 2.5) + 1e-9
+        ):
+            self._add(
+                "CTL017",
+                "ERROR",
+                self.swap_header_calls[-1],
+                f"`swap_header()` called {len(self.swap_header_calls)} times across {beat_count} beat(s) (exceeds 1 per 2.5 beats cap)",
+                "Keep one persistent HUD `HeaderBar` across related beats or use `self.hide_header()` on full-bleed cinema shots.",
+            )
+
+        # CTL017(d): Advisory morph/updater hygiene (> 60s w/ 0 transforms OR FadeOut:morph > 12:1)
+        emitted_ctl017d = False
+        if (
+            self.total_scene_duration_s is not None
+            and self.total_scene_duration_s > 60.0
+            and self.morph_or_updater_count == 0
+        ):
+            emitted_ctl017d = True
+            self.diagnostics.append(
+                LintDiagnostic(
+                    rule_id="CTL017",
+                    severity="WARNING",
+                    line=1,
+                    col=0,
+                    message=f"Long Manim scene ({self.total_scene_duration_s:.1f}s > 60.0s) has 0 transforms/updaters",
+                    hint="Use `ReplacementTransform`, `TransformMatchingShapes`, `morph_formula`, `always_redraw`, or `stage.handoff` for continuous visual threads.",
+                )
+            )
+        if not emitted_ctl017d and (
+            (
+                self.morph_or_updater_count > 0
+                and self.fade_out_count > 12 * self.morph_or_updater_count
+            )
+            or (self.morph_or_updater_count == 0 and self.fade_out_count > 12)
+        ):
+            ratio_desc = (
+                f"{self.fade_out_count}:{self.morph_or_updater_count}"
+                f" ({self.fade_out_count / self.morph_or_updater_count:.1f}:1)"
+                if self.morph_or_updater_count > 0
+                else f"{self.fade_out_count}:0"
+            )
+            self.diagnostics.append(
+                LintDiagnostic(
+                    rule_id="CTL017",
+                    severity="WARNING",
+                    line=1,
+                    col=0,
+                    message=f"`FadeOut`-to-morph ratio {ratio_desc} exceeds 12:1 cap",
+                    hint="Replace full-stage `FadeOut` clears with object-permanence transforms (`stage.handoff`, `stage.dock`, `ReplacementTransform`, `morph_formula`).",
+                )
+            )
+
+        # CTL018(b): Static diorama / long-scene editorial plate warning
+        for call_node, var_key, is_diorama_or_multi, asset_id in self.plate_records:
+            if is_diorama_or_multi:
+                subject = True
+            elif self.total_scene_duration_s is not None:
+                subject = self.total_scene_duration_s >= 15.0
+            else:
+                subject = beat_count >= 2
+            if not subject:
+                continue
+
+            is_animated = (
+                id(call_node) in self.chained_plate_motion_calls
+                or (var_key is not None and var_key in self.plate_motion_vars)
+                or self.scene_has_camera_push
+                or (var_key is None and self.scene_has_any_plate_motion)
+            )
+            if not is_animated:
+                label = f"`{asset_id}`" if asset_id else "plate"
+                self._add(
+                    "CTL018",
+                    "WARNING",
+                    call_node,
+                    f"Static {label} has zero camera moves (`dolly_to`/`pan_to`/`camera_push`), zero `reveal_layer`/`overlay_layer`, and zero `start_micro_drift()`",
+                    "Choreograph diorama/editorial plates with `dolly_to()`, `pan_to()`, `reveal_layer()`, `camera_push()`, or bounded `start_micro_drift()`.",
+                )
+
 
 # ---------------------------------------------------------------------------
 # Public Linting Functions
@@ -2995,7 +3613,7 @@ def lint_source(
     audio_manifest: str | Path | None = None,
     math_engine: str | None = None,
 ) -> LintReport:
-    """Lint Python scene source text against AST rules ``CTL001``–``CTL016``."""
+    """Lint Python scene source text against AST rules ``CTL001``–``CTL020``."""
     resolved_engine = math_engine or os.environ.get("CTL_MATH_ENGINE", "typst")
     report = LintReport(path=str(path), math_engine=resolved_engine)
     try:
@@ -3010,12 +3628,14 @@ def lint_source(
     scene_path = Path(path) if str(path) != "<memory>" else None
     manifest_path = Path(audio_manifest) if audio_manifest is not None else None
     manifest_data, assets_data = _resolve_scene_context(scene_path, manifest_path)
+    asset_meta = _resolve_scene_asset_meta(scene_path)
 
     visitor = _SceneLinter(
         source,
         math_engine=resolved_engine,
         manifest_data=manifest_data,
         assets_data=assets_data,
+        asset_meta=asset_meta,
     )
     visitor.preanalyze(tree)
     visitor.visit(tree)
@@ -3047,6 +3667,23 @@ def lint_file(
 # ---------------------------------------------------------------------------
 # Antigravity PostToolUse Hook Handler (`--hook`)
 # ---------------------------------------------------------------------------
+
+
+def _load_lint_web_scene_module() -> Any:
+    """Load sibling ``lint_web_scene.py`` via stdlib ``importlib.util`` (zero non-stdlib imports)."""
+    existing = sys.modules.get("lint_web_scene")
+    if existing is not None:
+        return existing
+    web_linter_path = Path(__file__).resolve().with_name("lint_web_scene.py")
+    if not web_linter_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("lint_web_scene", web_linter_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["lint_web_scene"] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _extract_hook_target_path(payload: dict[str, Any]) -> tuple[Path | None, str]:
@@ -3085,6 +3722,8 @@ def _extract_hook_target_path(payload: dict[str, Any]) -> tuple[Path | None, str
 def handle_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Process one Antigravity ``PostToolUse`` stdin JSON payload.
 
+    Matches both ``04_scenes/<scene_id>/scene.py`` (`CTL001`–`CTL020`) and
+    ``04_scenes/<scene_id>/scene.html`` (`WCTL001`–`WCTL008` via sibling ``lint_web_scene.py``).
     Returns ``{}`` on fast-exit, non-scene files, or ``error_count == 0``, and
     returns ``{"overwriteResult": "..."}`` (single key only) when ``error_count >= 1``.
     """
@@ -3094,13 +3733,25 @@ def handle_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
         return {}
 
     resolved_path, norm_path = _extract_hook_target_path(payload)
-    if resolved_path is None or not SCENE_PATH_RE.search(norm_path):
+    if resolved_path is None:
+        return {}
+    is_py_scene = bool(SCENE_PATH_RE.search(norm_path))
+    is_web_scene = bool(WEB_SCENE_PATH_RE.search(norm_path))
+    if not (is_py_scene or is_web_scene):
         return {}
     if not resolved_path.is_file():
         return {}
 
+    linter_tag = "lint_scene.py"
     try:
-        report = lint_file(resolved_path)
+        if is_web_scene:
+            web_mod = _load_lint_web_scene_module()
+            if web_mod is None:
+                return {}
+            report = web_mod.lint_web_file(resolved_path)
+            linter_tag = "lint_web_scene.py"
+        else:
+            report = lint_file(resolved_path)
     except (OSError, UnicodeDecodeError):
         return {}
     if report.error_count == 0:
@@ -3117,7 +3768,7 @@ def handle_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
     lines: list[str] = [f"Saved {display_path}.", ""]
     if report.syntax_error:
-        lines.append("[lint_scene.py] SYNTAX ERROR — fix before rendering:")
+        lines.append(f"[{linter_tag}] SYNTAX ERROR — fix before rendering:")
         lines.append(f"- {report.syntax_error}")
     else:
         err_word = "ERROR" if report.error_count == 1 else "ERRORS"
@@ -3127,7 +3778,7 @@ def handle_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
             else ""
         )
         lines.append(
-            f"[lint_scene.py] {report.error_count} {err_word}{warn_suffix} — fix before rendering:"
+            f"[{linter_tag}] {report.error_count} {err_word}{warn_suffix} — fix before rendering:"
         )
         for diag in report.diagnostics:
             prefix = "[WARN] " if diag.severity == "WARNING" else ""
@@ -3159,7 +3810,7 @@ def run_hook() -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lint_scene.py",
-        description="Stdlib-only AST linter for ManimCE v0.22.1 lecture scenes (CTL001-CTL016).",
+        description="Stdlib-only AST linter for ManimCE v0.22.1 lecture scenes (CTL001-CTL020).",
     )
     parser.add_argument(
         "scene_path",

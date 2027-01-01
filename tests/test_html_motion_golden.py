@@ -277,8 +277,9 @@ def test_html_motion_animated_code_diff_golden_code_and_rubric(
 
 
 def test_html_motion_duration_guardrail_rejects_out_of_bounds(tmp_path: Path) -> None:
+    assert ra.MOTION_MAX_DURATION_S == 45.0
     assets_dir = tmp_path / "04_scenes" / "scene_01_guard" / "assets"
-    for bad_dur in (12.0, 0.2):
+    for bad_dur in (60.0, 0.2):
         bad_spec = {
             "asset_id": f"bad_dur_{str(bad_dur).replace('.', '_')}",
             "producer": "html_motion",
@@ -291,6 +292,39 @@ def test_html_motion_duration_guardrail_rejects_out_of_bounds(tmp_path: Path) ->
                 assets_dir=assets_dir,
                 workspace_dir=tmp_path,
             )
+
+    # Lifted V5 ceiling: 12.0s and 45.0s html_motion clips succeed cleanly
+    renderer = ra.PlaywrightCardRenderer()
+    try:
+        for ok_dur, fps in ((12.0, 2), (45.0, 1)):
+            ok_spec = {
+                "asset_id": f"ok_dur_{int(ok_dur)}s",
+                "producer": "html_motion",
+                "template": "act_stinger",
+                "width_px": 640,
+                "dpr": 1,
+                "expected_anchors": ["stinger_card", "stinger_title"],
+                "spec": {
+                    "title": f"Valid {int(ok_dur)}s Slot",
+                    "duration_s": ok_dur,
+                    "fps": fps,
+                    "width_px": 640,
+                    "height_px": 360,
+                },
+            }
+            rec, manifest, cached = ra.compile_asset(
+                ok_spec,
+                assets_dir=assets_dir,
+                workspace_dir=tmp_path,
+                card_renderer=renderer,
+            )
+            assert cached is False
+            assert rec.mp4_path is not None
+            assert (tmp_path / rec.mp4_path).is_file()
+            assert manifest.duration_s == pytest.approx(ok_dur)
+            assert manifest.frame_count == int(ok_dur * fps)
+    finally:
+        renderer.close()
 
 
 def test_render_workspace_assets_motion_only_scene_activates_playwright(

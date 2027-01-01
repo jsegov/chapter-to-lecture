@@ -1,0 +1,213 @@
+{% extends "_base_web_scene.html" %}
+{% block archetype %}act_stinger_v2{% endblock %}
+{% block uses_webgl %}false{% endblock %}
+
+{% block extra_css %}
+  .stinger-v2-glow {
+    position: absolute;
+    left: 50%;
+    top: 45%;
+    width: 1220px;
+    height: 600px;
+    border-radius: 50%;
+    background: radial-gradient(ellipse at center, var(--ctl-accent) 0%, transparent 70%);
+    filter: blur(84px);
+    transform: translate(-50%, -50%) scale(0.92);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .stinger-v2-wrap {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 0 76px;
+    gap: 32px;
+  }
+
+  .stinger-v2-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 16px;
+    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.20em;
+    text-transform: uppercase;
+    color: var(--ctl-accent);
+    opacity: 0;
+  }
+
+  .stinger-v2-rule {
+    width: 100%;
+    max-width: 1260px;
+    height: 2px;
+    background: linear-gradient(90deg, var(--ctl-accent) 0%, rgba(255, 255, 255, 0.45) 42%, transparent 100%);
+    transform-origin: left center;
+    transform: scaleX(0);
+    box-shadow: 0 0 20px var(--ctl-accent);
+  }
+
+  .stinger-v2-title {
+    font-family: var(--ctl-font-serif, 'CMU Serif', serif);
+    font-size: 76px;
+    font-weight: 700;
+    line-height: 1.14;
+    letter-spacing: -0.015em;
+    color: var(--ctl-text-primary, #F0F6FC);
+    max-width: 1520px;
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 20px;
+    row-gap: 10px;
+  }
+
+  .stinger-v2-word {
+    display: inline-block;
+    opacity: 0;
+    transform: translateY(28px);
+  }
+
+  .stinger-v2-subtitle {
+    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-size: 30px;
+    font-weight: 400;
+    line-height: 1.44;
+    color: var(--ctl-text-muted, #9BA3B0);
+    max-width: 1240px;
+    opacity: 0;
+    transform: translateY(20px);
+  }
+
+  .stinger-v2-exit {
+    position: absolute;
+    inset: 0;
+    background: var(--ctl-bg-edge, #030509);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 25;
+  }
+{% endblock %}
+
+{% block stage_backdrop %}
+  <div class="stinger-v2-glow" id="stinger-v2-glow" aria-hidden="true"></div>
+{% endblock %}
+
+{% block content %}
+  <div class="stinger-v2-wrap">
+    <div class="stinger-v2-kicker" id="stinger-v2-kicker" data-no-overlap="true" data-anchor="act_kicker">
+      {% if icon is defined and icon is callable %}
+        {{ icon(spec.icon | default('sparkles'), color=spec.accent_hex | default(spec.accent_color | default('#58C4DD')), size=30, stroke_width=2.0) }}
+      {% endif %}
+      <span id="stinger-v2-kicker-text">{{ spec.act_label | default(spec.kicker | default('ACT')) }}</span>
+    </div>
+
+    <div class="stinger-v2-rule" id="stinger-v2-rule" data-anchor="accent_rule"></div>
+
+    <h1 class="stinger-v2-title" id="stinger-v2-title" data-no-overlap="true" data-anchor="stinger_title"></h1>
+
+    <p class="stinger-v2-subtitle" id="stinger-v2-subtitle" data-no-overlap="true" data-anchor="stinger_subtitle"></p>
+  </div>
+{% endblock %}
+
+{% block stage_overlay %}
+  <div class="stinger-v2-exit" id="stinger-v2-exit" aria-hidden="true"></div>
+{% endblock %}
+
+{% block scene_script %}
+<script>
+  (function () {
+    var ctl = window.ctl || window.WebLectureKit;
+    var cfg = window.__ctlSceneData();
+    var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 2.4);
+
+    var glowEl = document.getElementById('stinger-v2-glow');
+    var kickerEl = document.getElementById('stinger-v2-kicker');
+    var kickerTextEl = document.getElementById('stinger-v2-kicker-text');
+    var ruleEl = document.getElementById('stinger-v2-rule');
+    var titleEl = document.getElementById('stinger-v2-title');
+    var subtitleEl = document.getElementById('stinger-v2-subtitle');
+    var exitEl = document.getElementById('stinger-v2-exit');
+
+    var kickerStr = String(cfg.act_label || cfg.kicker || 'ACT OPENER');
+    var titleStr = String(cfg.title || 'Kinetic Statement');
+    var subtitleStr = String(cfg.subtitle || '');
+
+    if (kickerTextEl) kickerTextEl.textContent = kickerStr;
+    if (subtitleStr) {
+      subtitleEl.textContent = subtitleStr;
+    } else {
+      subtitleEl.style.display = 'none';
+      subtitleEl.removeAttribute('data-anchor');
+      subtitleEl.removeAttribute('data-no-overlap');
+    }
+
+    // Build word-locked typography spans (preferring ASR words[] timings when present)
+    var words = titleStr.trim().split(/\s+/).filter(Boolean);
+    var wordItems = [];
+    var spanStart = DURATION * 0.14;
+    var spanEnd = DURATION * 0.56;
+    for (var i = 0; i < words.length; i++) {
+      var wSpan = document.createElement('span');
+      wSpan.className = 'stinger-v2-word';
+      wSpan.textContent = words[i];
+      titleEl.appendChild(wSpan);
+
+      var fallbackAt = words.length > 1
+        ? ctl.lerp(spanStart, spanEnd, i / (words.length - 1))
+        : spanStart;
+      var lockedAt = ctl.wordTime(words[i], { fallbackS: fallbackAt });
+      wordItems.push({
+        el: wSpan,
+        at: ctl.clamp(lockedAt, 0.0, Math.max(0.1, DURATION - 0.35)),
+      });
+    }
+
+    ctl.sfx('whoosh_in', 0.04, -2.0);
+    if (wordItems.length > 0) {
+      ctl.sfx('lock_click', wordItems[wordItems.length - 1].at, -2.5);
+    }
+
+    window.__ctlSceneTick = function (tSeconds) {
+      var t = ctl.clamp(Number(tSeconds) || 0, 0, DURATION);
+      var exitStart = Math.max(DURATION * 0.72, DURATION - 0.32);
+      var pExit = ctl.progress(t, exitStart, DURATION, 'in_cubic');
+
+      var pGlow = ctl.progress(t, 0.04, DURATION * 0.45, 'out_cubic');
+      glowEl.style.opacity = String((0.18 * pGlow * (1 - pExit)).toFixed(4));
+      glowEl.style.transform = 'translate(-50%, -50%) scale(' + (0.92 + 0.14 * pGlow).toFixed(4) + ')';
+
+      var pKicker = ctl.progress(t, 0.02, Math.min(0.38, DURATION * 0.28), 'out_cubic');
+      kickerEl.style.opacity = String(pKicker.toFixed(4));
+      kickerEl.style.transform = 'translateY(' + ((1 - pKicker) * 18).toFixed(2) + 'px)';
+
+      var pRule = ctl.progress(t, 0.06, Math.min(0.52, DURATION * 0.36), 'out_expo');
+      ruleEl.style.transform = 'scaleX(' + pRule.toFixed(4) + ')';
+
+      for (var j = 0; j < wordItems.length; j++) {
+        var wi = wordItems[j];
+        var pW = ctl.progress(t, wi.at, wi.at + 0.26, 'out_cubic');
+        wi.el.style.opacity = String(pW.toFixed(4));
+        wi.el.style.transform = 'translateY(' + ((1 - pW) * 28).toFixed(2) + 'px)';
+      }
+
+      if (subtitleStr) {
+        var subStart = Math.min(DURATION * 0.50, (wordItems.length ? wordItems[wordItems.length - 1].at + 0.12 : DURATION * 0.35));
+        var pSub = ctl.progress(t, subStart, subStart + 0.34, 'out_cubic');
+        subtitleEl.style.opacity = String(pSub.toFixed(4));
+        subtitleEl.style.transform = 'translateY(' + ((1 - pSub) * 20).toFixed(2) + 'px)';
+      }
+
+      exitEl.style.opacity = String(pExit.toFixed(4));
+      return true;
+    };
+
+    window.__ctlSetTime = window.__ctlSceneTick;
+    window.__ctlSceneTick(0);
+  })();
+</script>
+{% endblock %}

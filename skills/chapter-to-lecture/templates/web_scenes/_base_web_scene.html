@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+{% set w_px = width_px | default(1920) %}
+{% set h_px = height_px | default(1080) %}
+{% set is_portrait = (h_px > w_px) %}
+{% set accent = spec.accent_hex | default(spec.accent_color | default('#58C4DD')) %}
+{% set dur_s = spec.duration_s | default(4.0) %}
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="stylesheet" href="https://ctl.local/tokens.css" />
+{% block vendor_styles %}{% endblock %}
+<style>
+  @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunrm.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunbx.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunti.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunbi.ttf') format('truetype'); font-weight: 700; font-style: italic; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+
+  :root {
+    --ctl-vp-w: {{ w_px }}px;
+    --ctl-vp-h: {{ h_px }}px;
+    --ctl-stage-w: {% if is_portrait %}1080px{% else %}1920px{% endif %};
+    --ctl-stage-h: {% if is_portrait %}1920px{% else %}1080px{% endif %};
+    --ctl-scale: {% if is_portrait %}{{ '%.6f' | format([w_px / 1080.0, h_px / 1920.0] | min) }}{% else %}{{ '%.6f' | format([w_px / 1920.0, h_px / 1080.0] | min) }}{% endif %};
+    --ctl-accent: {{ accent }};
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: var(--ctl-vp-w);
+    height: var(--ctl-vp-h);
+    overflow: hidden;
+    background: var(--ctl-bg-void, #06090F);
+    color: var(--ctl-text-primary, #F0F6FC);
+    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  #scene-root {
+    position: relative;
+    width: var(--ctl-vp-w);
+    height: var(--ctl-vp-h);
+    overflow: hidden;
+    background: var(--ctl-bg-void, #06090F);
+  }
+
+  .ctl-stage {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: var(--ctl-stage-w);
+    height: var(--ctl-stage-h);
+    transform-origin: top left;
+    transform: scale(var(--ctl-scale));
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse 68% 62% at 50% 44%, var(--ctl-bg-center, #0B111C) 0%, var(--ctl-bg-void, #06090F) 58%, var(--ctl-bg-edge, #030509) 100%);
+  }
+
+  .ctl-dot-grid {
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(rgba(221, 221, 221, 0.035) 1.5px, transparent 1.5px);
+    background-size: 48px 48px;
+    background-position: 24px 24px;
+    -webkit-mask-image: radial-gradient(ellipse 72% 64% at 50% 46%, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.0) 86%);
+    mask-image: radial-gradient(ellipse 72% 64% at 50% 46%, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.0) 86%);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .ctl-safe-layer {
+    position: absolute;
+    left: var(--ctl-safe-x, 69px);
+    top: var(--ctl-safe-y, 61px);
+    width: var(--ctl-safe-w, 1782px);
+    height: var(--ctl-safe-h, 864px);
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+  }
+
+  #scene-root[data-aspect="portrait"] .ctl-safe-layer {
+    left: 64px;
+    top: 120px;
+    width: 952px;
+    height: 1460px;
+  }
+
+  .ctl-hud-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    min-height: 76px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid rgba(48, 54, 61, 0.85);
+    flex-shrink: 0;
+  }
+
+  .ctl-hud-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .ctl-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ctl-accent);
+  }
+
+  .ctl-title {
+    font-family: var(--ctl-font-serif, 'CMU Serif', serif);
+    font-size: 42px;
+    font-weight: 700;
+    line-height: 1.12;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .ctl-body {
+    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-size: 24px;
+    line-height: 1.42;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .ctl-mono {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    line-height: 1.45;
+  }
+
+  .ctl-panel {
+    background: linear-gradient(180deg, var(--ctl-card-bg-top, #131924) 0%, var(--ctl-card-bg-bottom, #0B0F17) 100%);
+    border: 1.5px solid var(--ctl-card-border, #30363D);
+    border-radius: 16px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  .ctl-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 18px;
+    border-radius: 999px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .ctl-icon {
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .ctl-interactive-bar {
+    display: none;
+    align-items: center;
+    gap: 20px;
+    padding: 12px 20px;
+    border-radius: 12px;
+    background: var(--ctl-card-bg-elevated, #161B22);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    margin-top: 12px;
+  }
+
+  body[data-mode="interactive"] .ctl-interactive-bar {
+    display: flex;
+  }
+
+  {% block extra_css %}{% endblock %}
+</style>
+</head>
+<body data-mode="render">
+  <div
+    id="scene-root"
+    data-archetype="{% block archetype %}base_web_scene{% endblock %}"
+    data-webgl="{% block uses_webgl %}false{% endblock %}"
+    data-aspect="{% if is_portrait %}portrait{% else %}landscape{% endif %}"
+  >
+    <div class="ctl-stage" id="ctl-stage">
+      <div class="ctl-dot-grid" aria-hidden="true"></div>
+      {% block stage_backdrop %}{% endblock %}
+      <div class="ctl-safe-layer" id="ctl-safe-layer">
+        {% block content %}{% endblock %}
+      </div>
+      {% block stage_overlay %}{% endblock %}
+    </div>
+  </div>
+
+  <script src="https://ctl.local/vendor/ctl/web_lecture_kit.js"></script>
+  {% block vendor_scripts %}{% endblock %}
+  <script>
+    (function () {
+      var ctl = window.ctl || window.WebLectureKit;
+      if (document.body && ctl && typeof ctl.mode === "function") {
+        document.body.setAttribute("data-mode", ctl.mode());
+      }
+      window.__ctlSpecFallback = {{ spec | tojson }};
+      window.__ctlDefaultDuration = Math.max(0.5, Number({{ dur_s | tojson }}) || 4.0);
+      window.__ctlSceneData = function () {
+        var injected = ctl && typeof ctl.data === "function" ? ctl.data() : {};
+        var merged = {};
+        var fb = window.__ctlSpecFallback || {};
+        var fbKeys = Object.keys(fb);
+        for (var i = 0; i < fbKeys.length; i++) {
+          merged[fbKeys[i]] = fb[fbKeys[i]];
+        }
+        var inKeys = Object.keys(injected || {});
+        for (var j = 0; j < inKeys.length; j++) {
+          merged[inKeys[j]] = injected[inKeys[j]];
+        }
+        return merged;
+      };
+      window.__ctlSetTime = function (tSeconds) {
+        var t = Number(tSeconds) || 0;
+        if (typeof window.__ctlSceneTick === "function") {
+          return window.__ctlSceneTick(t);
+        }
+        if (window.__ctlWidget && typeof window.__ctlWidget.setTime === "function") {
+          return window.__ctlWidget.setTime(t, window.__ctlSceneData(), ctl ? ctl.anchors() : {});
+        }
+        return true;
+      };
+    })();
+  </script>
+  {% block scene_script %}{% endblock %}
+</body>
+</html>

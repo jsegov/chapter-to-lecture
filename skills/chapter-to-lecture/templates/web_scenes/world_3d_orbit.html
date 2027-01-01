@@ -1,0 +1,478 @@
+{% extends "_base_web_scene.html" %}
+{% block archetype %}world_3d_orbit{% endblock %}
+{% block uses_webgl %}true{% endblock %}
+
+{% block extra_css %}
+  #world-canvas {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    display: block;
+    z-index: 2;
+  }
+
+  .world-vignette {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    pointer-events: none;
+    background: radial-gradient(ellipse 76% 68% at 50% 48%, rgba(6, 9, 15, 0.0) 42%, rgba(3, 5, 9, 0.72) 100%);
+  }
+
+  .world-hud-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    width: 100%;
+  }
+
+  .world-title-card {
+    max-width: 980px;
+    padding: 16px 24px;
+    border-radius: 14px;
+    background: rgba(11, 15, 23, 0.84);
+    border: 1px solid rgba(48, 54, 61, 0.90);
+  }
+
+  .world-metric-card {
+    padding: 14px 22px;
+    border-radius: 14px;
+    background: rgba(13, 17, 23, 0.88);
+    border: 1px solid rgba(88, 196, 221, 0.45);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    min-width: 240px;
+  }
+
+  .world-metric-label {
+    font-size: 18px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    color: var(--ctl-text-muted, #9BA3B0);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .world-metric-value {
+    font-size: 36px;
+    font-weight: 700;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    color: var(--ctl-accent);
+  }
+
+  .world-pins-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 14;
+    pointer-events: none;
+  }
+
+  .world-pin {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 18px;
+    border-radius: 10px;
+    background: rgba(13, 17, 23, 0.92);
+    border: 1.5px solid var(--ctl-card-border, #30363D);
+    white-space: nowrap;
+    opacity: 0;
+  }
+
+  .world-pin-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .world-pin .callout-label {
+    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+{% endblock %}
+
+{% block stage_backdrop %}
+  <canvas id="world-canvas" width="1280" height="720" data-webgl="true"></canvas>
+  <div class="world-vignette" aria-hidden="true"></div>
+{% endblock %}
+
+{% block content %}
+  <div class="world-hud-top">
+    <div class="world-title-card" id="world-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
+      <div class="ctl-kicker" id="world-kicker">{{ spec.kicker | default('3D SPATIAL VIEW') }}</div>
+      <h1 class="ctl-title" id="world-title">{{ spec.title | default('Spatial Model Overview') }}</h1>
+      {% if spec.subtitle %}
+      <p class="ctl-body" id="world-subtitle">{{ spec.subtitle }}</p>
+      {% endif %}
+    </div>
+
+    <div class="world-metric-card" id="world-metric" data-hud="true" data-no-overlap="true" data-anchor="orbit_metric">
+      <span class="world-metric-label" id="metric-label">{{ spec.metric_label | default('ORBIT PHASE') }}</span>
+      <span class="world-metric-value" id="metric-value">0%</span>
+    </div>
+  </div>
+{% endblock %}
+
+{% block stage_overlay %}
+  <div class="world-pins-layer" id="world-pins-layer"></div>
+{% endblock %}
+
+{% block scene_script %}
+<script type="module">
+  import * as THREE from 'https://ctl.local/vendor/three/three.module.js';
+
+  var ctl = window.ctl || window.WebLectureKit;
+  var cfg = window.__ctlSceneData();
+  var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 4.0);
+  var sceneMode = String(cfg.scene_mode || cfg.mode_3d || 'district').toLowerCase();
+  var accentHex = String(cfg.accent_hex || ctl.color('BLUE', '#58C4DD'));
+
+  // Populate dynamic titles from Seam B data if overridden
+  var titleEl = document.getElementById('world-title');
+  var kickerEl = document.getElementById('world-kicker');
+  var metricLabelEl = document.getElementById('metric-label');
+  var metricValueEl = document.getElementById('metric-value');
+  if (cfg.title && titleEl) titleEl.textContent = String(cfg.title);
+  if (cfg.kicker && kickerEl) kickerEl.textContent = String(cfg.kicker);
+  if (cfg.metric_label && metricLabelEl) metricLabelEl.textContent = String(cfg.metric_label);
+
+  // Opaque 720p AA WebGL2 canvas (bloom handled in Step-4 FFmpeg)
+  var canvas = document.getElementById('world-canvas');
+  var renderer = new THREE.WebGLRenderer({
+    canvas: canvas,
+    antialias: true,
+    alpha: false,
+    preserveDrawingBuffer: false,
+    powerPreference: 'high-performance',
+  });
+  renderer.setPixelRatio(1);
+  renderer.setSize(1280, 720, false);
+  renderer.setClearColor(new THREE.Color('#06090F'), 1);
+
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color('#06090F');
+  scene.fog = new THREE.FogExp2('#06090F', 0.032);
+
+  var camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 120);
+
+  // Studio dark-obsidian lighting rig
+  var ambient = new THREE.AmbientLight(0x88a8c8, 0.65);
+  scene.add(ambient);
+  var keyLight = new THREE.DirectionalLight(0x58c4dd, 1.4);
+  keyLight.position.set(10, 16, 12);
+  scene.add(keyLight);
+  var rimLight = new THREE.DirectionalLight(0xf0ac5f, 0.75);
+  rimLight.position.set(-12, 8, -10);
+  scene.add(rimLight);
+
+  // Custom GLSL radial scan-wave ground plane
+  var groundUniforms = {
+    uTime: { value: 0.0 },
+    uScanRadius: { value: 0.0 },
+    uAccent: { value: new THREE.Color(accentHex) },
+    uBase: { value: new THREE.Color('#0B111C') },
+    uVoid: { value: new THREE.Color('#06090F') },
+  };
+  var groundMat = new THREE.ShaderMaterial({
+    uniforms: groundUniforms,
+    vertexShader: [
+      'varying vec3 vWorldPos;',
+      'void main() {',
+      '  vec4 wp = modelMatrix * vec4(position, 1.0);',
+      '  vWorldPos = wp.xyz;',
+      '  gl_Position = projectionMatrix * viewMatrix * wp;',
+      '}',
+    ].join('\n'),
+    fragmentShader: [
+      'uniform float uTime;',
+      'uniform float uScanRadius;',
+      'uniform vec3 uAccent;',
+      'uniform vec3 uBase;',
+      'uniform vec3 uVoid;',
+      'varying vec3 vWorldPos;',
+      'void main() {',
+      '  float dist = length(vWorldPos.xz);',
+      '  float gx = abs(fract(vWorldPos.x * 0.5 - 0.5) - 0.5) / fwidth(vWorldPos.x * 0.5);',
+      '  float gz = abs(fract(vWorldPos.z * 0.5 - 0.5) - 0.5) / fwidth(vWorldPos.z * 0.5);',
+      '  float gridLine = 1.0 - min(min(gx, gz), 1.0);',
+      '  float ring = exp(-pow((dist - uScanRadius) * 1.4, 2.0));',
+      '  float fade = clamp(1.0 - dist / 18.0, 0.0, 1.0);',
+      '  vec3 col = mix(uVoid, uBase, fade * 0.85);',
+      '  col += uAccent * (gridLine * 0.14 + ring * 0.42) * fade;',
+      '  gl_FragColor = vec4(col, 1.0);',
+      '}',
+    ].join('\n'),
+  });
+  var groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(36, 36, 1, 1), groundMat);
+  groundPlane.rotation.x = -Math.PI / 2;
+  groundPlane.position.y = -0.02;
+  scene.add(groundPlane);
+
+  var worldGroup = new THREE.Group();
+  scene.add(worldGroup);
+
+  var pinDefinitions = [];
+  var paletteCycle = [
+    ctl.color('BLUE', '#58C4DD'),
+    ctl.color('TEAL', '#5CD0B3'),
+    ctl.color('GOLD', '#F0AC5F'),
+    ctl.color('GREEN', '#83C167'),
+    ctl.color('PURPLE', '#9A72AC'),
+  ];
+
+  if (sceneMode === 'surface') {
+    var surfCfg = cfg.surface || {};
+    var segs = Math.max(12, Math.min(48, Number(surfCfg.segments || 28)));
+    var span = Number(surfCfg.span || 8.0);
+    var geom = new THREE.PlaneGeometry(span, span, segs, segs);
+    geom.rotateX(-Math.PI / 2);
+    var posAttr = geom.attributes.position;
+    var colors = new Float32Array(posAttr.count * 3);
+    var lowC = new THREE.Color('#0D1117');
+    var midC = new THREE.Color(ctl.color('BLUE', '#58C4DD'));
+    var hiC = new THREE.Color(ctl.color('YELLOW', '#FFFF00'));
+    var tmpC = new THREE.Color();
+    var kind = String(surfCfg.fn || 'cliff').toLowerCase();
+
+    for (var vi = 0; vi < posAttr.count; vi++) {
+      var x = posAttr.getX(vi);
+      var z = posAttr.getZ(vi);
+      var u = (x / span) + 0.5;
+      var v = (z / span) + 0.5;
+      var yVal = 0.0;
+      if (kind === 'saddle') {
+        yVal = 1.4 + 1.1 * ((u - 0.5) * (u - 0.5) - (v - 0.5) * (v - 0.5)) * 4.0;
+      } else {
+        var denom = Math.max(0.08, 1.0 - (2.0 * u * (1.0 - u) + (1.0 - 2.0 * u) * (1.0 - 2.0 * u) * 0.55));
+        yVal = ctl.clamp((v - (1.0 - denom)) / denom, 0.0, 1.0) * 3.0 + 0.25;
+      }
+      posAttr.setY(vi, yVal);
+      var normH = ctl.clamp01(yVal / 3.25);
+      if (normH < 0.5) {
+        tmpC.copy(lowC).lerp(midC, normH * 2.0);
+      } else {
+        tmpC.copy(midC).lerp(hiC, (normH - 0.5) * 2.0);
+      }
+      colors[vi * 3] = tmpC.r;
+      colors[vi * 3 + 1] = tmpC.g;
+      colors[vi * 3 + 2] = tmpC.b;
+    }
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geom.computeVertexNormals();
+
+    var surfMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.42,
+      metalness: 0.18,
+      side: THREE.DoubleSide,
+    });
+    var surfMesh = new THREE.Mesh(geom, surfMat);
+    worldGroup.add(surfMesh);
+
+    var wireMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#30363D'),
+      wireframe: true,
+      transparent: true,
+      opacity: 0.35,
+    });
+    worldGroup.add(new THREE.Mesh(geom, wireMat));
+
+    pinDefinitions = Array.isArray(cfg.pins) && cfg.pins.length > 0 ? cfg.pins : [
+      { id: 'pin_peak', label: 'Stable Plateau', pos: [-2.2, 2.9, 2.0], color: ctl.color('GREEN', '#83C167') },
+      { id: 'pin_cliff', label: 'Sensitivity Drop', pos: [2.3, 1.1, -1.8], color: ctl.color('RED', '#FC6255') },
+    ];
+  } else {
+    var rawNodes = Array.isArray(cfg.nodes) && cfg.nodes.length > 0 ? cfg.nodes : [
+      { id: 'node_core', label: 'Core Node', x: 0.0, z: 0.0, h: 3.1, w: 1.5, color: paletteCycle[0] },
+      { id: 'node_west', label: 'Input Cluster', x: -3.2, z: 1.4, h: 1.9, w: 1.2, color: paletteCycle[1] },
+      { id: 'node_east', label: 'Verifier Gate', x: 3.2, z: -1.1, h: 2.3, w: 1.2, color: paletteCycle[2] },
+      { id: 'node_north', label: 'Archive Wing', x: -1.4, z: -2.8, h: 1.6, w: 1.1, color: paletteCycle[3] },
+      { id: 'node_south', label: 'Output Stage', x: 1.8, z: 2.7, h: 1.5, w: 1.1, color: paletteCycle[4] },
+    ];
+    var towerMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#131924'),
+      roughness: 0.52,
+      metalness: 0.35,
+    });
+    var edgeLineMat = new THREE.LineBasicMaterial({ color: new THREE.Color('#30363D') });
+
+    for (var ni = 0; ni < rawNodes.length; ni++) {
+      var nd = rawNodes[ni];
+      var nw = Number(nd.w || 1.2);
+      var nh = Number(nd.h || 2.0);
+      var nx = Number(nd.x || 0);
+      var nz = Number(nd.z || 0);
+      var nCol = String(nd.color || paletteCycle[ni % paletteCycle.length]);
+
+      var boxGeom = new THREE.BoxGeometry(nw, nh, nw);
+      var tower = new THREE.Mesh(boxGeom, towerMat);
+      tower.position.set(nx, nh / 2, nz);
+      worldGroup.add(tower);
+
+      var edges = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeom), edgeLineMat);
+      edges.position.copy(tower.position);
+      worldGroup.add(edges);
+
+      var capMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(nCol),
+        emissive: new THREE.Color(nCol),
+        emissiveIntensity: 0.65,
+        roughness: 0.25,
+      });
+      var cap = new THREE.Mesh(new THREE.BoxGeometry(nw * 0.92, 0.12, nw * 0.92), capMat);
+      cap.position.set(nx, nh + 0.08, nz);
+      worldGroup.add(cap);
+
+      if (!Array.isArray(cfg.pins) || cfg.pins.length === 0) {
+        if (ni < 3) {
+          pinDefinitions.push({
+            id: String(nd.id || ('pin_' + ni)),
+            label: String(nd.label || ('Node ' + (ni + 1))),
+            pos: [nx, nh + 0.45, nz],
+            color: nCol,
+          });
+        }
+      }
+    }
+    if (Array.isArray(cfg.pins) && cfg.pins.length > 0) {
+      pinDefinitions = cfg.pins;
+    }
+  }
+
+  // Mount projected 1080p DOM HUD pins (strictly tagged [data-no-overlap])
+  var pinsLayer = document.getElementById('world-pins-layer');
+  var pinNodes = [];
+  for (var pi = 0; pi < pinDefinitions.length; pi++) {
+    var pDef = pinDefinitions[pi];
+    var el = document.createElement('div');
+    el.className = 'world-pin';
+    el.setAttribute('data-no-overlap', 'true');
+    el.setAttribute('data-callout', 'true');
+    el.setAttribute('data-anchor', String(pDef.id || ('pin_' + pi)));
+    el.style.borderColor = String(pDef.color || accentHex);
+
+    var dot = document.createElement('span');
+    dot.className = 'world-pin-dot';
+    dot.style.background = String(pDef.color || accentHex);
+    el.appendChild(dot);
+
+    var lbl = document.createElement('span');
+    lbl.className = 'callout-label';
+    lbl.textContent = String(pDef.label || pDef.id || 'Marker');
+    el.appendChild(lbl);
+
+    pinsLayer.appendChild(el);
+    pinNodes.push({
+      el: el,
+      vec: new THREE.Vector3(
+        Number((pDef.pos && pDef.pos[0]) || 0),
+        Number((pDef.pos && pDef.pos[1]) || 1),
+        Number((pDef.pos && pDef.pos[2]) || 0)
+      ),
+      revealAt: Number(pDef.reveal_s != null ? pDef.reveal_s : (0.18 + pi * 0.14) * DURATION),
+    });
+  }
+
+  // Declarative SFX registration
+  ctl.sfx('whoosh_in', 0.05, -2.0);
+  if (pinNodes.length > 0) {
+    ctl.sfx('pop_reveal', Math.min(DURATION * 0.5, pinNodes[0].revealAt), -2.0);
+  }
+
+  var orbitRadiusStart = Number(cfg.radius_start || 11.8);
+  var orbitRadiusEnd = Number(cfg.radius_end || 9.2);
+  var azimuthStart = Number(cfg.azimuth_start_rad != null ? cfg.azimuth_start_rad : 0.45);
+  var azimuthEnd = Number(cfg.azimuth_end_rad != null ? cfg.azimuth_end_rad : 1.55);
+  var elevStart = Number(cfg.elevation_start || 6.4);
+  var elevEnd = Number(cfg.elevation_end || 4.8);
+  var projVec = new THREE.Vector3();
+
+  function _placePinsNoOverlap(t) {
+    var placed = [];
+    // Reserve top HUD header and metric card regions
+    placed.push({ x: 55, y: 45, w: 1020, h: 175 });
+    placed.push({ x: 1560, y: 45, w: 310, h: 150 });
+
+    for (var i = 0; i < pinNodes.length; i++) {
+      var item = pinNodes[i];
+      var pVis = ctl.progress(t, item.revealAt, item.revealAt + 0.45, 'out_cubic');
+      item.el.style.opacity = String(pVis.toFixed(4));
+
+      projVec.copy(item.vec).project(camera);
+      var px = (projVec.x * 0.5 + 0.5) * 1920;
+      var py = (-projVec.y * 0.5 + 0.5) * 1080;
+
+      var pinW = item.el.offsetWidth || 240;
+      var pinH = item.el.offsetHeight || 52;
+      var left = ctl.clamp(px - pinW * 0.5, 84, 1836 - pinW);
+      var top = ctl.clamp(py - pinH - 18, 224, 910 - pinH);
+
+      // Deterministic collision separation against HUD and sibling pins
+      for (var iter = 0; iter < 12; iter++) {
+        var collided = false;
+        for (var j = 0; j < placed.length; j++) {
+          var box = placed[j];
+          var ox = Math.min(left + pinW + 14, box.x + box.w) - Math.max(left - 14, box.x);
+          var oy = Math.min(top + pinH + 14, box.y + box.h) - Math.max(top - 14, box.y);
+          if (ox > 0 && oy > 0) {
+            collided = true;
+            if (top + pinH + 64 <= 910) {
+              top = Math.min(910 - pinH, box.y + box.h + 16);
+            } else {
+              left = ctl.clamp(left + (i % 2 === 0 ? 160 : -160), 84, 1836 - pinW);
+            }
+          }
+        }
+        if (!collided) break;
+      }
+
+      placed.push({ x: left, y: top, w: pinW, h: pinH });
+      item.el.style.transform = 'translate3d(' + left.toFixed(1) + 'px, ' + top.toFixed(1) + 'px, 0)';
+    }
+  }
+
+  window.__ctlSceneTick = function (tSeconds) {
+    var t = ctl.clamp(Number(tSeconds) || 0, 0, DURATION);
+    var u = ctl.clamp01(t / DURATION);
+    var eased = ctl.ease.in_out_cubic(u);
+
+    var az = ctl.lerp(azimuthStart, azimuthEnd, eased);
+    var rad = ctl.lerp(orbitRadiusStart, orbitRadiusEnd, eased);
+    var elev = ctl.lerp(elevStart, elevEnd, eased);
+
+    camera.position.set(Math.cos(az) * rad, elev, Math.sin(az) * rad);
+    camera.lookAt(0, 1.1, 0);
+    camera.updateMatrixWorld();
+
+    groundUniforms.uTime.value = t;
+    groundUniforms.uScanRadius.value = (u * 14.0) % 14.0;
+
+    if (metricValueEl) {
+      if (typeof cfg.metric_start === 'number' && typeof cfg.metric_end === 'number') {
+        var decimals = Number(cfg.metric_decimals != null ? cfg.metric_decimals : 2);
+        var val = ctl.lerp(cfg.metric_start, cfg.metric_end, eased);
+        metricValueEl.textContent = val.toFixed(decimals) + String(cfg.metric_suffix || '');
+      } else {
+        metricValueEl.textContent = Math.round(eased * 100) + '%';
+      }
+    }
+
+    renderer.render(scene, camera);
+    _placePinsNoOverlap(t);
+    return true;
+  };
+
+  window.__ctlSetTime = window.__ctlSceneTick;
+  window.__ctlSceneTick(0);
+  window.__ctlReady = Promise.resolve(true);
+</script>
+{% endblock %}

@@ -16,14 +16,17 @@ Provides:
      ``BICUBIC``-only resampling guard, ``card_group``, and ``swap_cards``.
   5. Pure-Manim ``SafeIcon`` (96 bundled ISC Lucide ``VMobject`` stroke icons,
      zero ``SVGMobject``), ``CinemaKit`` v2 dark-glass components (``StageGlow``,
-     ``GlassCard``, ``MetricStatCard``, ``CalloutBanner``, ``HeaderBar``,
-     ``EditorialFrame`` with multi-layer ``overlay_layer``), and kinetic helpers
-     (``Ease``, ``enter``, ``exit_mob``, ``stagger_enter``).
-  6. ``AudioTimeline`` and ``LectureScene(MovingCameraScene)`` with Obsidian
-     Ambient Canvas setup, frame-quantized sync (``actual_beat_offsets.json``),
-     ``swap_header``, ``load_editorial_frame``, ``mount_video_slot``
-     (``video_overlays.json``), ``sfx`` (``sfx_events.json``), and programmatic
-     bounding-box QA (``geometry_report.json``).
+     ``GlassCard``, ``MetricStatCard``, ``CalloutBanner``, HUD-pinned
+     ``HeaderBar``, ``EditorialFrame`` with multi-layer ``overlay_layer``,
+     unboxed ``ParallaxDiorama``), and kinetic helpers (``Ease``, ``enter``,
+     ``exit_mob``, ``stagger_enter``).
+  6. ``AudioTimeline`` (with ``words[]`` syllable sync) and
+     ``LectureScene(MovingCameraScene)`` with Obsidian Ambient Canvas setup,
+     frame-quantized sync (``actual_beat_offsets.json``), ``pin_to_hud``,
+     ``swap_header``, ``hide_header``, ``load_editorial_frame``,
+     ``load_diorama``, ``mount_video_slot`` (with ``FULL_BLEED`` &
+     ``bezel=False``), impact-apex ``sfx`` (``sfx_events.json``), and
+     plane-aware programmatic bounding-box QA (``geometry_report.json``).
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ import math
 import os
 import re
 import textwrap
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -121,10 +124,19 @@ except ImportError:
 
 CANVAS_BG: str = "#000000"
 OBSIDIAN_DIM_BG: str = "#04060A"
+SCRIM_BG: str = "#05080E"
 CARD_BG: str = "#0D1117"
 CARD_BG_ELEVATED: str = "#161B22"
 CARD_BORDER: str = "#30363D"
 DARK_INK: str = "#010101"
+
+CTL_PLANES: tuple[str, ...] = ("backdrop", "diorama", "scrim", "content", "hud")
+
+PARALLAX_REGISTERED_SHIFT: float = -0.045
+PARALLAX_REGISTERED_ZOOM: float = 0.035
+PARALLAX_SPATIAL_SHIFT: float = -0.14
+PARALLAX_SPATIAL_ZOOM: float = 0.08
+PARALLAX_HUD_SHIFT: float = -0.16
 
 AMBIENT_MOOD_FILES: dict[str, str] = {
     "curiosity": "obsidian_curiosity.png",
@@ -146,6 +158,11 @@ SFX_CUE_NAMES: frozenset[str] = frozenset(
     }
 )
 _SFX_PRIORITY_CUES: frozenset[str] = frozenset({"chime_ponder", "bloom_formula", "thud_alert"})
+_SFX_SWELL_CUES: frozenset[str] = frozenset({"whoosh_in", "whoosh_out", "bloom_formula"})
+_SFX_IMPACT_CUES: frozenset[str] = frozenset(
+    {"thud_alert", "lock_click", "pop_reveal", "tick_soft"}
+)
+SFX_SWELL_LEAD_S: float = -0.08
 SFX_REFRACTORY_S: float = 0.450
 
 BLUE_C: str = "#58C4DD"
@@ -167,6 +184,7 @@ GREY_E: str = "#222222"
 PALETTE: dict[str, str] = {
     "BLACK": CANVAS_BG,
     "CANVAS_BG": CANVAS_BG,
+    "SCRIM_BG": SCRIM_BG,
     "CARD_BG": CARD_BG,
     "CARD_BG_ELEVATED": CARD_BG_ELEVATED,
     "CARD_BORDER": CARD_BORDER,
@@ -229,6 +247,7 @@ class _C:
 
     BLACK = CANVAS_BG
     CANVAS_BG = CANVAS_BG
+    SCRIM_BG = SCRIM_BG
     CARD_BG = CARD_BG
     CARD_BG_ELEVATED = CARD_BG_ELEVATED
     CARD_BORDER = CARD_BORDER
@@ -437,6 +456,78 @@ RIGHT_ZONE = SafeZone("RIGHT_ZONE", 0.25, 6.40, -2.75, 2.75)
 EQUATION_DOCK = SafeZone("EQUATION_DOCK", -6.40, 6.40, 1.80, 2.85)
 LOWER_STAGE = SafeZone("LOWER_STAGE", -6.40, 6.40, -2.75, 1.65)
 BOTTOM_CAPTION_SAFE = SafeZone("BOTTOM_CAPTION_SAFE", -7.11, 7.11, -4.00, -2.90)
+FULL_BLEED = SafeZone("FULL_BLEED", -7.1111, 7.1111, -4.00, 4.00)
+
+
+class _FillOpacityTween(Animation):
+    """Non-blocking fill-opacity tween that never suspends parallax or HUD updaters."""
+
+    def __init__(
+        self,
+        mobject: VMobject,
+        target_opacity: float,
+        *,
+        run_time: float = 0.4,
+        rate_func: Callable[[float], float] | None = None,
+        introducer: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        self._target_opacity = max(0.0, min(1.0, float(target_opacity)))
+        self._start_opacity = float(mobject.get_fill_opacity())
+        if rate_func is not None:
+            kwargs["rate_func"] = rate_func
+        super().__init__(
+            mobject,
+            run_time=run_time,
+            introducer=introducer,
+            suspend_mobject_updating=False,
+            **kwargs,
+        )
+
+    def begin(self) -> None:
+        self._start_opacity = float(self.mobject.get_fill_opacity())
+        super().begin()
+
+    def interpolate_mobject(self, alpha: float) -> None:
+        t = float(self.rate_func(alpha))
+        op = self._start_opacity + (self._target_opacity - self._start_opacity) * t
+        self.mobject.set_fill(opacity=max(0.0, min(1.0, op)))
+
+
+class _ImageOpacityTween(Animation):
+    """Non-blocking ``ImageMobject`` opacity tween that preserves concurrent parallax updaters."""
+
+    def __init__(
+        self,
+        mobject: ImageMobject,
+        target_opacity: float,
+        *,
+        run_time: float = 0.65,
+        rate_func: Callable[[float], float] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._target_opacity = max(0.0, min(1.0, float(target_opacity)))
+        self._start_opacity = float(getattr(mobject, "_ctl_layer_opacity", 1.0))
+        if rate_func is not None:
+            kwargs["rate_func"] = rate_func
+        super().__init__(
+            mobject,
+            run_time=run_time,
+            suspend_mobject_updating=False,
+            **kwargs,
+        )
+
+    def begin(self) -> None:
+        self._start_opacity = float(getattr(self.mobject, "_ctl_layer_opacity", 1.0))
+        super().begin()
+
+    def interpolate_mobject(self, alpha: float) -> None:
+        t = float(self.rate_func(alpha))
+        op = max(
+            0.0, min(1.0, self._start_opacity + (self._target_opacity - self._start_opacity) * t)
+        )
+        self.mobject.set_opacity(op)
+        self.mobject._ctl_layer_opacity = op
 
 
 def _effective_text_height(mobj: Mobject) -> float | None:
@@ -495,11 +586,12 @@ def fit_in_zone(
 
 
 class StageManager:
-    """Named stage-object registry for clean beat clearing, dimming, and top-header badges."""
+    """Named stage-object registry for clean beat clearing, dimming, continuity, and HUD badges."""
 
     def __init__(self, scene: MovingCameraScene) -> None:
         self.scene = scene
         self._registry: dict[str, Mobject] = {}
+        self._rack_focus_scrim: Rectangle | None = None
 
     def register(
         self,
@@ -519,6 +611,15 @@ class StageManager:
             )
         self._registry[name] = mobj
         return mobj
+
+    def _resolve_one(self, target: str | Mobject) -> Mobject:
+        if isinstance(target, str):
+            mob = self._registry.get(target)
+            if mob is None:
+                avail = ", ".join(sorted(self._registry)) or "<none>"
+                raise KeyError(f"Unknown stage object {target!r} (registered: {avail})")
+            return mob
+        return target
 
     def _resolve_ids(self, targets: Sequence[str | Mobject]) -> set[int]:
         ids: set[int] = set()
@@ -549,6 +650,8 @@ class StageManager:
                 keep_ids.add(id(mob))
                 continue
             to_fade.append(mob)
+        if self._rack_focus_scrim is not None and self._rack_focus_scrim in to_fade:
+            self._rack_focus_scrim = None
         for name, mob in list(self._registry.items()):
             if id(mob) not in keep_ids:
                 if not clear_backdrops and getattr(mob, "_ctl_is_backdrop", False):
@@ -571,6 +674,121 @@ class StageManager:
                 continue
             anims.append(mob.animate.set_opacity(opacity))
         return AnimationGroup(*anims, run_time=run_time) if anims else None
+
+    def dock(
+        self,
+        name_or_mob: str | Mobject,
+        *,
+        zone: SafeZone = EQUATION_DOCK,
+        scale: float = 0.58,
+        run_time: float = 0.6,
+        buff: float = 0.12,
+        rate_func: Callable[[float], float] | None = None,
+    ) -> Animation:
+        """Object-permanence shrink-and-glide into ``zone`` (default ``EQUATION_DOCK``)."""
+        mob = self._resolve_one(name_or_mob)
+        max_w = max(0.2, zone.width - 2.0 * float(buff))
+        max_h = max(0.2, zone.height - 2.0 * float(buff))
+        cur_w = max(float(mob.width), 1e-6)
+        cur_h = max(float(mob.height), 1e-6)
+        eff_scale = min(float(scale), max_w / cur_w, max_h / cur_h)
+        rf = rate_func if rate_func is not None else Ease.in_out_cubic
+        return (
+            mob.animate(run_time=float(run_time), rate_func=rf)
+            .scale(eff_scale)
+            .move_to(zone.center)
+            .build()
+        )
+
+    def rack_focus(
+        self,
+        *keep: str | Mobject,
+        scrim_opacity: float = 0.52,
+        scrim_color: str = SCRIM_BG,
+        run_time: float = 0.45,
+    ) -> AnimationGroup:
+        """Insert a ``_ctl_plane='scrim'`` dimming backdrop behind ``keep`` targets without wiping them."""
+        keep_mobs: list[Mobject] = []
+        for target in keep:
+            if isinstance(target, str):
+                mob = self._registry.get(target)
+                if mob is not None:
+                    keep_mobs.append(mob)
+            else:
+                keep_mobs.append(target)
+
+        scrim_z = 10.0
+        for mob in keep_mobs:
+            if float(mob.z_index) <= scrim_z:
+                mob.set_z_index(scrim_z + 1.0)
+
+        cam_frame = getattr(getattr(self.scene, "camera", None), "frame", None)
+        cam_c = cam_frame.get_center() if cam_frame is not None else ORIGIN
+        scrim = self._rack_focus_scrim
+        introducer = False
+        if scrim is None or scrim not in self.scene.mobjects:
+            scrim = Rectangle(
+                width=FULL_BLEED.width * 1.5,
+                height=FULL_BLEED.height * 1.5,
+                fill_color=scrim_color,
+                fill_opacity=0.0,
+                stroke_width=0.0,
+            ).move_to(cam_c)
+            scrim.set_z_index(scrim_z)
+            scrim._ctl_plane = "scrim"
+            scrim._ctl_is_dim_mask = True
+            scrim._ctl_ignore_overlap = True
+            scrim._ctl_name = "__rack_focus_scrim__"
+            self._rack_focus_scrim = scrim
+            introducer = True
+        else:
+            scrim.set_fill(color=scrim_color)
+            scrim.move_to(cam_c)
+            scrim.set_z_index(scrim_z)
+
+        tween = _FillOpacityTween(
+            scrim,
+            float(scrim_opacity),
+            run_time=float(run_time),
+            rate_func=Ease.in_out_cubic,
+            introducer=introducer,
+        )
+        return AnimationGroup(tween, run_time=float(run_time))
+
+    def handoff(
+        self,
+        old_name: str,
+        new_mob: Mobject,
+        *,
+        style: Literal["morph", "match"] = "morph",
+        run_time: float = 0.8,
+        new_name: str | None = None,
+        zone: SafeZone | None = None,
+    ) -> Animation:
+        """Continuity transform replacing registered ``old_name`` with ``new_mob`` cleanly."""
+        if style not in ("morph", "match"):
+            raise ValueError(f"Unknown handoff style {style!r}; expected 'morph' or 'match'")
+        old_mob = self._resolve_one(old_name)
+        if zone is not None:
+            fit_in_zone(
+                new_mob,
+                zone,
+                scene=self.scene if isinstance(self.scene, LectureScene) else None,
+            )
+        target_name = new_name or old_name
+        if target_name != old_name:
+            self._registry.pop(old_name, None)
+        new_mob._ctl_name = getattr(new_mob, "_ctl_name", None) or target_name
+        self._registry[target_name] = new_mob
+
+        has_raster = any(
+            isinstance(sub, ImageMobject) for sub in (*old_mob.get_family(), *new_mob.get_family())
+        )
+        if has_raster or not (isinstance(old_mob, VMobject) and isinstance(new_mob, VMobject)):
+            return FadeTransform(old_mob, new_mob, run_time=float(run_time))
+        if style == "match":
+            return TransformMatchingShapes(old_mob, new_mob, run_time=float(run_time))
+        return ReplacementTransform(old_mob, new_mob, run_time=float(run_time))
 
     def badge(
         self,
@@ -597,6 +815,7 @@ class StageManager:
             x_pos = TOP_HEADER.x_min + grp.width / 2.0 + 0.1
         grp.move_to(np.array([x_pos, TOP_HEADER.center[1], 0.0]))
         grp._ctl_name = f"badge:{text}"
+        grp._ctl_plane = "hud"
         return grp
 
 
@@ -2907,6 +3126,7 @@ class HeaderBar(VGroup):
         badge_color: str | None = None,
         font_size: float = 32,
         font: str = "CMU Serif",
+        hud_pinned: bool = True,
     ) -> None:
         super().__init__()
         x_left = -6.40
@@ -3007,7 +3227,10 @@ class HeaderBar(VGroup):
             self.add(self.badge_mob)
         if self.progress_mob is not None:
             self.add(self.progress_mob)
+        self.set_z_index(50.0)
         self._ctl_name = f"header_bar:{title[:24]}"
+        self._ctl_plane = "hud"
+        self._ctl_hud_pinned = bool(hud_pinned)
 
 
 def _resolve_layer_file(
@@ -3233,9 +3456,521 @@ class EditorialFrame(Group):
         )
 
 
+def _diorama_layer_sort_key(key: str) -> tuple[int, int, str]:
+    m = re.fullmatch(r"layer_(\d+)", key.strip().lower())
+    if m:
+        return (0, int(m.group(1)), key)
+    return (1, 0, key)
+
+
+class ParallaxDiorama(Group):
+    """Unboxed full-bleed multi-layer parallax diorama (``N in 1..6``) with rack-focus scrim & HUD callouts."""
+
+    def __init__(
+        self,
+        layer_paths: Mapping[str, str | Path] | Sequence[str | Path] | str | Path,
+        *,
+        anchors_path: str | Path | None = None,
+        overscan: float = 1.06,
+        scrim_color: str = SCRIM_BG,
+        scene: LectureScene | None = None,
+        asset_id: str | None = None,
+    ) -> None:
+        super().__init__()
+        if isinstance(layer_paths, (str, Path)):
+            raw_map: dict[str, Path] = {"layer_0": Path(layer_paths)}
+        elif isinstance(layer_paths, Mapping):
+            raw_map = {str(k): Path(v) for k, v in layer_paths.items()}
+        else:
+            raw_map = {f"layer_{idx}": Path(p) for idx, p in enumerate(layer_paths)}
+
+        ordered_keys = sorted(raw_map.keys(), key=_diorama_layer_sort_key)
+        if not (1 <= len(ordered_keys) <= 6):
+            raise ValueError(
+                f"ParallaxDiorama requires 1..6 layers; got {len(ordered_keys)} ({ordered_keys})"
+            )
+
+        resolved_anchors = Path(anchors_path) if anchors_path is not None else None
+        if resolved_anchors is not None and not resolved_anchors.is_file():
+            resolved_anchors = None
+
+        self.scene: LectureScene | None = scene
+        self.overscan: float = max(1.0, float(overscan))
+        self.scrim_color: str = str(scrim_color)
+        self.layers: dict[str, AnchorOverlayCard] = {}
+        self._layer_order: list[str] = list(ordered_keys)
+        self._base_layer_key: str = ordered_keys[0]
+        self._layer_base_centers: dict[str, np.ndarray] = {}
+        self._layer_base_widths: dict[str, float] = {}
+        self._layer_parallax_modes: dict[str, Literal["registered", "spatial"]] = {}
+        self._hud_callouts: list[VGroup] = []
+        self._diorama_drift_active: bool = False
+        self._drift_elapsed_s: float = 0.0
+        self._drift_amplitude_scale: float = 0.03
+        self._drift_period_s: float = 12.0
+        self._drift_updater: Callable[[Mobject, float], None] | None = None
+
+        target_w = FULL_BLEED.width * self.overscan
+        target_h = FULL_BLEED.height * self.overscan
+
+        # Layer 0: base opaque diorama plate scaled edge-to-edge on FULL_BLEED * overscan
+        base_path = raw_map[self._base_layer_key]
+        base = AnchorOverlayCard(base_path, anchors_path=resolved_anchors, zone=None)
+        cover_scale = max(
+            target_w / max(float(base.width), 1e-6),
+            target_h / max(float(base.height), 1e-6),
+        )
+        base.scale(cover_scale)
+        base.move_to(FULL_BLEED.center)
+        base.set_z_index(0.0)
+        base._ctl_plane = "diorama"
+        base._ctl_layer_opacity = 1.0
+
+        resolved_aid = asset_id or base.anchors_manifest.get("asset_id") or base_path.stem
+        base._ctl_name = f"{resolved_aid}:{self._base_layer_key}"
+
+        self.base_layer: AnchorOverlayCard = base
+        self.card: AnchorOverlayCard = base
+        self.anchors: dict[str, dict[str, float]] = dict(base.anchors)
+        self._base_layer_center: np.ndarray = base.get_center().copy()
+        self._base_layer_width: float = float(base.width)
+        self._base_layer_height: float = float(base.height)
+        self.layers[self._base_layer_key] = base
+        self._layer_base_centers[self._base_layer_key] = self._base_layer_center.copy()
+        self._layer_base_widths[self._base_layer_key] = self._base_layer_width
+
+        # Built-in full-bleed rack-focus scrim at z=1.0
+        scrim_w = max(self._base_layer_width, target_w) * 1.25
+        scrim_h = max(self._base_layer_height, target_h) * 1.25
+        self.scrim = Rectangle(
+            width=scrim_w,
+            height=scrim_h,
+            fill_color=self.scrim_color,
+            fill_opacity=0.0,
+            stroke_width=0.0,
+        ).move_to(FULL_BLEED.center)
+        self.scrim.set_z_index(1.0)
+        self.scrim._ctl_plane = "scrim"
+        self.scrim._ctl_is_dim_mask = True
+        self.scrim._ctl_ignore_overlap = True
+        self.scrim._ctl_name = f"{resolved_aid}:scrim"
+
+        self.add(base, self.scrim)
+
+        # Foreground cutout layers layer_1..layer_{N-1} at z = 2.0 + 0.5*(k-1), initially opacity=0.0
+        for idx, lkey in enumerate(ordered_keys[1:], start=1):
+            fg = AnchorOverlayCard(raw_map[lkey], anchors_path=resolved_anchors, zone=None)
+            fg.stretch_to_fit_width(self._base_layer_width)
+            fg.stretch_to_fit_height(self._base_layer_height)
+            fg.move_to(self._base_layer_center)
+            fg.set_z_index(2.0 + 0.5 * (idx - 1))
+            fg._ctl_plane = "diorama"
+            fg._ctl_parent_card = base
+            fg._ctl_ignore_overlap = True
+            fg._ctl_name = f"{resolved_aid}:{lkey}"
+            fg.set_opacity(0.0)
+            fg._ctl_layer_opacity = 0.0
+            self.layers[lkey] = fg
+            self._layer_base_centers[lkey] = fg.get_center().copy()
+            self._layer_base_widths[lkey] = float(fg.width)
+            self._layer_parallax_modes[lkey] = "registered" if idx == 1 else "spatial"
+            self.add(fg)
+
+        self._ctl_plane = "diorama"
+        self._ctl_name = f"diorama:{resolved_aid}"
+
+        if self.scene is not None:
+            self._parallax_updater: Callable[[Mobject], None] | None = lambda _mob: (
+                self.update_parallax()
+            )
+            self.add_updater(self._parallax_updater)
+        else:
+            self._parallax_updater = None
+
+    def point_at(self, u: float, v: float) -> np.ndarray:
+        """Project normalized ``(u, v) in [0, 1]^2`` on ``layer_0`` into world coordinates."""
+        return self.base_layer.point_at(u, v)
+
+    def _resolve_point(
+        self,
+        target_anchor_or_uv: str | tuple[float, float] | Sequence[float] | np.ndarray | Mobject,
+    ) -> np.ndarray:
+        if isinstance(target_anchor_or_uv, str):
+            box = self.base_layer._get_anchor_box(target_anchor_or_uv)
+            return self.base_layer.point_at(
+                box["x"] + box["w"] / 2.0,
+                box["y"] + box["h"] / 2.0,
+            )
+        if isinstance(target_anchor_or_uv, Mobject):
+            return target_anchor_or_uv.get_center().copy()
+        arr = np.asarray(target_anchor_or_uv, dtype=float).ravel()
+        if arr.size == 2:
+            return self.base_layer.point_at(float(arr[0]), float(arr[1]))
+        if arr.size >= 3:
+            return np.array([float(arr[0]), float(arr[1]), float(arr[2])], dtype=float)
+        raise ValueError(f"Invalid diorama target coordinate: {target_anchor_or_uv!r}")
+
+    def _clamp_camera_center(
+        self,
+        pt: np.ndarray,
+        cam_w: float,
+        cam_h: float,
+    ) -> np.ndarray:
+        max_dx = max(0.0, self._base_layer_width / 2.0 - cam_w / 2.0)
+        max_dy = max(0.0, self._base_layer_height / 2.0 - cam_h / 2.0)
+        bx = float(self._base_layer_center[0])
+        by = float(self._base_layer_center[1])
+        cx = max(bx - max_dx, min(bx + max_dx, float(pt[0])))
+        cy = max(by - max_dy, min(by + max_dy, float(pt[1])))
+        return np.array([cx, cy, float(pt[2])], dtype=float)
+
+    def _camera_delta_and_zoom(self) -> tuple[np.ndarray, float]:
+        if self.scene is None:
+            return ORIGIN.copy(), 0.0
+        cam_frame = getattr(getattr(self.scene, "camera", None), "frame", None)
+        if cam_frame is None:
+            return ORIGIN.copy(), 0.0
+        base_w = (
+            float(self.scene._default_cam_width)
+            if getattr(self.scene, "_default_cam_width", None) is not None
+            else float(config.frame_width)
+        )
+        base_c = (
+            self.scene._default_cam_center
+            if getattr(self.scene, "_default_cam_center", None) is not None
+            else ORIGIN
+        )
+        cam_c = cam_frame.get_center()
+        cam_w = float(cam_frame.width)
+        cam_delta = np.array(
+            [float(cam_c[0] - base_c[0]), float(cam_c[1] - base_c[1]), 0.0],
+            dtype=float,
+        )
+        zoom_progress = 1.0 - (cam_w / max(base_w, 1e-6))
+        return cam_delta, zoom_progress
+
+    def update_parallax(self) -> None:
+        """Statelessly update base drift and depth-calibrated foreground layer parallax."""
+        if self._drift_elapsed_s > 0.0:
+            phase = 2.0 * math.pi * self._drift_elapsed_s / max(self._drift_period_s, 1e-3)
+            breath = 0.5 * (1.0 - math.cos(phase))
+            drift_scale = 1.0 + self._drift_amplitude_scale * breath
+            drift_vec = np.array(
+                [
+                    self._drift_amplitude_scale * 1.5 * math.sin(phase),
+                    self._drift_amplitude_scale * 0.6 * math.sin(0.5 * phase),
+                    0.0,
+                ],
+                dtype=float,
+            )
+        else:
+            drift_scale = 1.0
+            drift_vec = ORIGIN.copy()
+
+        # Update base layer pose if drift is active/non-zero
+        target_base_w = max(1e-3, self._base_layer_width * drift_scale)
+        cur_base_w = float(self.base_layer.width)
+        if cur_base_w > 1e-6 and abs(cur_base_w - target_base_w) > 1e-7:
+            self.base_layer.scale(target_base_w / cur_base_w)
+        target_base_c = self._base_layer_center + drift_vec
+        if float(np.linalg.norm(self.base_layer.get_center() - target_base_c)) > 1e-7:
+            self.base_layer.move_to(target_base_c)
+
+        cam_delta, zoom_progress = self._camera_delta_and_zoom()
+
+        for lkey, layer_mob in self.layers.items():
+            if lkey == self._base_layer_key:
+                continue
+            mode = self._layer_parallax_modes.get(lkey, "registered")
+            if mode == "spatial":
+                shift_k, zoom_k = PARALLAX_SPATIAL_SHIFT, PARALLAX_SPATIAL_ZOOM
+            else:
+                shift_k, zoom_k = PARALLAX_REGISTERED_SHIFT, PARALLAX_REGISTERED_ZOOM
+
+            b_center = self._layer_base_centers[lkey]
+            b_width = self._layer_base_widths[lkey]
+            target_w = max(1e-3, b_width * drift_scale * (1.0 + zoom_k * zoom_progress))
+            cur_w = float(layer_mob.width)
+            if cur_w > 1e-6 and abs(cur_w - target_w) > 1e-7:
+                layer_mob.scale(target_w / cur_w)
+            target_c = b_center + drift_vec + shift_k * cam_delta
+            if float(np.linalg.norm(layer_mob.get_center() - target_c)) > 1e-7:
+                layer_mob.move_to(target_c)
+
+    def dolly_to(
+        self,
+        target_anchor_or_uv: str | tuple[float, float] | Sequence[float] | np.ndarray,
+        *,
+        scale: float = 0.68,
+        run_time: float = 1.0,
+        rate_func: Callable[[float], float] = Ease.in_out_cubic,
+        caption_safe_bias: bool = True,
+        clamp_to_bounds: bool = True,
+        scene: LectureScene | None = None,
+    ) -> Animation:
+        """Smoothly dolly & zoom the camera onto an anchor name or normalized ``(u, v)`` point."""
+        sc = scene or self.scene
+        if sc is None:
+            raise RuntimeError(
+                "ParallaxDiorama.dolly_to() requires a bound LectureScene "
+                "(use scene.load_diorama() or pass scene=...)."
+            )
+        if sc._default_cam_width is None:
+            sc._default_cam_width = float(sc.camera.frame.width)
+            sc._default_cam_center = sc.camera.frame.get_center().copy()
+
+        target_w = float(sc._default_cam_width) * float(scale)
+        aspect = float(config.frame_width) / max(float(config.frame_height), 1e-6)
+        target_h = target_w / aspect
+        pt = self._resolve_point(target_anchor_or_uv)
+        if caption_safe_bias and float(scale) < 0.99:
+            pt = pt.copy()
+            pt[1] -= 0.05 * target_h
+        if clamp_to_bounds:
+            pt = self._clamp_camera_center(pt, target_w, target_h)
+        return (
+            sc.camera.frame.animate(run_time=float(run_time), rate_func=rate_func)
+            .set(width=target_w)
+            .move_to(pt)
+            .build()
+        )
+
+    def pan_to(
+        self,
+        target_anchor_or_uv: str | tuple[float, float] | Sequence[float] | np.ndarray,
+        *,
+        run_time: float = 1.0,
+        rate_func: Callable[[float], float] = Ease.in_out_cubic,
+        clamp_to_bounds: bool = True,
+        scene: LectureScene | None = None,
+    ) -> Animation:
+        """Pan camera horizontally/vertically at the current zoom width onto ``target_anchor_or_uv``."""
+        sc = scene or self.scene
+        if sc is None:
+            raise RuntimeError(
+                "ParallaxDiorama.pan_to() requires a bound LectureScene "
+                "(use scene.load_diorama() or pass scene=...)."
+            )
+        if sc._default_cam_width is None:
+            sc._default_cam_width = float(sc.camera.frame.width)
+            sc._default_cam_center = sc.camera.frame.get_center().copy()
+
+        cur_w = float(sc.camera.frame.width)
+        aspect = float(config.frame_width) / max(float(config.frame_height), 1e-6)
+        cur_h = cur_w / aspect
+        pt = self._resolve_point(target_anchor_or_uv)
+        if clamp_to_bounds:
+            pt = self._clamp_camera_center(pt, cur_w, cur_h)
+        return (
+            sc.camera.frame.animate(run_time=float(run_time), rate_func=rate_func)
+            .move_to(pt)
+            .build()
+        )
+
+    def set_scrim(
+        self,
+        opacity: float,
+        *,
+        run_time: float = 0.4,
+        rate_func: Callable[[float], float] = Ease.in_out_cubic,
+    ) -> Animation:
+        """Animate the built-in full-bleed rack-focus scrim (``z=1.0``) to ``opacity``."""
+        return _FillOpacityTween(
+            self.scrim,
+            float(opacity),
+            run_time=float(run_time),
+            rate_func=rate_func,
+        )
+
+    def reveal_layer(
+        self,
+        layer_key: str = "layer_1",
+        *,
+        scrim_opacity: float | None = 0.48,
+        parallax_mode: Literal["registered", "spatial"] = "registered",
+        run_time: float = 0.65,
+    ) -> AnimationGroup:
+        """Choreograph foreground layer reveal with optional rack-focus scrim and parallax calibration."""
+        if layer_key not in self.layers:
+            avail = ", ".join(self._layer_order)
+            raise KeyError(
+                f"Unknown diorama layer {layer_key!r} on {self._ctl_name!r} (available: {avail})"
+            )
+        if parallax_mode not in ("registered", "spatial"):
+            raise ValueError(
+                f"Unknown parallax_mode {parallax_mode!r}; expected 'registered' or 'spatial'"
+            )
+        if layer_key != self._base_layer_key:
+            self._layer_parallax_modes[layer_key] = parallax_mode
+            self.update_parallax()
+
+        layer_mob = self.layers[layer_key]
+        anims: list[Animation] = [
+            _ImageOpacityTween(
+                layer_mob,
+                1.0,
+                run_time=float(run_time),
+                rate_func=Ease.out_cubic,
+            )
+        ]
+        if scrim_opacity is not None:
+            anims.append(self.set_scrim(float(scrim_opacity), run_time=float(run_time)))
+        return AnimationGroup(*anims, run_time=float(run_time))
+
+    def add_hud_callout(
+        self,
+        anchor_or_uv: str | tuple[float, float] | Sequence[float] | np.ndarray,
+        label: str,
+        *,
+        offset: np.ndarray | Sequence[float],
+        accent_color: str = BLUE_C,
+        font: str = "Inter",
+        font_size: float = 20,
+        max_width: float = 4.2,
+    ) -> VGroup:
+        """Build a ``SAFE_FRAME``-clamped floating elbow-leader HUD callout (``_ctl_plane='hud'``, ``z=5.0``)."""
+        raw_anchor = self._resolve_point(anchor_or_uv)
+        off_arr = np.asarray(offset, dtype=float).ravel()
+        off_vec = np.array(
+            [
+                float(off_arr[0]) if off_arr.size >= 1 else 0.0,
+                float(off_arr[1]) if off_arr.size >= 2 else 0.0,
+                0.0,
+            ],
+            dtype=float,
+        )
+
+        # Build compact dark-glass label pill
+        lbl = ProseText(label, font_size=font_size, color=WHITE, font=font)
+        max_lbl_w = max(0.8, float(max_width) - 0.34)
+        if lbl.width > max_lbl_w:
+            lbl.scale_to_fit_width(max_lbl_w)
+        pill_rect = RoundedRectangle(
+            width=lbl.width + 0.34,
+            height=max(0.42, lbl.height + 0.18),
+            corner_radius=0.10,
+            fill_color=CARD_BG_ELEVATED,
+            fill_opacity=0.94,
+            stroke_color=accent_color,
+            stroke_width=1.8,
+        )
+        lbl.move_to(pill_rect.get_center())
+        pill = VGroup(pill_rect, lbl)
+
+        margin = 0.08
+        half_pw = float(pill.width) / 2.0
+        half_ph = float(pill.height) / 2.0
+        raw_pill_c = raw_anchor + off_vec
+        px = max(
+            SAFE_FRAME.x_min + half_pw + margin,
+            min(SAFE_FRAME.x_max - half_pw - margin, float(raw_pill_c[0])),
+        )
+        py = max(
+            SAFE_FRAME.y_min + half_ph + margin,
+            min(SAFE_FRAME.y_max - half_ph - margin, float(raw_pill_c[1])),
+        )
+        pill_c = np.array([px, py, 0.0], dtype=float)
+        pill.move_to(pill_c)
+
+        # Clamp anchor dot strictly inside SAFE_FRAME so HUD callout never triggers caption/edge errors
+        dx = max(
+            SAFE_FRAME.x_min + margin,
+            min(SAFE_FRAME.x_max - margin, float(raw_anchor[0])),
+        )
+        dy = max(
+            SAFE_FRAME.y_min + margin,
+            min(SAFE_FRAME.y_max - margin, float(raw_anchor[1])),
+        )
+        dot_pt = np.array([dx, dy, 0.0], dtype=float)
+
+        attach_x = px - half_pw if px >= dx else px + half_pw
+        attach_pt = np.array([attach_x, py, 0.0], dtype=float)
+        elbow_x = dx + 0.45 * (attach_x - dx)
+        elbow_pt = np.array([elbow_x, py, 0.0], dtype=float)
+
+        leader = VMobject(stroke_color=accent_color, stroke_width=2.0)
+        leader.set_points_as_corners([dot_pt, elbow_pt, attach_pt])
+        dot = Dot(point=dot_pt, radius=0.055, color=accent_color)
+
+        callout = VGroup(leader, dot, pill)
+        callout.leader = leader
+        callout.dot = dot
+        callout.pill = pill
+        callout.label_mob = lbl
+        callout.set_z_index(5.0)
+        callout._ctl_plane = "hud"
+        callout._ctl_name = f"hud_callout:{label[:24]}"
+        callout._ctl_parallax_shift = PARALLAX_HUD_SHIFT
+
+        base_c = callout.get_center().copy()
+
+        def _hud_callout_parallax(mob: Mobject) -> None:
+            cam_delta, _ = self._camera_delta_and_zoom()
+            target_c = base_c + PARALLAX_HUD_SHIFT * cam_delta
+            if float(np.linalg.norm(mob.get_center() - target_c)) > 1e-7:
+                mob.move_to(target_c)
+
+        callout._ctl_parallax_updater = _hud_callout_parallax
+        if self.scene is not None:
+            callout.add_updater(_hud_callout_parallax)
+            _hud_callout_parallax(callout)
+
+        self._hud_callouts.append(callout)
+        return callout
+
+    def start_micro_drift(
+        self,
+        amplitude_scale: float = 0.03,
+        period_s: float = 12.0,
+    ) -> Self:
+        """Start subtle periodic living-frame breathing scoped strictly to this diorama."""
+        if self._drift_updater is not None:
+            self.remove_updater(self._drift_updater)
+            self._drift_updater = None
+
+        self._drift_amplitude_scale = max(0.0, float(amplitude_scale))
+        self._drift_period_s = max(0.5, float(period_s))
+        self._diorama_drift_active = True
+        if self.scene is not None:
+            self.scene._active_drift_dioramas.add(id(self))
+            self.scene._diorama_drift_active = True
+
+        def _drift_tick(_mob: Mobject, dt: float) -> None:
+            if not self._diorama_drift_active:
+                return
+            self._drift_elapsed_s += max(0.0, float(dt))
+            self.update_parallax()
+
+        self._drift_updater = _drift_tick
+        self.add_updater(_drift_tick)
+        return self
+
+    def stop_micro_drift(self) -> Self:
+        """Stop micro-drift cleanly before math derivations or static reading beats."""
+        self._diorama_drift_active = False
+        if self._drift_updater is not None:
+            self.remove_updater(self._drift_updater)
+            self._drift_updater = None
+        if self.scene is not None:
+            self.scene._active_drift_dioramas.discard(id(self))
+            self.scene._diorama_drift_active = bool(self.scene._active_drift_dioramas)
+        return self
+
+
 # ---------------------------------------------------------------------------
 # 1.5 AudioTimeline & LectureScene(MovingCameraScene) + Geometry QA
 # ---------------------------------------------------------------------------
+
+_DIGIT_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
+_APOSTROPHE_RE = re.compile(r"['\u2019]")
+_WORD_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?|[^\W_]+", re.UNICODE)
+
+
+def _normalize_word_tokens(text: str) -> list[str]:
+    """Normalize punctuation/case into comparable alphanumeric tokens (e.g. '$2,400/month' -> ['2400', 'month'])."""
+    cleaned = _DIGIT_COMMA_RE.sub("", str(text).lower())
+    cleaned = _APOSTROPHE_RE.sub("", cleaned)
+    return _WORD_TOKEN_RE.findall(cleaned)
 
 
 class AudioTimeline:
@@ -3265,11 +4000,30 @@ class AudioTimeline:
         self.scene_id: str = str(self.manifest.get("scene_id", "scene_00_unknown"))
         self._beats: dict[str, dict[str, Any]] = {}
         self._cues: dict[str, float] = {}
+        self._beat_words: dict[str, list[dict[str, Any]]] = {}
+        self._beat_flat_words: dict[str, list[tuple[str, str, float, float]]] = {}
+        self._all_words: list[tuple[str, str, float, float]] = []
         for beat in self.manifest.get("beats", []):
             bid = beat["beat_id"]
             self._beats[bid] = beat
             for cid, ts in beat.get("cues", {}).items():
                 self._cues[cid] = float(ts)
+            raw_words = beat.get("words") or []
+            indexed_raw: list[dict[str, Any]] = []
+            flat_for_beat: list[tuple[str, str, float, float]] = []
+            for entry in raw_words:
+                if not isinstance(entry, Mapping):
+                    continue
+                w_raw = str(entry.get("word") if "word" in entry else entry.get("text", ""))
+                s_val = float(entry.get("start_s", 0.0))
+                e_val = float(entry.get("end_s", s_val))
+                indexed_raw.append({"word": w_raw, "start_s": s_val, "end_s": e_val})
+                for tok in _normalize_word_tokens(w_raw):
+                    rec = (bid, tok, s_val, e_val)
+                    flat_for_beat.append(rec)
+                    self._all_words.append(rec)
+            self._beat_words[bid] = indexed_raw
+            self._beat_flat_words[bid] = flat_for_beat
 
         self._active_beat_id: str | None = None
         self._beat_records: dict[str, dict[str, Any]] = {}
@@ -3323,6 +4077,93 @@ class AudioTimeline:
                 self._beat_records[self._active_beat_id]["cue_misses"].append(
                     {
                         "cue_id": cue_id,
+                        "planned_s": round(target_s, 4),
+                        "actual_s": round(cur_s, 4),
+                        "late_s": late,
+                    }
+                )
+            wait_s = self.snap(min_wait) if min_wait > 0 else 0.0
+        else:
+            wait_s = max(delta, self.snap(min_wait))
+        self._wait(wait_s)
+        return wait_s
+
+    def word_time(
+        self,
+        phrase: str,
+        *,
+        beat_id: str | None = None,
+        occurrence: int = 1,
+        edge: Literal["start", "end"] = "start",
+    ) -> float:
+        """Look up frame-snapped timestamp for spoken ``phrase`` from ``words[]``."""
+        if edge not in ("start", "end"):
+            raise ValueError(f"Unknown word_time edge {edge!r}; expected 'start' or 'end'")
+        occ = int(occurrence)
+        if occ < 1:
+            raise ValueError(f"occurrence must be >= 1; got {occurrence}")
+        query = _normalize_word_tokens(phrase)
+        if not query:
+            raise KeyError(f"Empty or punctuation-only phrase {phrase!r} in word_time()")
+
+        resolved_beat = beat_id if beat_id is not None else self._active_beat_id
+        if resolved_beat is not None:
+            pool = self._beat_flat_words.get(resolved_beat, [])
+            scope_label = f"beat {resolved_beat!r}"
+        else:
+            pool = self._all_words
+            scope_label = f"scene {self.scene_id!r}"
+
+        k = len(query)
+        matches = 0
+        for idx in range(len(pool) - k + 1):
+            if all(pool[idx + j][1] == query[j] for j in range(k)):
+                matches += 1
+                if matches == occ:
+                    ts = pool[idx][2] if edge == "start" else pool[idx + k - 1][3]
+                    return self.snap(ts)
+
+        vocab = sorted({row[1] for row in pool})
+        close = difflib.get_close_matches(query[0], vocab, n=5)
+        hint_tokens = close if close else vocab[:10]
+        hint_label = "Closest tokens" if close else "Available tokens"
+        hint_str = ", ".join(hint_tokens) if hint_tokens else "<none>"
+        raise KeyError(
+            f"Phrase {phrase!r} (occurrence={occ}) not found in {scope_label} "
+            f"(matched {matches} time(s)). {hint_label}: {hint_str}"
+        )
+
+    def wait_until_word(
+        self,
+        phrase: str,
+        *,
+        beat_id: str | None = None,
+        occurrence: int = 1,
+        offset_s: float = 0.0,
+        min_wait: float = 0.0,
+        edge: Literal["start", "end"] = "start",
+    ) -> float:
+        """Advance timeline cleanly to ``word_time(phrase) + offset_s`` (recording late misses)."""
+        target_s = max(
+            0.0,
+            self.snap(
+                self.word_time(
+                    phrase,
+                    beat_id=beat_id,
+                    occurrence=occurrence,
+                    edge=edge,
+                )
+                + float(offset_s)
+            ),
+        )
+        cur_s = self.now()
+        delta = self.snap(target_s - cur_s)
+        if delta < -0.5 / self.fps:
+            late = round(cur_s - target_s, 4)
+            if self._active_beat_id and self._active_beat_id in self._beat_records:
+                self._beat_records[self._active_beat_id]["cue_misses"].append(
+                    {
+                        "cue_id": f"word:{phrase}",
                         "planned_s": round(target_s, 4),
                         "actual_s": round(cur_s, 4),
                         "late_s": late,
@@ -3458,6 +4299,37 @@ def _overlap_metrics(
     return inter / max(union, 1e-9), inter / min(area_a, area_b)
 
 
+def _resolve_mobject_plane(mob: Mobject) -> str:
+    """Resolve a mobject's logical render plane in ``CTL_PLANES`` with legacy fallback."""
+    explicit = getattr(mob, "_ctl_plane", None)
+    if isinstance(explicit, str) and explicit in CTL_PLANES:
+        return explicit
+    if getattr(mob, "_ctl_is_backdrop", False):
+        return "backdrop"
+    if getattr(mob, "_ctl_is_dim_mask", False):
+        return "scrim"
+    return "content"
+
+
+def _iter_qa_mobjects(mobjects: Iterable[Mobject]) -> Iterator[Mobject]:
+    """Yield QA target mobjects, recursively unwrapping anonymous Manim ``Group`` wrappers.
+
+    Only exact ``Group`` instances with neither ``_ctl_name`` nor ``_ctl_plane`` are
+    unwrapped (fixing multi-arg ``FadeIn(a, b, c)`` phantom full-screen bounding boxes);
+    specialized subclasses (``EditorialFrame``, ``ParallaxDiorama``, ``GlassCard``,
+    ``HeaderBar``, ``VGroup``) and named groups are always preserved intact.
+    """
+    for mob in mobjects:
+        if (
+            type(mob) is Group
+            and getattr(mob, "_ctl_name", None) is None
+            and getattr(mob, "_ctl_plane", None) is None
+        ):
+            yield from _iter_qa_mobjects(mob.submobjects)
+        else:
+            yield mob
+
+
 class LectureScene(MovingCameraScene):
     """Base scene combining Obsidian canvas, ``AudioTimeline``, ``StageManager``, CinemaKit v2 & QA."""
 
@@ -3528,8 +4400,15 @@ class LectureScene(MovingCameraScene):
         self._video_overlays: list[dict[str, Any]] = []
         self._sfx_events: list[dict[str, Any]] = []
         self._last_sfx_time_s: float = -1e9
-        self._default_cam_width: float | None = None
-        self._default_cam_center: np.ndarray | None = None
+        self._diorama_drift_active: bool = False
+        self._active_drift_dioramas: set[int] = set()
+        cam_frame = getattr(self.camera, "frame", None)
+        self._default_cam_width: float | None = (
+            float(cam_frame.width) if cam_frame is not None else None
+        )
+        self._default_cam_center: np.ndarray | None = (
+            cam_frame.get_center().copy() if cam_frame is not None else None
+        )
 
         manifest_env = os.environ.get("CTL_AUDIO_MANIFEST")
         manifest_path: Path | None = Path(manifest_env) if manifest_env else None
@@ -3710,6 +4589,166 @@ class LectureScene(MovingCameraScene):
         self.stage.register(register_as or asset_id, frame)
         return frame
 
+    def load_diorama(
+        self,
+        asset_id: str,
+        *,
+        overscan: float = 1.06,
+        scrim_color: str = SCRIM_BG,
+        register_as: str | None = None,
+        fallback_title: str | None = None,
+        fallback_subtitle: str | None = None,
+        fallback_icon: str | None = None,
+        accent_color: str = BLUE_C,
+    ) -> ParallaxDiorama | GlassCard:
+        """Load an unboxed full-bleed ``ParallaxDiorama`` (``1..6`` layers), auto-falling back to ``GlassCard``."""
+        if self.is_asset_fallback(asset_id):
+            card = GlassCard(
+                fallback_title or asset_id.replace("_", " ").title(),
+                body=fallback_subtitle,
+                icon=fallback_icon,
+                accent_color=accent_color,
+            )
+            fit_in_zone(card, MAIN_STAGE, scene=self)
+            self.stage.register(register_as or asset_id, card)
+            return card
+
+        png_path, anchors_path, _, entry, workspace_root = self._resolve_asset_paths(asset_id)
+        assets_dir = self.scene_dir.resolve() / "assets"
+        anchors_data: dict[str, Any] = {}
+        if anchors_path.is_file():
+            with contextlib.suppress(OSError, json.JSONDecodeError, ValueError, TypeError):
+                anchors_data = json.loads(anchors_path.read_text(encoding="utf-8"))
+
+        layer_paths: dict[str, Path] = {}
+        for source in (
+            entry.get("layers") if isinstance(entry, dict) else None,
+            anchors_data.get("layers"),
+        ):
+            if isinstance(source, dict):
+                for lkey, lraw in source.items():
+                    if isinstance(lraw, str):
+                        resolved = _resolve_layer_file(
+                            lraw,
+                            anchors_path if anchors_path.is_file() else None,
+                            workspace_root=workspace_root,
+                        )
+                        if resolved is not None:
+                            layer_paths[str(lkey)] = resolved
+
+        if (
+            not layer_paths
+            and isinstance(entry, dict)
+            and isinstance(entry.get("layer_paths"), list)
+        ):
+            for idx, lraw in enumerate(entry["layer_paths"][:6]):
+                if isinstance(lraw, str):
+                    resolved = _resolve_layer_file(
+                        lraw,
+                        anchors_path if anchors_path.is_file() else None,
+                        workspace_root=workspace_root,
+                    )
+                    if resolved is not None:
+                        layer_paths[f"layer_{idx}"] = resolved
+
+        for idx in range(6):
+            lkey = f"layer_{idx}"
+            if lkey not in layer_paths:
+                sib = assets_dir / f"{asset_id}_{lkey}.png"
+                if sib.is_file():
+                    layer_paths[lkey] = sib
+
+        if not layer_paths and png_path.is_file():
+            layer_paths["layer_0"] = png_path
+
+        if not layer_paths:
+            raise FileNotFoundError(
+                f"No diorama layers or PNG found for asset_id={asset_id!r} under {assets_dir}"
+            )
+
+        ordered = dict(
+            sorted(layer_paths.items(), key=lambda kv: _diorama_layer_sort_key(kv[0]))[:6]
+        )
+        diorama = ParallaxDiorama(
+            ordered,
+            anchors_path=anchors_path if anchors_path.is_file() else None,
+            overscan=overscan,
+            scrim_color=scrim_color,
+            scene=self,
+            asset_id=asset_id,
+        )
+        self.stage.register(register_as or asset_id, diorama)
+        diorama._ctl_plane = "diorama"
+        return diorama
+
+    def _detach_hud_updater(self, mobj: Mobject) -> None:
+        updater = getattr(mobj, "_ctl_hud_updater", None)
+        if updater is not None:
+            with contextlib.suppress(ValueError, TypeError):
+                mobj.remove_updater(updater)
+            mobj._ctl_hud_updater = None
+
+    def pin_to_hud(self, mobj: Mobject, *, z_index: float = 50.0) -> Mobject:
+        """Lock ``mobj`` statelessly to the camera viewport so zooms/dollies keep HUD chrome steady."""
+        self._detach_hud_updater(mobj)
+
+        base_fw = (
+            float(self._default_cam_width)
+            if self._default_cam_width is not None
+            else float(config.frame_width)
+        )
+        aspect = float(config.frame_width) / max(float(config.frame_height), 1e-6)
+        base_fh = base_fw / aspect
+        base_c = (
+            self._default_cam_center.copy()
+            if self._default_cam_center is not None
+            else ORIGIN.copy()
+        )
+
+        anchor = getattr(mobj, "_ctl_hud_anchor", None)
+        if anchor is None:
+            canon_c = mobj.get_center().copy()
+            nx = float(canon_c[0] - base_c[0]) / max(base_fw, 1e-6)
+            ny = float(canon_c[1] - base_c[1]) / max(base_fh, 1e-6)
+            nz = float(canon_c[2])
+            anchor = (nx, ny, nz, float(mobj.width), float(mobj.height), base_fw)
+            mobj._ctl_hud_anchor = anchor
+
+        nx, ny, nz, base_mob_w, base_mob_h, anchor_base_fw = anchor
+        mobj._ctl_plane = "hud"
+        mobj._ctl_hud_pinned = True
+        mobj.set_z_index(float(z_index))
+
+        def _hud_pin_updater(mob: Mobject) -> None:
+            cam_frame = getattr(self.camera, "frame", None)
+            if cam_frame is None:
+                return
+            cam_w = float(cam_frame.width)
+            cam_h = float(cam_frame.height)
+            cam_c = cam_frame.get_center()
+            scale_factor = cam_w / max(anchor_base_fw, 1e-6)
+            if base_mob_w > 1e-6:
+                target_w = base_mob_w * scale_factor
+                cur_w = float(mob.width)
+                if cur_w > 1e-6 and abs(cur_w - target_w) > 1e-7:
+                    mob.scale(target_w / cur_w)
+            elif base_mob_h > 1e-6:
+                target_h = base_mob_h * scale_factor
+                cur_h = float(mob.height)
+                if cur_h > 1e-6 and abs(cur_h - target_h) > 1e-7:
+                    mob.scale(target_h / cur_h)
+            target_c = np.array(
+                [float(cam_c[0]) + nx * cam_w, float(cam_c[1]) + ny * cam_h, nz],
+                dtype=float,
+            )
+            if float(np.linalg.norm(mob.get_center() - target_c)) > 1e-7:
+                mob.move_to(target_c)
+
+        mobj._ctl_hud_updater = _hud_pin_updater
+        mobj.add_updater(_hud_pin_updater)
+        _hud_pin_updater(mobj)
+        return mobj
+
     def swap_header(
         self,
         title: str,
@@ -3724,6 +4763,7 @@ class LectureScene(MovingCameraScene):
         font: str = "CMU Serif",
         run_time: float = 0.40,
         sfx: str | None = "whoosh_in",
+        hud_pinned: bool = True,
     ) -> HeaderBar:
         """Install or sequentially swap the active ``HeaderBar`` with zero double-exposure."""
         new_hdr = HeaderBar(
@@ -3736,30 +4776,81 @@ class LectureScene(MovingCameraScene):
             badge_color=badge_color,
             font_size=font_size,
             font=font,
+            hud_pinned=hud_pinned,
         )
+        if hud_pinned:
+            self.pin_to_hud(new_hdr)
         if sfx:
             self.sfx(sfx)
 
+        cam_frame = getattr(self.camera, "frame", None)
+        base_fw = (
+            float(self._default_cam_width)
+            if self._default_cam_width is not None
+            else float(config.frame_width)
+        )
+        cam_scale = float(cam_frame.width) / max(base_fw, 1e-6) if cam_frame is not None else 1.0
+
         old_hdr = self._active_header
         if old_hdr is None or old_hdr not in self.mobjects:
+            if old_hdr is not None:
+                self._detach_hud_updater(old_hdr)
             self.stage.register("__header__", new_hdr)
             self._active_header = new_hdr
-            self.play(enter(new_hdr, direction=DOWN * 0.14, run_time=run_time))
+            self.play(enter(new_hdr, direction=DOWN * (0.14 * cam_scale), run_time=run_time))
             return new_hdr
 
+        self._detach_hud_updater(old_hdr)
         fps = max(1, self.timeline.fps)
         out_rt = max(1.0 / fps, float(run_time) * 0.45)
         in_rt = max(1.0 / fps, float(run_time) * 0.55)
         self.play(
             Succession(
-                FadeOut(old_hdr, shift=UP * 0.10, run_time=out_rt, rate_func=Ease.in_cubic),
-                FadeIn(new_hdr, shift=DOWN * 0.10, run_time=in_rt, rate_func=Ease.out_cubic),
+                FadeOut(
+                    old_hdr,
+                    shift=UP * (0.10 * cam_scale),
+                    run_time=out_rt,
+                    rate_func=Ease.in_cubic,
+                ),
+                FadeIn(
+                    new_hdr,
+                    shift=DOWN * (0.10 * cam_scale),
+                    run_time=in_rt,
+                    rate_func=Ease.out_cubic,
+                ),
             )
         )
         self.remove(old_hdr)
         self.stage.register("__header__", new_hdr)
         self._active_header = new_hdr
         return new_hdr
+
+    def hide_header(self, run_time: float = 0.25) -> Animation | None:
+        """Return a clean exit animation clearing the active ``HeaderBar`` for full-bleed cinema shots."""
+        old_hdr = self._active_header
+        self._active_header = None
+        self.stage._registry.pop("__header__", None)
+        if old_hdr is None:
+            return None
+        self._detach_hud_updater(old_hdr)
+        if old_hdr not in self.mobjects:
+            return None
+        cam_frame = getattr(self.camera, "frame", None)
+        base_fw = (
+            float(self._default_cam_width)
+            if self._default_cam_width is not None
+            else float(config.frame_width)
+        )
+        cam_scale = float(cam_frame.width) / max(base_fw, 1e-6) if cam_frame is not None else 1.0
+        if float(run_time) <= 0.0:
+            self.remove(old_hdr)
+            return None
+        return FadeOut(
+            old_hdr,
+            shift=UP * (0.10 * cam_scale),
+            run_time=float(run_time),
+            rate_func=Ease.in_cubic,
+        )
 
     def wait_to(self, t_s: float) -> float:
         """Advance scene timeline cleanly to absolute timestamp ``t_s`` (frame-snapped)."""
@@ -3840,10 +4931,12 @@ class LectureScene(MovingCameraScene):
         apply_saturation_grade: bool = False,
         strip_audio: bool = True,
         register_as: str | None = None,
+        bezel: bool | None = None,
     ) -> Group:
-        """Mount a pre-rendered ``html_motion`` video slot (keyframe in draft, bezel + sidecar in final)."""
+        """Mount a pre-rendered ``html_motion`` video slot (keyframe in draft, bezel/pass-through + sidecar in final)."""
         quality = os.environ.get("CTL_RENDER_QUALITY", "draft").strip().lower()
         is_final = quality.startswith("final")
+        effective_bezel = (zone != FULL_BLEED) if bezel is None else bool(bezel)
         png_path, anchors_path, mp4_path, _, workspace_root = self._resolve_asset_paths(asset_id)
 
         # Also check anchors.json for mp4_path if not already found
@@ -3859,8 +4952,49 @@ class LectureScene(MovingCameraScene):
                         mp4_path = resolved_mp4
 
         if not is_final or not mp4_path.is_file():
-            if png_path.is_file():
-                slot: Group = EditorialFrame(
+            if not effective_bezel:
+                if png_path.is_file():
+                    card = AnchorOverlayCard(
+                        png_path,
+                        anchors_path=anchors_path if anchors_path.is_file() else None,
+                        zone=None,
+                    )
+                    fit_in_zone(
+                        card,
+                        zone,
+                        buff=0.0,
+                        allow_upscale=(zone == FULL_BLEED),
+                        scene=self,
+                    )
+                    if zone == FULL_BLEED:
+                        card._ctl_plane = "diorama"
+                    slot: Group = Group(card)
+                    slot.card = card
+                    slot.viewport = card
+                else:
+                    viewport = Rectangle(
+                        width=zone.width,
+                        height=zone.height,
+                        fill_color="#06090F",
+                        fill_opacity=1.0,
+                        stroke_width=0.0,
+                    ).move_to(zone.center)
+                    if zone == FULL_BLEED:
+                        viewport._ctl_plane = "diorama"
+                    slot = Group(viewport)
+                    slot.card = viewport
+                    slot.viewport = viewport
+                slot.bg = None
+                slot.glow = None
+                slot.border = None
+                slot.sheen = None
+                slot.eyebrow_mob = None
+                slot.caption_mob = None
+                slot._ctl_name = f"video_slot:{asset_id}"
+                if zone == FULL_BLEED:
+                    slot._ctl_plane = "diorama"
+            elif png_path.is_file():
+                slot = EditorialFrame(
                     png_path,
                     zone=zone,
                     accent_color=accent_color,
@@ -3909,9 +5043,11 @@ class LectureScene(MovingCameraScene):
 
             slot.ken_burns = _ken_burns
             self.stage.register(register_as or asset_id, slot)
+            if not effective_bezel and zone == FULL_BLEED:
+                slot._ctl_plane = "diorama"
             return slot
 
-        # Final mode with existing MP4: build bezel + record VideoOverlaySpec for Step 4 FFmpeg
+        # Final mode with existing MP4: build bezel or bezel-free placeholder + VideoOverlaySpec
         aspect = 16.0 / 9.0
         canvas_px = anchors_data.get("canvas_px")
         if isinstance(canvas_px, dict) and canvas_px.get("width") and canvas_px.get("height"):
@@ -3921,114 +5057,168 @@ class LectureScene(MovingCameraScene):
                 if im.height > 0:
                     aspect = max(0.25, float(im.width) / float(im.height))
 
-        pad = 0.12
-        buff = 0.15
-        header_h = 0.34 if eyebrow else 0.0
-        footer_h = 0.30 if caption else 0.0
-        avail_w = max(1.0, zone.width - 2.0 * buff - 2.0 * pad)
-        avail_h = max(0.8, zone.height - 2.0 * buff - 2.0 * pad - header_h - footer_h)
-        if avail_w / avail_h > aspect:
-            vp_h = avail_h
-            vp_w = vp_h * aspect
-        else:
-            vp_w = avail_w
-            vp_h = vp_w / aspect
-
-        frame_w = vp_w + 2.0 * pad
-        frame_h = vp_h + 2.0 * pad + header_h + footer_h
-        bg, glow, border, sheen = _build_glass_box_layers(
-            frame_w,
-            frame_h,
-            corner_radius=corner_radius,
-            fill_color=CARD_BG,
-            fill_opacity=0.95,
-            border_color=CARD_BORDER,
-            accent_color=accent_color,
-            glow=True,
-            border_width=1.8,
-        )
-        if glow is not None:
-            glow._ctl_is_backdrop = True
-        vp_center_y = (footer_h - header_h) / 2.0
-        viewport = RoundedRectangle(
-            width=vp_w,
-            height=vp_h,
-            corner_radius=max(0.04, corner_radius - 0.04),
-            fill_color="#06090F",
-            fill_opacity=1.0,
-            stroke_width=0.0,
-        ).move_to(np.array([0.0, vp_center_y, 0.0]))
-
-        bezel = Group()
-        bezel.bg = bg
-        bezel.glow = glow
-        bezel.viewport = viewport
-        bezel.card = viewport
-        bezel.border = border
-        bezel.sheen = sheen
-        bezel.add(bg)
-        if glow is not None:
-            bezel.add(glow)
-        bezel.add(viewport, border, sheen)
-
-        bezel.eyebrow_mob = None
-        if eyebrow:
-            eb = ProseText(eyebrow.upper(), font_size=14, color=accent_color, font="Inter")
-            if eb.width > vp_w:
-                eb.scale_to_fit_width(vp_w)
-            eb.move_to(
-                np.array(
-                    [
-                        -frame_w / 2.0 + pad + eb.width / 2.0,
-                        frame_h / 2.0 - pad - header_h / 2.0 + 0.02,
-                        0.0,
-                    ]
-                )
-            )
-            bezel.eyebrow_mob = eb
-            bezel.add(eb)
-
-        bezel.caption_mob = None
-        if caption:
-            cap = ProseText(caption, font_size=18, color=GREY_B, font="Inter")
-            if cap.width > vp_w:
-                cap.scale_to_fit_width(vp_w)
-            cap.move_to(
-                np.array(
-                    [
-                        -frame_w / 2.0 + pad + cap.width / 2.0,
-                        -frame_h / 2.0 + pad + footer_h / 2.0 - 0.02,
-                        0.0,
-                    ]
-                )
-            )
-            bezel.caption_mob = cap
-            bezel.add(cap)
-
-        fit_in_zone(bezel, zone, buff=buff, scene=self)
-        bezel._ctl_name = f"video_slot:{asset_id}"
-
-        # Project viewport world bbox into target pixel coordinates
         res_w = int(config.pixel_width)
         res_h = int(config.pixel_height)
         fw = float(config.frame_width)
         fh = float(config.frame_height)
-        vp_bbox = _mobject_world_bbox(viewport)
-        if vp_bbox is None:
-            x0, y0, x1, y1 = -vp_w / 2.0, -vp_h / 2.0, vp_w / 2.0, vp_h / 2.0
+
+        if not effective_bezel:
+            if zone == FULL_BLEED:
+                vp_w = FULL_BLEED.width
+                vp_h = FULL_BLEED.height
+            else:
+                avail_w = max(0.5, zone.width)
+                avail_h = max(0.5, zone.height)
+                if avail_w / avail_h > aspect:
+                    vp_h = avail_h
+                    vp_w = vp_h * aspect
+                else:
+                    vp_w = avail_w
+                    vp_h = vp_w / aspect
+            viewport = Rectangle(
+                width=vp_w,
+                height=vp_h,
+                fill_color="#06090F",
+                fill_opacity=1.0,
+                stroke_width=0.0,
+            ).move_to(zone.center)
+            bezel_grp = Group(viewport)
+            bezel_grp.bg = None
+            bezel_grp.glow = None
+            bezel_grp.viewport = viewport
+            bezel_grp.card = viewport
+            bezel_grp.border = None
+            bezel_grp.sheen = None
+            bezel_grp.eyebrow_mob = None
+            bezel_grp.caption_mob = None
+            bezel_grp._ctl_name = f"video_slot:{asset_id}"
+
+            if zone == FULL_BLEED:
+                viewport._ctl_plane = "diorama"
+                bezel_grp._ctl_plane = "diorama"
+                px_x, px_y, px_w, px_h = 0, 0, res_w, res_h
+            else:
+                vp_bbox = _mobject_world_bbox(viewport)
+                if vp_bbox is None:
+                    x0, y0, x1, y1 = -vp_w / 2.0, -vp_h / 2.0, vp_w / 2.0, vp_h / 2.0
+                else:
+                    x0, y0, x1, y1 = vp_bbox
+                px_x0 = round(((x0 + fw / 2.0) / fw) * res_w)
+                px_x1 = round(((x1 + fw / 2.0) / fw) * res_w)
+                px_y0 = round(((fh / 2.0 - y1) / fh) * res_h)
+                px_y1 = round(((fh / 2.0 - y0) / fh) * res_h)
+                px_x = max(0, min(res_w - 2, px_x0))
+                px_y = max(0, min(res_h - 2, px_y0))
+                px_w = max(2, min(res_w - px_x, px_x1 - px_x))
+                px_h = max(2, min(res_h - px_y, px_y1 - px_y))
+                px_w = max(2, px_w - (px_w % 2))
+                px_h = max(2, px_h - (px_h % 2))
+            corner_radius_px = 0
         else:
-            x0, y0, x1, y1 = vp_bbox
-        px_x0 = round(((x0 + fw / 2.0) / fw) * res_w)
-        px_x1 = round(((x1 + fw / 2.0) / fw) * res_w)
-        px_y0 = round(((fh / 2.0 - y1) / fh) * res_h)
-        px_y1 = round(((fh / 2.0 - y0) / fh) * res_h)
-        px_x = max(0, min(res_w - 2, px_x0))
-        px_y = max(0, min(res_h - 2, px_y0))
-        px_w = max(2, min(res_w - px_x, px_x1 - px_x))
-        px_h = max(2, min(res_h - px_y, px_y1 - px_y))
-        px_w = max(2, px_w - (px_w % 2))
-        px_h = max(2, px_h - (px_h % 2))
-        corner_radius_px = min(200, max(0, round(float(corner_radius) * (res_h / fh))))
+            pad = 0.12
+            buff = 0.15
+            header_h = 0.34 if eyebrow else 0.0
+            footer_h = 0.30 if caption else 0.0
+            avail_w = max(1.0, zone.width - 2.0 * buff - 2.0 * pad)
+            avail_h = max(0.8, zone.height - 2.0 * buff - 2.0 * pad - header_h - footer_h)
+            if avail_w / avail_h > aspect:
+                vp_h = avail_h
+                vp_w = vp_h * aspect
+            else:
+                vp_w = avail_w
+                vp_h = vp_w / aspect
+
+            frame_w = vp_w + 2.0 * pad
+            frame_h = vp_h + 2.0 * pad + header_h + footer_h
+            bg, glow, border, sheen = _build_glass_box_layers(
+                frame_w,
+                frame_h,
+                corner_radius=corner_radius,
+                fill_color=CARD_BG,
+                fill_opacity=0.95,
+                border_color=CARD_BORDER,
+                accent_color=accent_color,
+                glow=True,
+                border_width=1.8,
+            )
+            if glow is not None:
+                glow._ctl_is_backdrop = True
+            vp_center_y = (footer_h - header_h) / 2.0
+            viewport = RoundedRectangle(
+                width=vp_w,
+                height=vp_h,
+                corner_radius=max(0.04, corner_radius - 0.04),
+                fill_color="#06090F",
+                fill_opacity=1.0,
+                stroke_width=0.0,
+            ).move_to(np.array([0.0, vp_center_y, 0.0]))
+
+            bezel_grp = Group()
+            bezel_grp.bg = bg
+            bezel_grp.glow = glow
+            bezel_grp.viewport = viewport
+            bezel_grp.card = viewport
+            bezel_grp.border = border
+            bezel_grp.sheen = sheen
+            bezel_grp.add(bg)
+            if glow is not None:
+                bezel_grp.add(glow)
+            bezel_grp.add(viewport, border, sheen)
+
+            bezel_grp.eyebrow_mob = None
+            if eyebrow:
+                eb = ProseText(eyebrow.upper(), font_size=14, color=accent_color, font="Inter")
+                if eb.width > vp_w:
+                    eb.scale_to_fit_width(vp_w)
+                eb.move_to(
+                    np.array(
+                        [
+                            -frame_w / 2.0 + pad + eb.width / 2.0,
+                            frame_h / 2.0 - pad - header_h / 2.0 + 0.02,
+                            0.0,
+                        ]
+                    )
+                )
+                bezel_grp.eyebrow_mob = eb
+                bezel_grp.add(eb)
+
+            bezel_grp.caption_mob = None
+            if caption:
+                cap = ProseText(caption, font_size=18, color=GREY_B, font="Inter")
+                if cap.width > vp_w:
+                    cap.scale_to_fit_width(vp_w)
+                cap.move_to(
+                    np.array(
+                        [
+                            -frame_w / 2.0 + pad + cap.width / 2.0,
+                            -frame_h / 2.0 + pad + footer_h / 2.0 - 0.02,
+                            0.0,
+                        ]
+                    )
+                )
+                bezel_grp.caption_mob = cap
+                bezel_grp.add(cap)
+
+            fit_in_zone(bezel_grp, zone, buff=buff, scene=self)
+            bezel_grp._ctl_name = f"video_slot:{asset_id}"
+
+            # Project viewport world bbox into target pixel coordinates
+            vp_bbox = _mobject_world_bbox(viewport)
+            if vp_bbox is None:
+                x0, y0, x1, y1 = -vp_w / 2.0, -vp_h / 2.0, vp_w / 2.0, vp_h / 2.0
+            else:
+                x0, y0, x1, y1 = vp_bbox
+            px_x0 = round(((x0 + fw / 2.0) / fw) * res_w)
+            px_x1 = round(((x1 + fw / 2.0) / fw) * res_w)
+            px_y0 = round(((fh / 2.0 - y1) / fh) * res_h)
+            px_y1 = round(((fh / 2.0 - y0) / fh) * res_h)
+            px_x = max(0, min(res_w - 2, px_x0))
+            px_y = max(0, min(res_h - 2, px_y0))
+            px_w = max(2, min(res_w - px_x, px_x1 - px_x))
+            px_h = max(2, min(res_h - px_y, px_y1 - px_y))
+            px_w = max(2, px_w - (px_w % 2))
+            px_h = max(2, px_h - (px_h % 2))
+            corner_radius_px = min(200, max(0, round(float(corner_radius) * (res_h / fh))))
 
         if start_cue is not None:
             if start_cue not in self.timeline._cues:
@@ -4069,9 +5259,11 @@ class LectureScene(MovingCameraScene):
             _ = scale
             return Wait(max(0.0, float(dur if dur is not None else duration_s)))
 
-        bezel.ken_burns = _noop_ken_burns
-        self.stage.register(register_as or asset_id, bezel)
-        return bezel
+        bezel_grp.ken_burns = _noop_ken_burns
+        self.stage.register(register_as or asset_id, bezel_grp)
+        if not effective_bezel and zone == FULL_BLEED:
+            bezel_grp._ctl_plane = "diorama"
+        return bezel_grp
 
     def sfx(
         self,
@@ -4080,8 +5272,10 @@ class LectureScene(MovingCameraScene):
         offset_s: float = 0.0,
         volume_db: float = 0.0,
         beat_id: str | None = None,
+        align: Literal["start", "apex"] = "start",
+        anim_run_time: float = 0.0,
     ) -> bool:
-        """Schedule a bundled micro-SFX cue with 450ms refractory gating (written on tear_down)."""
+        """Schedule a bundled micro-SFX cue with 450ms refractory gating and optional apex sync."""
         if cue_name not in SFX_CUE_NAMES:
             raise ValueError(
                 f"Unknown SFX cue {cue_name!r}; expected one of {sorted(SFX_CUE_NAMES)}"
@@ -4089,9 +5283,18 @@ class LectureScene(MovingCameraScene):
         vol = float(volume_db)
         if not (-24.0 <= vol <= 6.0):
             raise ValueError(f"SFX volume_db must lie in [-24.0, 6.0]; got {vol}")
+        if align not in ("start", "apex"):
+            raise ValueError(f"Unknown SFX align {align!r}; expected 'start' or 'apex'")
+
+        apex_offset_s = 0.0
+        if align == "apex":
+            if cue_name in _SFX_SWELL_CUES:
+                apex_offset_s = SFX_SWELL_LEAD_S
+            elif cue_name in _SFX_IMPACT_CUES:
+                apex_offset_s = 0.5 * max(0.0, float(anim_run_time))
 
         fps = max(1, min(120, round(float(config.frame_rate))))
-        event_s = max(0.0, self.timeline.now() + float(offset_s))
+        event_s = max(0.0, self.timeline.now() + float(offset_s) + apex_offset_s)
         if (
             cue_name not in _SFX_PRIORITY_CUES
             and (event_s - self._last_sfx_time_s) < SFX_REFRACTORY_S - 1e-9
@@ -4112,7 +5315,7 @@ class LectureScene(MovingCameraScene):
         return True
 
     def verify_frame(self, label: str = "check") -> list[dict[str, Any]]:
-        """Run programmatic safe-frame, caption-band, overlap, and image-budget QA checks."""
+        """Run plane-aware safe-frame, caption-band, intra-plane overlap, and image-budget QA checks."""
         cam_frame = getattr(self.camera, "frame", None)
         is_zoomed = (
             cam_frame is not None and float(cam_frame.width) < float(config.frame_width) - 0.1
@@ -4122,18 +5325,35 @@ class LectureScene(MovingCameraScene):
         now_s = round(self.timeline.now(), 4)
         found: list[dict[str, Any]] = []
 
-        visible: list[tuple[str, Mobject, tuple[float, float, float, float]]] = []
-        image_ids: set[int] = set()
+        visible: list[tuple[str, Mobject, tuple[float, float, float, float], str]] = []
+        raw_image_ids: set[int] = set()
+        image_asset_ids: set[int] = set()
+        seen_mob_ids: set[int] = set()
 
-        for idx, mob in enumerate(self.mobjects):
+        for idx, mob in enumerate(_iter_qa_mobjects(self.mobjects)):
             if mob is cam_frame or isinstance(mob, ValueTracker):
                 continue
+            mob_id = id(mob)
+            if mob_id in seen_mob_ids:
+                continue
+            seen_mob_ids.add(mob_id)
+
+            plane = _resolve_mobject_plane(mob)
             has_card = isinstance(mob, AnchorOverlayCard)
+            mob_img_ids: set[int] = set()
             for sub in mob.get_family():
                 if isinstance(sub, ImageMobject):
-                    image_ids.add(id(sub))
+                    mob_img_ids.add(id(sub))
                 if isinstance(sub, AnchorOverlayCard):
                     has_card = True
+            if mob_img_ids:
+                raw_image_ids.update(mob_img_ids)
+                if isinstance(mob, EditorialFrame):
+                    image_asset_ids.add(id(mob.card))
+                else:
+                    parent_card = getattr(mob, "_ctl_parent_card", None)
+                    image_asset_ids.add(id(parent_card) if parent_card is not None else mob_id)
+
             wbbox = _mobject_world_bbox(mob)
             if wbbox is None:
                 continue
@@ -4142,13 +5362,14 @@ class LectureScene(MovingCameraScene):
             if is_zoomed and (vx1 < -half_w or vx0 > half_w or vy1 < -half_h or vy0 > half_h):
                 continue
             name = getattr(mob, "_ctl_name", None) or f"{type(mob).__name__}_{idx}"
-            visible.append((name, mob, vbbox))
+            visible.append((name, mob, vbbox, plane))
 
-            if getattr(mob, "_ctl_is_dim_mask", False) or getattr(mob, "_ctl_is_backdrop", False):
+            # EDGE_OVERFLOW & CAPTION_ZONE_INTRUSION apply ONLY to foreground 'content' & 'hud' planes
+            if plane not in ("content", "hud"):
                 continue
             # When intentionally zoomed into a detail anchor of an AnchorOverlayCard,
             # check the card's world-space safe bounds rather than flagging zoomed canvas bleed.
-            check_box = wbbox if (is_zoomed and has_card) else vbbox
+            check_box = wbbox if (is_zoomed and has_card and plane == "content") else vbbox
             x0, y0, x1, y1 = check_box
             if (
                 x0 < SAFE_FRAME.x_min - 0.05
@@ -4162,6 +5383,7 @@ class LectureScene(MovingCameraScene):
                         "label": label,
                         "time_s": now_s,
                         "mobject": name,
+                        "plane": plane,
                         "bbox": [round(v, 3) for v in check_box],
                         "message": f"`{name}` extends outside SAFE_FRAME at {label} (t={now_s}s).",
                     }
@@ -4174,6 +5396,7 @@ class LectureScene(MovingCameraScene):
                         "label": label,
                         "time_s": now_s,
                         "mobject": name,
+                        "plane": plane,
                         "bbox": [round(v, 3) for v in check_box],
                         "message": (
                             f"`{name}` bottom y={y0:.3f} intrudes into reserved "
@@ -4182,33 +5405,32 @@ class LectureScene(MovingCameraScene):
                     }
                 )
 
-        if len(image_ids) > 5:
+        if len(image_asset_ids) > 5 or len(raw_image_ids) > 8:
             found.append(
                 {
                     "code": "IMAGE_BUDGET_EXCEEDED",
                     "severity": "ERROR",
                     "label": label,
                     "time_s": now_s,
-                    "count": len(image_ids),
-                    "message": f"{len(image_ids)} simultaneous ImageMobjects exceed 5-card RAM cap.",
+                    "count": len(raw_image_ids),
+                    "asset_count": len(image_asset_ids),
+                    "raw_image_count": len(raw_image_ids),
+                    "message": (
+                        f"{len(image_asset_ids)} distinct image assets "
+                        f"({len(raw_image_ids)} raw ImageMobjects) exceed "
+                        f"5-asset / 8-layer RAM cap."
+                    ),
                 }
             )
 
+        # MOBJECT_OVERLAP checked STRICTLY WITHIN 'content' (content x content) and 'hud' (hud x hud)
         for i in range(len(visible)):
-            name_a, mob_a, box_a = visible[i]
-            if (
-                getattr(mob_a, "_ctl_ignore_overlap", False)
-                or getattr(mob_a, "_ctl_is_dim_mask", False)
-                or getattr(mob_a, "_ctl_is_backdrop", False)
-            ):
+            name_a, mob_a, box_a, plane_a = visible[i]
+            if plane_a not in ("content", "hud") or getattr(mob_a, "_ctl_ignore_overlap", False):
                 continue
             for j in range(i + 1, len(visible)):
-                name_b, mob_b, box_b = visible[j]
-                if (
-                    getattr(mob_b, "_ctl_ignore_overlap", False)
-                    or getattr(mob_b, "_ctl_is_dim_mask", False)
-                    or getattr(mob_b, "_ctl_is_backdrop", False)
-                ):
+                name_b, mob_b, box_b, plane_b = visible[j]
+                if plane_b != plane_a or getattr(mob_b, "_ctl_ignore_overlap", False):
                     continue
                 if (
                     getattr(mob_a, "_ctl_parent_card", None) is mob_b
@@ -4223,12 +5445,13 @@ class LectureScene(MovingCameraScene):
                             "severity": "ERROR",
                             "label": label,
                             "time_s": now_s,
+                            "plane": plane_a,
                             "mobjects": [name_a, name_b],
                             "iou": round(iou, 4),
                             "iomin": round(iomin, 4),
                             "message": (
-                                f"Overlap between `{name_a}` and `{name_b}` at {label} "
-                                f"(t={now_s}s, IoU={iou:.2f}, IoMin={iomin:.2f})."
+                                f"Overlap between `{name_a}` and `{name_b}` on plane `{plane_a}` "
+                                f"at {label} (t={now_s}s, IoU={iou:.2f}, IoMin={iomin:.2f})."
                             ),
                         }
                     )
@@ -4319,8 +5542,10 @@ __all__ = [
     "CARD_BG",
     "CARD_BG_ELEVATED",
     "CARD_BORDER",
+    "CTL_PLANES",
     "DARK_INK",
     "EQUATION_DOCK",
+    "FULL_BLEED",
     "GOLD_C",
     "GREEN_C",
     "GREY_A",
@@ -4334,13 +5559,20 @@ __all__ = [
     "OBSIDIAN_DIM_BG",
     "ORANGE_C",
     "PALETTE",
+    "PARALLAX_HUD_SHIFT",
+    "PARALLAX_REGISTERED_SHIFT",
+    "PARALLAX_REGISTERED_ZOOM",
+    "PARALLAX_SPATIAL_SHIFT",
+    "PARALLAX_SPATIAL_ZOOM",
     "PINK_C",
     "PURPLE_C",
     "RED_C",
     "RIGHT_ZONE",
     "SAFE_FRAME",
+    "SCRIM_BG",
     "SFX_CUE_NAMES",
     "SFX_REFRACTORY_S",
+    "SFX_SWELL_LEAD_S",
     "TEAL_C",
     "TOP_HEADER",
     "WHITE",
@@ -4359,6 +5591,7 @@ __all__ = [
     "LectureScene",
     "MetricStatCard",
     "MonoText",
+    "ParallaxDiorama",
     "ProseText",
     "SafeAxes",
     "SafeBarChart",

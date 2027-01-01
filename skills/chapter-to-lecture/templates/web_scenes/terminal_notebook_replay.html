@@ -1,0 +1,457 @@
+{% extends "_base_web_scene.html" %}
+{% block archetype %}terminal_notebook_replay{% endblock %}
+{% block uses_webgl %}false{% endblock %}
+
+{% block vendor_styles %}
+  <link rel="stylesheet" href="https://ctl.local/vendor/xterm/xterm.css" />
+{% endblock %}
+
+{% block extra_css %}
+  .tnr-grid {
+    display: grid;
+    grid-template-columns: 0.96fr 1.04fr;
+    gap: 28px;
+    margin-top: 22px;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .tnr-code-panel {
+    padding: 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow: hidden;
+  }
+
+  .tnr-right-col {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-height: 0;
+  }
+
+  .tnr-term-panel {
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 416px;
+    overflow: hidden;
+  }
+
+  .tnr-metrics-panel {
+    padding: 18px 22px;
+    display: grid;
+    grid-template-columns: 1.05fr 0.95fr;
+    gap: 20px;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .tnr-subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ctl-blue, #58C4DD);
+  }
+
+  .tnr-diff-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow: hidden;
+    flex: 1;
+  }
+
+  .tnr-diff-row {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    line-height: 1.4;
+    white-space: pre;
+    overflow: hidden;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .tnr-diff-row.kind-removed {
+    background: rgba(252, 98, 85, 0.14);
+    border-left: 3px solid var(--ctl-red, #FC6255);
+  }
+
+  .tnr-diff-row.kind-added {
+    background: rgba(131, 193, 103, 0.16);
+    border-left: 3px solid var(--ctl-green, #83C167);
+  }
+
+  .tnr-diff-row.kind-context {
+    background: rgba(13, 17, 23, 0.65);
+    border-left: 3px solid var(--ctl-card-border, #30363D);
+  }
+
+  .tnr-diff-row .k, .tnr-diff-row .kd, .tnr-diff-row .kn, .tnr-diff-row .kc { color: #58C4DD; font-weight: 600; }
+  .tnr-diff-row .nf, .tnr-diff-row .nc { color: #FFFF00; font-weight: 600; }
+  .tnr-diff-row .nb, .tnr-diff-row .bp { color: #5CD0B3; }
+  .tnr-diff-row .s, .tnr-diff-row .s1, .tnr-diff-row .s2 { color: #83C167; }
+  .tnr-diff-row .c, .tnr-diff-row .c1 { color: #9BA3B0; font-style: italic; }
+  .tnr-diff-row .mi, .tnr-diff-row .mf { color: #F0AC5F; }
+  .tnr-diff-row .o, .tnr-diff-row .ow { color: #FF862F; }
+
+  #xterm-container {
+    width: 100%;
+    height: 344px;
+    border-radius: 10px;
+    background: var(--ctl-card-bg-bottom, #0B0F17);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    padding: 8px 10px;
+    overflow: hidden;
+  }
+
+  #xterm-container .xterm {
+    font-size: 18px;
+  }
+
+  .tnr-matrix-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .tnr-matrix-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    flex: 1;
+  }
+
+  .tnr-cell {
+    border-radius: 10px;
+    padding: 12px 14px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+  }
+
+  .tnr-cell-tag {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .tnr-cell-val {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 30px;
+    font-weight: 700;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .tnr-kpi-col {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .tnr-kpi-card {
+    padding: 12px 16px;
+    border-radius: 10px;
+    background: var(--ctl-card-bg-elevated, #161B22);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .tnr-kpi-label {
+    font-size: 24px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .tnr-kpi-num {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 30px;
+    font-weight: 700;
+    color: var(--ctl-green, #83C167);
+  }
+{% endblock %}
+
+{% block content %}
+  <div class="ctl-hud-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
+    <div class="ctl-hud-title-wrap">
+      <div class="ctl-kicker" id="tnr-kicker">{{ spec.kicker | default('NOTEBOOK EXECUTION REPLAY') }}</div>
+      <h1 class="ctl-title" id="tnr-title">{{ spec.title | default('Judge Calibration Run') }}</h1>
+    </div>
+    <div class="ctl-pill" id="tnr-status-pill" style="background: rgba(240, 172, 95, 0.16); color: #F0AC5F; border: 1px solid #F0AC5F;">
+      EDITING
+    </div>
+  </div>
+
+  <div class="tnr-grid">
+    <div class="ctl-panel tnr-code-panel" data-no-overlap="true" data-anchor="notebook_cell">
+      <div class="tnr-subhead">
+        <span id="tnr-cell-title">{{ spec.cell_title | default('CELL DIFF') }}</span>
+        <span>{{ spec.language | default('python') }}</span>
+      </div>
+      <div class="tnr-diff-list" id="tnr-diff-list">
+        {% if spec.rendered_diff_lines is defined and spec.rendered_diff_lines %}
+          {% for ln in spec.rendered_diff_lines %}
+            <div class="tnr-diff-row kind-{{ ln.kind }}" data-diff-row="true">
+              <span class="tnr-marker">{% if ln.kind == 'added' %}+{% elif ln.kind == 'removed' %}−{% else %} {% endif %}</span>
+              <code>{{ ln.html | safe }}</code>
+            </div>
+          {% endfor %}
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="tnr-right-col">
+      <div class="ctl-panel tnr-term-panel" data-no-overlap="true" data-anchor="terminal_pane">
+        <div class="tnr-subhead">
+          <span>EXECUTION TERMINAL</span>
+          <span id="tnr-term-meta">ANSI · 58×13</span>
+        </div>
+        <div id="xterm-container"></div>
+      </div>
+
+      <div class="ctl-panel tnr-metrics-panel" data-no-overlap="true" data-anchor="confusion_panel">
+        <div class="tnr-matrix-wrap">
+          <div class="tnr-subhead"><span>CONFUSION MATRIX</span></div>
+          <div class="tnr-matrix-grid" id="tnr-matrix-grid"></div>
+        </div>
+        <div class="tnr-kpi-col" id="tnr-kpi-col"></div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block vendor_scripts %}
+  <script src="https://ctl.local/vendor/xterm/xterm.js"></script>
+{% endblock %}
+
+{% block scene_script %}
+<script>
+  (function () {
+    var ctl = window.ctl || window.WebLectureKit;
+    var cfg = window.__ctlSceneData();
+    var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 5.0);
+
+    var titleEl = document.getElementById('tnr-title');
+    var kickerEl = document.getElementById('tnr-kicker');
+    var statusPillEl = document.getElementById('tnr-status-pill');
+    var diffListEl = document.getElementById('tnr-diff-list');
+    var matrixGridEl = document.getElementById('tnr-matrix-grid');
+    var kpiColEl = document.getElementById('tnr-kpi-col');
+
+    if (cfg.title && titleEl) titleEl.textContent = String(cfg.title);
+    if (cfg.kicker && kickerEl) kickerEl.textContent = String(cfg.kicker);
+
+    // Populate fallback diff rows from Seam B data if compile-time Pygments rows were absent
+    if (diffListEl.children.length === 0) {
+      var fallbackLines = Array.isArray(cfg.diff_lines) && cfg.diff_lines.length > 0
+        ? cfg.diff_lines
+        : [
+            { kind: 'context', text: 'def score_candidate(trace, rubric):' },
+            { kind: 'removed', text: '    return rubric.fuzzy_match(trace)' },
+            { kind: 'added', text: '    return rubric.strict_binary_check(trace)' },
+          ];
+      for (var di = 0; di < fallbackLines.length; di++) {
+        var entry = fallbackLines[di];
+        var kind = String(entry.kind || 'context').toLowerCase();
+        var row = document.createElement('div');
+        row.className = 'tnr-diff-row kind-' + kind;
+        row.setAttribute('data-diff-row', 'true');
+        var mark = document.createElement('span');
+        mark.textContent = kind === 'added' ? '+' : kind === 'removed' ? '−' : ' ';
+        var codeEl = document.createElement('code');
+        codeEl.textContent = String(entry.text || '');
+        row.appendChild(mark);
+        row.appendChild(codeEl);
+        diffListEl.appendChild(row);
+      }
+    }
+    var diffRows = Array.from(diffListEl.querySelectorAll('[data-diff-row]'));
+
+    // Mount real @xterm/xterm 6.0.0 terminal (>= 18px mono, <= 66x24)
+    var TerminalCtor = window.Terminal || (window.xterm && window.xterm.Terminal);
+    var term = new TerminalCtor({
+      cols: 58,
+      rows: 13,
+      fontFamily: 'JetBrainsMonoNL, monospace',
+      fontSize: 18,
+      lineHeight: 1.24,
+      cursorBlink: false,
+      disableStdin: true,
+      scrollback: 0,
+      theme: {
+        background: '#0B0F17',
+        foreground: '#F0F6FC',
+        black: '#06090F',
+        red: '#FC6255',
+        green: '#83C167',
+        yellow: '#F0AC5F',
+        blue: '#58C4DD',
+        magenta: '#9A72AC',
+        cyan: '#5CD0B3',
+        white: '#F0F6FC',
+      },
+    });
+    term.open(document.getElementById('xterm-container'));
+
+    var termSteps = Array.isArray(cfg.terminal_lines) && cfg.terminal_lines.length > 0
+      ? cfg.terminal_lines
+      : [
+          { at_ratio: 0.15, text: '\x1b[36m$ pytest -q eval_suite.py\x1b[0m' },
+          { at_ratio: 0.35, text: 'Collecting validation batch...' },
+          { at_ratio: 0.55, text: '\x1b[32mPASS\x1b[0m strict filter assertions' },
+          { at_ratio: 0.78, text: '\x1b[32mDONE\x1b[0m metrics persisted to report' },
+        ];
+
+    // Live 2x2 Confusion Matrix + KPI Cards formatted directly from frozen __ctlData floats
+    var cmRaw = cfg.confusion_matrix || [[0, 0], [0, 0]];
+    var cmLabels = Array.isArray(cfg.matrix_labels) && cfg.matrix_labels.length === 4
+      ? cfg.matrix_labels
+      : ['TP', 'FN', 'FP', 'TN'];
+    var cmFlat = [
+      Number((cmRaw[0] && cmRaw[0][0]) || 0),
+      Number((cmRaw[0] && cmRaw[0][1]) || 0),
+      Number((cmRaw[1] && cmRaw[1][0]) || 0),
+      Number((cmRaw[1] && cmRaw[1][1]) || 0),
+    ];
+    var cmColors = ['#83C167', '#FC6255', '#F0AC5F', '#58C4DD'];
+    var cmValNodes = [];
+    for (var ci = 0; ci < 4; ci++) {
+      var cell = document.createElement('div');
+      cell.className = 'tnr-cell';
+      var tag = document.createElement('span');
+      tag.className = 'tnr-cell-tag';
+      tag.textContent = String(cmLabels[ci]);
+      var valSpan = document.createElement('span');
+      valSpan.className = 'tnr-cell-val';
+      valSpan.style.color = cmColors[ci];
+      valSpan.textContent = '0';
+      cell.appendChild(tag);
+      cell.appendChild(valSpan);
+      matrixGridEl.appendChild(cell);
+      cmValNodes.push(valSpan);
+    }
+
+    var kpis = Array.isArray(cfg.kpis) && cfg.kpis.length > 0
+      ? cfg.kpis
+      : [
+          { label: 'Score A', value: 0.0, decimals: 2, suffix: '', color: '#58C4DD' },
+          { label: 'Score B', value: 0.0, decimals: 2, suffix: '', color: '#83C167' },
+        ];
+    var kpiValNodes = [];
+    for (var ki = 0; ki < kpis.length; ki++) {
+      var kSpec = kpis[ki];
+      var card = document.createElement('div');
+      card.className = 'tnr-kpi-card';
+      var kl = document.createElement('span');
+      kl.className = 'tnr-kpi-label';
+      kl.textContent = String(kSpec.label || ('Metric ' + (ki + 1)));
+      var kv = document.createElement('span');
+      kv.className = 'tnr-kpi-num';
+      kv.style.color = String(kSpec.color || '#83C167');
+      kv.textContent = '0.00';
+      card.appendChild(kl);
+      card.appendChild(kv);
+      kpiColEl.appendChild(card);
+      kpiValNodes.push({ el: kv, spec: kSpec });
+    }
+
+    ctl.sfx('whoosh_in', 0.05, -2.0);
+    ctl.sfx('lock_click', DURATION * 0.78, -1.5);
+
+    var lastRenderedAnsi = null;
+
+    function _writeTerminalAsync(payload) {
+      return new Promise(function (resolve) {
+        term.reset();
+        if (!payload) {
+          resolve();
+          return;
+        }
+        term.write(payload, function () {
+          resolve();
+        });
+      });
+    }
+
+    window.__ctlSceneTick = async function (tSeconds) {
+      var t = ctl.clamp(Number(tSeconds) || 0, 0, DURATION);
+      var u = ctl.clamp01(t / DURATION);
+
+      // Update status pill deterministically
+      if (u < 0.25) {
+        statusPillEl.textContent = 'EDITING';
+        statusPillEl.style.color = '#F0AC5F';
+        statusPillEl.style.borderColor = '#F0AC5F';
+      } else if (u < 0.75) {
+        statusPillEl.textContent = 'RUNNING';
+        statusPillEl.style.color = '#58C4DD';
+        statusPillEl.style.borderColor = '#58C4DD';
+      } else {
+        statusPillEl.textContent = 'PASSED';
+        statusPillEl.style.color = '#83C167';
+        statusPillEl.style.borderColor = '#83C167';
+      }
+
+      // Reveal code diff lines smoothly
+      var nRows = Math.max(1, diffRows.length);
+      for (var ri = 0; ri < diffRows.length; ri++) {
+        var rStart = (ri / nRows) * 0.24;
+        var rP = ctl.progress(u, rStart, rStart + 0.14, 'out_cubic');
+        diffRows[ri].style.opacity = String(rP.toFixed(4));
+      }
+
+      // Compute visible terminal lines for timestamp t
+      var linesOut = [];
+      for (var ti = 0; ti < termSteps.length; ti++) {
+        var st = termSteps[ti];
+        var atT = st.at_s != null ? Number(st.at_s) : Number(st.at_ratio != null ? st.at_ratio : (ti + 1) / (termSteps.length + 1)) * DURATION;
+        if (t >= atT - 1e-6) {
+          linesOut.push(String(st.text || ''));
+        }
+      }
+      var joinedAnsi = linesOut.join('\r\n');
+      if (joinedAnsi !== lastRenderedAnsi) {
+        lastRenderedAnsi = joinedAnsi;
+        await _writeTerminalAsync(joinedAnsi);
+        await ctl.flush();
+      }
+
+      // Interpolate confusion matrix & KPI numbers directly from frozen __ctlData floats
+      var mP = ctl.progress(u, 0.55, 0.88, 'out_cubic');
+      for (var mi = 0; mi < 4; mi++) {
+        cmValNodes[mi].textContent = String(Math.round(cmFlat[mi] * mP));
+      }
+      for (var kj = 0; kj < kpiValNodes.length; kj++) {
+        var kItem = kpiValNodes[kj];
+        var targetNum = Number(kItem.spec.value || 0);
+        var dec = Number(kItem.spec.decimals != null ? kItem.spec.decimals : 2);
+        var suffix = String(kItem.spec.suffix || '');
+        var curNum = targetNum * mP;
+        kItem.el.textContent = curNum.toFixed(dec) + suffix;
+      }
+
+      return true;
+    };
+
+    window.__ctlSetTime = window.__ctlSceneTick;
+    window.__ctlReady = window.__ctlSceneTick(0);
+  })();
+</script>
+{% endblock %}
