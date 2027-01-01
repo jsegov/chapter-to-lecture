@@ -1,5 +1,5 @@
-"""Tests for V4 Wave 2c templates (`_base_card.html`, `3b1b_dark.mplstyle`, `motion/*.html`)
-and V4 linter parity (`lint_scene.py` CTL005/006/009/012/014/015/016, `lint_storyboard.py` L11/L12).
+"""Tests for V4/V6 templates (`_base_card.html`, dynamic `build_mpl_rcparams`, `motion/*.html`)
+and linter parity (`lint_scene.py` CTL005/006/009/012/014/015/016, `lint_storyboard.py` L11/L12).
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ for _p in (SCRIPTS_DIR, REPO_ROOT / "tests"):
 
 import lint_scene
 import lint_storyboard
+import render_assets
 from test_lint_storyboard import _make_clean_storyboard
 from test_lint_storyboard import _setup_workspace as _write_workspace
 
@@ -82,6 +83,17 @@ def _font_uris() -> dict[str, str]:
     return {p.name: p.resolve().as_uri() for p in sorted(FONTS_DIR.glob("*.ttf"))}
 
 
+def _assert_zero_external_urls(html: str) -> None:
+    """Allow only offline `https://ctl.local/` and W3C XML/SVG namespaces."""
+    urls = re.findall(r"https?://[^\s\"'<>)]+", html, re.IGNORECASE)
+    bad = [
+        u
+        for u in urls
+        if not u.startswith(("https://ctl.local/", "http://www.w3.org/", "https://www.w3.org/"))
+    ]
+    assert not bad, f"Unexpected external URLs in offline template: {bad}"
+
+
 # ---------------------------------------------------------------------------
 # 1. Template Elevation & Motion Templates (`_base_card.html`, `mplstyle`, `motion/`)
 # ---------------------------------------------------------------------------
@@ -94,7 +106,7 @@ def test_base_card_dark_glass_inset_only_and_icon_graceful() -> None:
         env = _make_jinja_env(with_icon=with_icon)
         tpl = env.from_string(
             '{% extends "_base_card.html" %}'
-            "{% block content %}{{ render_icon('sparkles', color='#58C4DD', size=20) }}<p>OK</p>{% endblock %}"
+            "{% block content %}{{ render_icon('sparkles', color='#93D2EC', size=20) }}<p>OK</p>{% endblock %}"
         )
         html = tpl.render(spec={}, width_px=800, font_uris=_font_uris())
         rendered_htmls.append(html)
@@ -104,15 +116,34 @@ def test_base_card_dark_glass_inset_only_and_icon_graceful() -> None:
         else:
             assert 'class="ctl-icon"' not in html
 
-    # Ensure #card-root uses strictly inset shadows (never an outer shadow that leaks into (0, 0))
+    # Ensure #card-root uses tokenized matte surface & strictly inset shadows (zero outer bleed into (0, 0))
     rendered = rendered_htmls[0]
     m = re.search(r"#card-root\s*\{([^}]+)\}", rendered)
     assert m is not None
     card_root_css = m.group(1)
-    assert "linear-gradient" in card_root_css
+    assert "var(--ctl-surface)" in card_root_css
     assert "box-shadow:" in card_root_css
     shadow_block = card_root_css.split("box-shadow:", 1)[1].split(";", 1)[0]
-    layers = [s.strip() for s in re.split(r",(?![^(]*\))", shadow_block) if s.strip()]
+    layers: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in shadow_block:
+        if ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            part = "".join(buf).strip()
+            if part:
+                layers.append(part)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        layers.append(tail)
     assert layers
     for entry in layers:
         assert entry.startswith("inset "), f"#card-root shadow must be strictly inset: {entry!r}"
@@ -120,19 +151,27 @@ def test_base_card_dark_glass_inset_only_and_icon_graceful() -> None:
     assert ".ctl-icon" in rendered
 
 
-def test_mplstyle_obsidian_refinement_zero_warnings(caplog: pytest.LogCaptureFixture) -> None:
+def test_build_mpl_rcparams_all_three_themes_zero_warnings(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     import matplotlib as mpl
 
-    style_path = TEMPLATES_DIR / "3b1b_dark.mplstyle"
-    with caplog.at_level(logging.WARNING, logger="matplotlib"):
-        rc = mpl.rc_params_from_file(str(style_path), use_default_template=False)
+    expected_by_theme = {
+        "warm_chalkboard": ("#202d28", "#465c52", "#f2ede2", 0.45),
+        "engineering_vellum": ("#eae4d7", "#c7bfb0", "#1a222d", 0.40),
+        "editorial_broadsheet": ("#ede8dc", "#d5cec0", "#1b1917", 0.40),
+    }
+    for theme_id, (face_hex, edge_hex, text_hex, grid_alpha) in expected_by_theme.items():
+        with caplog.at_level(logging.WARNING, logger="matplotlib"):
+            rc = render_assets.build_mpl_rcparams(theme_id)
+            with mpl.rc_context(rc):
+                assert mpl.rcParams["axes.facecolor"].lower() == face_hex
+                assert mpl.rcParams["axes.edgecolor"].lower() == edge_hex
+                assert mpl.rcParams["text.color"].lower() == text_hex
+                assert float(mpl.rcParams["grid.alpha"]) == pytest.approx(grid_alpha)
 
     bad_msgs = [r.message for r in caplog.records if "Bad value" in r.getMessage()]
     assert not bad_msgs
-    assert rc["axes.facecolor"].lower() in ("#0b0e14", "0b0e14")
-    assert rc["axes.edgecolor"].lower() in ("#30363d", "30363d")
-    assert rc["text.color"].lower() in ("#ffffff", "ffffff")
-    assert float(rc["grid.alpha"]) == pytest.approx(0.55)
 
 
 @pytest.mark.parametrize("with_icon", [False, True])
@@ -146,7 +185,7 @@ def test_motion_templates_render_offline_and_deterministic_contract(with_icon: b
             "act_label": "ACT 1 · THE REAL-WORLD TENSION",
             "title": "Why Three Smart Reviewers Still Split",
             "subtitle": "Measuring genuine alignment beyond chance",
-            "accent_hex": "#58C4DD",
+            "accent_hex": "#93D2EC",
             "icon": "sparkles",
             "duration_s": 1.8,
         },
@@ -156,7 +195,7 @@ def test_motion_templates_render_offline_and_deterministic_contract(with_icon: b
     )
     assert "window.__ctlSetTime" in stinger_html
     assert "requestAnimationFrame" not in stinger_html
-    assert "http://" not in stinger_html and "https://" not in stinger_html
+    _assert_zero_external_urls(stinger_html)
     for anchor in ("stinger_card", "act_kicker", "stinger_title", "icon_badge"):
         assert f'data-anchor="{anchor}"' in stinger_html
     assert "<svg" in stinger_html
@@ -169,7 +208,7 @@ def test_motion_templates_render_offline_and_deterministic_contract(with_icon: b
             "after_badge": "v2 ALIGNED",
             "before_text": "Pass if the response sounds helpful to the client.",
             "after_text": "Pass only if cash-flow math addresses investor goals without lifestyle filler.",
-            "accent_hex": "#83C167",
+            "accent_hex": "#8DD4A0",
             "duration_s": 4.0,
         },
         width_px=1920,
@@ -178,7 +217,7 @@ def test_motion_templates_render_offline_and_deterministic_contract(with_icon: b
     )
     assert "window.__ctlSetTime" in diff_html
     assert "requestAnimationFrame" not in diff_html
-    assert "http://" not in diff_html and "https://" not in diff_html
+    _assert_zero_external_urls(diff_html)
     for anchor in ("diff_root", "header_badge", "removed_block", "added_block"):
         assert f'data-anchor="{anchor}"' in diff_html
     assert "<svg" in diff_html
@@ -200,7 +239,7 @@ def test_motion_templates_playwright_virtual_clock_determinism() -> None:
                     "act_label": "ACT 2 · TOY SANDBOX",
                     "title": "Counting Agreement by Hand",
                     "subtitle": "Separating skill from lucky guesses",
-                    "accent_color": "#58C4DD",
+                    "accent_color": "#93D2EC",
                     "duration_s": 1.8,
                 },
                 ("stinger_card", "act_kicker", "stinger_title", "icon_badge"),
@@ -214,7 +253,7 @@ def test_motion_templates_playwright_virtual_clock_determinism() -> None:
                     "after_badge": "v2 CRISP",
                     "before_text": "Score 1 if mostly relevant.",
                     "after_text": "Score 1 iff all investor constraints are explicitly addressed.",
-                    "accent_color": "#83C167",
+                    "accent_color": "#8DD4A0",
                     "duration_s": 4.0,
                 },
                 ("diff_root", "header_badge", "removed_block", "added_block"),
@@ -528,7 +567,7 @@ def test_l11_scans_html_motion_and_editorial_fallback_but_not_prompt(tmp_path: P
                 "dpr": 2,
                 "expected_anchors": ["subject_bounds"],
                 "spec": {
-                    "prompt": "Isometric obsidian cutaway inspired by chapter 4 figure 4-1 on page 67, zero text",
+                    "prompt": "Warm chalkboard cutaway inspired by chapter 4 figure 4-1 on page 67, zero text",
                     "fallback_card": {
                         "icon": "home",
                         "title": "Investor Duplex Cutaway",

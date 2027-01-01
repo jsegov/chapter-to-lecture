@@ -1,6 +1,6 @@
 """100%-offline unit & real-FFmpeg tests for Milestone 2C (`genmedia_assets.py` + Gate 1 H6).
 
-Covers Spec 2 §2.1 H6, §5.1–§5.3, and §7.3:
+Covers Spec 2 §2.1 H6, §5.1–§5.3, and §7.3 under V6 3-Theme contracts:
   1. Zero ``scipy`` imports in ``genmedia_assets.py`` (AST check).
   2. Gate 1 Calibration Fix (H6):
      - ``gemini-decision-2`` ``dsg_subject_matches_prompt >= 0.65`` auto-pass (keeping
@@ -13,19 +13,22 @@ Covers Spec 2 §2.1 H6, §5.1–§5.3, and §7.3:
   4. ``omni_video`` producer (``render_omni_video_asset``):
      - ``first_last_interp``, ``image_to_video``, ``ambient_loop`` + duration & resolution guards.
      - ``720p`` default vs ``1080p`` full-bleed (``delivery="uri"`` + ``files.download()``).
-     - 4:3 -> 16:9 corner-matched obsidian padding.
-     - ``gemini_qa.run_decision_triage()`` 5-check QA + ``frame0_mae`` / ``lastframe_mae`` check.
+     - 4:3 -> 16:9 corner-matched warm_chalkboard matte green-slate (#19231F) padding.
+     - ``gemini_qa.run_decision_triage()`` 5-check QA (incl. ``theme_palette_cohesion``) +
+       ``frame0_mae`` / ``lastframe_mae`` check.
      - Content-addressed SHA-256 disk cache hit (``$0.00``).
-     - Deterministic fallback MP4 on missing key / ``--no-genmedia`` / QA fail.
+     - Deterministic non-sci-fi theme-native fallback MP4s (``chalk_sweep`` / ``ink_wipe`` /
+       ``paper_dissolve``) on missing key / ``--no-genmedia`` / QA fail.
      - Native audio stripping (``strip_audio=True``) + opt-in ambient WAV sidecar extraction.
   5. Pure-NumPy ``33x33x33`` Adobe ``.cube`` LUT (``compile_book_unifier_cube``):
      - Valid Adobe header, exact ``35,937`` entries in ``[0.0, 1.0]``, deterministic SHA-256.
      - **Real FFmpeg ``lut3d=file=...:interp=tetrahedral`` test** verifying Omni ``[4, 10, 13]``
-       black-floor lift toward ``#06090F``/``#090C13``, R/G/B axis ordering, ``<= 0.86`` peak luma,
-       and canonical hue pull!
-  6. 3D Surface Normals & Relighting:
+       black-floor lift toward ``#19231F`` ``(25, 35, 31)``, R/G/B axis ordering, ``<= 0.90`` peak
+       luma (ceil ``(230, 230, 230)``), and warm_chalkboard accent hue pull!
+  6. 3D Surface Normals & Matte Studio Relighting:
      - ``decode_normal_map()`` exact ``normalize(1 - 2*R, 2*G - 1, 2*B - 1)``.
-     - ``render_normal_relight_frame()`` ambient clamped ``>= 0.78`` & peak luma ``<= 0.86``.
+     - ``render_normal_relight_frame()`` ambient clamped ``>= 0.84``, ``specular=0.08``, &
+       peak luma ``<= 0.90``.
      - ``generate_surface_normals()`` NB3 ``medium`` thinking + SHA-256 cache + ``generate_normals``
        wiring in ``render_genmedia_asset()``.
      - Hard ``ValueError`` guard rejecting ``abs(depth_parallax_px) > 6`` everywhere.
@@ -72,16 +75,16 @@ def _encode_png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def _make_obsidian_plate(
+def _make_chalk_plate(
     width: int = 200,
     height: int = 150,
     *,
-    accent_rgb: tuple[int, int, int] = (88, 196, 221),
+    accent_rgb: tuple[int, int, int] = (147, 210, 236),
 ) -> Image.Image:
     arr = np.zeros((height, width, 4), dtype=np.uint8)
-    arr[..., :3] = (6, 9, 15)
+    arr[..., :3] = (25, 35, 31)
     arr[..., 3] = 255
-    arr[height // 4 : 3 * height // 4, width // 4 : 3 * width // 4, :3] = (22, 27, 34)
+    arr[height // 4 : 3 * height // 4, width // 4 : 3 * width // 4, :3] = (37, 52, 46)
     arr[height // 3 : height // 2, width // 3 : 2 * width // 3, :3] = accent_rgb
     return Image.fromarray(arr, mode="RGBA")
 
@@ -91,12 +94,12 @@ def _make_mock_visual_bible(book_dir: Path) -> schemas.BookVisualBible:
     vb_dir.mkdir(parents=True, exist_ok=True)
     records: dict[schemas.VisualBiblePlateId, schemas.ReferencePlateRecord] = {}
     for pid, is_rgba in [
-        ("ref_world_isometric", False),
+        ("ref_world_campus", False),
         ("ref_metaphor_object", True),
-        ("ref_human_silhouette", True),
+        ("ref_human_cast", True),
         ("ref_backdrop_texture", False),
     ]:
-        im = _make_obsidian_plate(128, 72)
+        im = _make_chalk_plate(128, 72)
         if is_rgba:
             arr = np.asarray(im).copy()
             arr[:10, :, 3] = 0
@@ -113,11 +116,11 @@ def _make_mock_visual_bible(book_dir: Path) -> schemas.BookVisualBible:
             height_px=im.height,
         )
     sheet_path = vb_dir / "style_contact_sheet.png"
-    _make_obsidian_plate(192, 108).save(sheet_path, format="PNG")
+    _make_chalk_plate(192, 108).save(sheet_path, format="PNG")
     style_lock = schemas.VisualBibleStyleLock()
-    palette = dict(schemas.OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE)
+    palette = schemas.default_visual_bible_palette("warm_chalkboard")
     bible_sha = schemas.compute_visual_bible_sha256(
-        aesthetic_preset="obsidian_isometric_minimal",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=records,
@@ -125,6 +128,7 @@ def _make_mock_visual_bible(book_dir: Path) -> schemas.BookVisualBible:
     )
     return schemas.BookVisualBible(
         book_id="test_book_2c",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=records,
@@ -340,7 +344,7 @@ def test_gate1_calibration_decision_dsg_065_and_helium_34_5of5() -> None:
     assert genmedia_assets.GATE_B5_COHESION_ALL_FLAGS_MIN == pytest.approx(3.4)
     assert genmedia_assets.GATE_B5_COHESION_MIN == pytest.approx(4.0)
 
-    plate = _make_obsidian_plate(200, 150)
+    plate = _make_chalk_plate(200, 150)
     baked, tel = genmedia_assets.postprocess_genmedia_plate(plate, transparent_rgba=False)
 
     # 1) Decision 2 fast-pass when dsg_subject_matches_prompt = 0.657 (matches live Gate 1 H6 probe!)
@@ -358,20 +362,20 @@ def test_gate1_calibration_decision_dsg_065_and_helium_34_5of5() -> None:
         baked_img=baked,
         telemetry=tel,
         transparent_rgba=False,
-        subject_prompt="Obsidian compass",
+        subject_prompt="Chalkboard compass",
         client=client_dsg_pass,
     )
     assert res_fast.passed is True
     assert res_fast.decision_qa_calls == 1
     assert res_fast.helium_qa_calls == 0
 
-    # 2) bas_obsidian_palette_match still enforces >= 0.75 (0.70 must escalate to Helium!)
+    # 2) bas_theme_palette_match still enforces >= 0.75 (0.70 must escalate to Helium!)
     #    And Helium scoring 3.45 with 5/5 binary flags True MUST PASS (H6 fix)!
     client_hel_pass = Mock2CClient(
         decision_results=[
             SimpleNamespace(
                 answers=_passing_gate_b5_decisions(
-                    overrides={"bas_obsidian_palette_match": (0.70, 0.85)}
+                    overrides={"bas_theme_palette_match": (0.70, 0.85)}
                 ),
                 usage=SimpleNamespace(total_input_tokens=3000, total_output_tokens=0),
             )
@@ -380,7 +384,7 @@ def test_gate1_calibration_decision_dsg_065_and_helium_34_5of5() -> None:
             SimpleNamespace(
                 parsed=genmedia_assets.CohesionAuditResult(
                     cohesion_score=3.45,
-                    bas_obsidian_palette_match=True,
+                    bas_theme_palette_match=True,
                     bas_accent_restraint=True,
                     bas_no_uncanny_faces=True,
                     dsg_subject_matches_prompt=True,
@@ -394,7 +398,7 @@ def test_gate1_calibration_decision_dsg_065_and_helium_34_5of5() -> None:
         baked_img=baked,
         telemetry=tel,
         transparent_rgba=False,
-        subject_prompt="Obsidian compass",
+        subject_prompt="Chalkboard compass",
         client=client_hel_pass,
     )
     assert res_hel_pass.passed is True
@@ -424,7 +428,7 @@ def test_gate1_calibration_decision_dsg_065_and_helium_34_5of5() -> None:
         baked_img=baked,
         telemetry=tel,
         transparent_rgba=False,
-        subject_prompt="Obsidian compass",
+        subject_prompt="Chalkboard compass",
         client=client_hel_low,
     )
     assert res_hel_low.passed is False
@@ -435,7 +439,7 @@ def test_gate1_calibration_decision_dsg_065_and_helium_34_5of5() -> None:
         decision_results=[
             SimpleNamespace(
                 answers=_passing_gate_b5_decisions(
-                    overrides={"bas_obsidian_palette_match": (0.60, 0.80)}
+                    overrides={"bas_theme_palette_match": (0.60, 0.80)}
                 ),
                 usage=SimpleNamespace(total_input_tokens=3000, total_output_tokens=0),
             )
@@ -444,7 +448,7 @@ def test_gate1_calibration_decision_dsg_065_and_helium_34_5of5() -> None:
             SimpleNamespace(
                 parsed=genmedia_assets.CohesionAuditResult(
                     cohesion_score=3.6,
-                    bas_obsidian_palette_match=False,
+                    bas_theme_palette_match=False,
                     critique="Palette drift.",
                 )
             )
@@ -454,11 +458,11 @@ def test_gate1_calibration_decision_dsg_065_and_helium_34_5of5() -> None:
         baked_img=baked,
         telemetry=tel,
         transparent_rgba=False,
-        subject_prompt="Obsidian compass",
+        subject_prompt="Chalkboard compass",
         client=client_hel_flag_fail,
     )
     assert res_flag_fail.passed is False
-    assert "bas_obsidian_palette_match" in res_flag_fail.failed_checks
+    assert "bas_theme_palette_match" in res_flag_fail.failed_checks
     assert "cohesion_score_low" in res_flag_fail.failed_checks
 
 
@@ -494,7 +498,7 @@ def test_nb3_stateful_chain_store_true_and_zero_batch_or_flex(tmp_path: Path) ->
     book_dir = tmp_path / "lectures" / "test_book_2c"
     out_dir = book_dir / "ch04" / "assets"
     bible = _make_mock_visual_bible(book_dir)
-    plate = _make_obsidian_plate(200, 150)
+    plate = _make_chalk_plate(200, 150)
 
     client = Mock2CClient(
         interaction_results=[_make_image_interaction(plate, interaction_id="ix_chain_step_1")],
@@ -504,7 +508,7 @@ def test_nb3_stateful_chain_store_true_and_zero_batch_or_flex(tmp_path: Path) ->
         asset_id="duplex_s1",
         producer="editorial_plate",
         spec={
-            "prompt": "Evolve isometric duplex",
+            "prompt": "Evolve warm chalkboard duplex",
             "previous_interaction_id": "ix_chain_step_0",
         },
         out_dir=out_dir,
@@ -532,29 +536,29 @@ def test_nb3_stateful_chain_store_true_and_zero_batch_or_flex(tmp_path: Path) ->
 
 
 def test_omni_video_request_validation_padding_and_1080p_uri() -> None:
-    # 4:3 plate auto-padded cleanly onto 16:9 corner-matched obsidian without stretching
-    plate_4x3 = _make_obsidian_plate(400, 300)
+    # 4:3 plate auto-padded cleanly onto 16:9 corner-matched warm_chalkboard slate without stretching
+    plate_4x3 = _make_chalk_plate(400, 300)
     padded = genmedia_assets.pad_frame_to_16x9(plate_4x3, target_size=(1280, 720))
     assert padded.size == (1280, 720)
-    assert padded.getpixel((5, 5)) == (6, 9, 15)
+    assert padded.getpixel((5, 5)) == (25, 35, 31)
 
-    # Transparent RGBA plate with bright RGB in near-zero alpha corners composites onto #06090F
+    # Transparent RGBA plate with bright RGB in near-zero alpha corners composites onto #19231F
     rgba_arr = np.zeros((300, 300, 4), dtype=np.uint8)
     rgba_arr[..., :3] = (137, 152, 140)
     rgba_arr[..., 3] = 0
-    rgba_arr[80:220, 80:220, :3] = (88, 196, 221)
+    rgba_arr[80:220, 80:220, :3] = (147, 210, 236)
     rgba_arr[80:220, 80:220, 3] = 255
     padded_rgba = genmedia_assets.pad_frame_to_16x9(
         Image.fromarray(rgba_arr, mode="RGBA"), target_size=(1280, 720)
     )
-    assert padded_rgba.getpixel((5, 5)) == (6, 9, 15)
-    assert padded_rgba.getpixel((640, 10)) == (6, 9, 15)
+    assert padded_rgba.getpixel((5, 5)) == (25, 35, 31)
+    assert padded_rgba.getpixel((640, 10)) == (25, 35, 31)
 
     img_bytes = _encode_png(padded)
 
     # 720p default interp request (strict VideoResponseFormatParam compliance: no mime_type, duration="4s")
     kw_720 = genmedia_assets.build_omni_video_request_kwargs(
-        prompt="Volumetric cyan plane sweeps through duplex",
+        prompt="Gentle chalk dust sweep across campus studio",
         mode="first_last_interp",
         first_frame_bytes=img_bytes,
         last_frame_bytes=img_bytes,
@@ -567,6 +571,7 @@ def test_omni_video_request_validation_padding_and_1080p_uri() -> None:
     assert "duration_seconds" not in kw_720["response_format"]
     assert "delivery" not in kw_720["response_format"]
     assert "single unbroken continuous camera shot" in kw_720["input"][0]["text"].lower()
+    assert "#19231f" in kw_720["input"][0]["text"].lower()
     assert sum(1 for p in kw_720["input"] if p["type"] == "image") == 2
 
     # 1080p sets delivery="uri"
@@ -584,7 +589,7 @@ def test_omni_video_request_validation_padding_and_1080p_uri() -> None:
 
     # ambient_loop attaches same plate twice
     kw_loop = genmedia_assets.build_omni_video_request_kwargs(
-        prompt="Gentle ambient glow",
+        prompt="Gentle natural studio micro-drift",
         mode="ambient_loop",
         first_frame_bytes=img_bytes,
         duration_s=5.0,
@@ -619,8 +624,8 @@ def test_render_omni_video_interp_qa_mae_cache_uri_and_audio_hygiene(tmp_path: P
 
     p0 = out_dir / "duplex_s1.png"
     p1 = out_dir / "duplex_s3.png"
-    im0 = _make_obsidian_plate(320, 240, accent_rgb=(252, 98, 85))
-    im1 = _make_obsidian_plate(320, 240, accent_rgb=(131, 193, 103))
+    im0 = _make_chalk_plate(320, 240, accent_rgb=(250, 169, 155))
+    im1 = _make_chalk_plate(320, 240, accent_rgb=(141, 212, 160))
     im0.save(p0, format="PNG")
     im1.save(p1, format="PNG")
 
@@ -652,7 +657,7 @@ def test_render_omni_video_interp_qa_mae_cache_uri_and_audio_hygiene(tmp_path: P
             "omni_mode": "first_last_interp",
             "first_frame_path": str(p0),
             "last_frame_path": str(p1),
-            "prompt": "Volumetric cyan scan resolves duplex state",
+            "prompt": "Gentle chalk sweep resolves duplex state",
             "duration_s": 3.0,
             "resolution": "720p",
             "strip_audio": False,
@@ -669,6 +674,7 @@ def test_render_omni_video_interp_qa_mae_cache_uri_and_audio_hygiene(tmp_path: P
     assert res["lastframe_mae"] is not None and res["lastframe_mae"] <= 0.05
     assert client.downloaded_uris == ["files/omni_001"]
     assert len(client.decision_calls) == 1
+    assert "theme_palette_cohesion" in client.decision_calls[0]["questions"]
     assert set(client.decision_calls[0]["questions"].keys()) == set(
         genmedia_assets.OMNI_DECISION_CHECKS
     )
@@ -687,7 +693,7 @@ def test_render_omni_video_interp_qa_mae_cache_uri_and_audio_hygiene(tmp_path: P
             "omni_mode": "first_last_interp",
             "first_frame_path": str(p0),
             "last_frame_path": str(p1),
-            "prompt": "Volumetric cyan scan resolves duplex state",
+            "prompt": "Gentle chalk sweep resolves duplex state",
             "duration_s": 3.0,
             "resolution": "720p",
             "strip_audio": False,
@@ -709,28 +715,36 @@ def test_render_omni_video_mae_fail_qa_fail_and_offline_fallbacks(tmp_path: Path
     out_dir.mkdir(parents=True)
     p0 = out_dir / "f0.png"
     p1 = out_dir / "f1.png"
-    im0 = _make_obsidian_plate(320, 180, accent_rgb=(88, 196, 221))
-    im1 = _make_obsidian_plate(320, 180, accent_rgb=(131, 193, 103))
+    im0 = _make_chalk_plate(320, 180, accent_rgb=(147, 210, 236))
+    im1 = _make_chalk_plate(320, 180, accent_rgb=(141, 212, 160))
     im0.save(p0, format="PNG")
     im1.save(p1, format="PNG")
 
-    # 1) Offline missing GEMINI_API_KEY / --no-genmedia -> deterministic fallback MP4 ($0.00)
-    res_offline = genmedia_assets.render_omni_video_asset(
-        asset_id="offline_morph",
-        spec={
-            "omni_mode": "first_last_interp",
-            "first_frame_path": str(p0),
-            "last_frame_path": str(p1),
-            "duration_s": 3.0,
-        },
-        out_dir=out_dir,
-        no_genmedia=True,
-    )
-    assert res_offline["fallback_used"] is True
-    assert res_offline["billing"]["estimated_api_cost_usd"] == 0.0
-    assert (out_dir / "offline_morph.mp4").is_file()
-    assert res_offline["frame0_mae"] <= 0.05
-    assert res_offline["lastframe_mae"] is not None and res_offline["lastframe_mae"] <= 0.05
+    # 1) Offline missing GEMINI_API_KEY / --no-genmedia -> non-sci-fi theme-native fallbacks ($0.00)
+    for theme_id, expected_transition in (
+        ("warm_chalkboard", "chalk_sweep"),
+        ("engineering_vellum", "ink_wipe"),
+        ("editorial_broadsheet", "paper_dissolve"),
+    ):
+        asset_name = f"offline_{expected_transition}"
+        res_offline = genmedia_assets.render_omni_video_asset(
+            asset_id=asset_name,
+            spec={
+                "omni_mode": "first_last_interp",
+                "first_frame_path": str(p0),
+                "last_frame_path": str(p1),
+                "duration_s": 3.0,
+            },
+            out_dir=out_dir,
+            theme=theme_id,
+            no_genmedia=True,
+        )
+        assert res_offline["fallback_used"] is True
+        assert res_offline["gate_b5_metrics"]["fallback_transition"] == expected_transition
+        assert res_offline["billing"]["estimated_api_cost_usd"] == 0.0
+        assert (out_dir / f"{asset_name}.mp4").is_file()
+        assert res_offline["frame0_mae"] <= 0.05
+        assert res_offline["lastframe_mae"] is not None and res_offline["lastframe_mae"] <= 0.05
 
     # 2) Bad MAE (wrong bright video returned by Omni) short-circuits Decisions QA -> retries -> fallback!
     wrong_white = Image.new("RGB", (320, 180), (245, 245, 245))
@@ -805,11 +819,24 @@ def test_compile_book_unifier_cube_valid_adobe_format_and_real_ffmpeg_lut3d(
     info1 = genmedia_assets.compile_book_unifier_cube(cube1)
     info2 = genmedia_assets.compile_book_unifier_cube(cube2)
 
+    assert info1["theme_id"] == "warm_chalkboard"
     assert info1["lut_size"] == 33
     assert info1["entry_count"] == 35_937
+    assert info1["lut_floor_rgb"] == [25, 35, 31]
+    assert info1["lut_ceil_rgb"] == [230, 230, 230]
+    assert info1["peak_luma_cap"] == pytest.approx(0.90)
     # Deterministic bytes & SHA-256
     assert info1["sha256"] == info2["sha256"]
     assert cube1.read_bytes() == cube2.read_bytes()
+
+    # Verify light_paper theme LUT compiles distinct velvety ink floor & warm paper ceiling
+    cube_vellum = tmp_path / "book_unifier_vellum.cube"
+    info_vellum = genmedia_assets.compile_book_unifier_cube(cube_vellum, theme="engineering_vellum")
+    assert info_vellum["theme_id"] == "engineering_vellum"
+    assert info_vellum["polarity"] == "light_paper"
+    assert info_vellum["lut_floor_rgb"] == [26, 34, 45]
+    assert info_vellum["lut_ceil_rgb"] == [243, 239, 230]
+    assert info_vellum["sha256"] != info1["sha256"]
 
     lines = [ln.strip() for ln in cube1.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert lines[0].startswith('TITLE "')
@@ -835,12 +862,12 @@ def test_compile_book_unifier_cube_valid_adobe_format_and_real_ffmpeg_lut3d(
         pytest.skip("ffmpeg built without lut3d filter")
 
     # Build a synthetic color-patch grid (6 patches x 64x64)
-    # 0: Omni dark corner [4, 10, 13]   1: Pure black [0, 0, 0]       2: Obsidian #161B22 [22, 27, 34]
+    # 0: Omni dark corner [4, 10, 13]   1: Pure black [0, 0, 0]       2: Elevated slate #25342E [37, 52, 46]
     # 3: Pure white [255, 255, 255]     4: Saturated Red [210, 30, 30] 5: Off-brand magenta [255, 0, 200]
     patches = [
         (4, 10, 13),
         (0, 0, 0),
-        (22, 27, 34),
+        (37, 52, 46),
         (255, 255, 255),
         (210, 30, 30),
         (255, 0, 200),
@@ -879,45 +906,50 @@ def test_compile_book_unifier_cube_valid_adobe_format_and_real_ffmpeg_lut3d(
         px = out_arr[32, idx * 64 + 32]
         return int(px[0]), int(px[1]), int(px[2])
 
-    # Patch 0: Omni [4, 10, 13] lifted cleanly into #06090F..#090C13 range!
+    # Patch 0: Omni [4, 10, 13] lifted cleanly into warm_chalkboard #19231F (25, 35, 31) range!
     omni_out = _sample(0)
-    assert 6 <= omni_out[0] <= 11
-    assert 9 <= omni_out[1] <= 14
-    assert 15 <= omni_out[2] <= 20
+    assert 23 <= omni_out[0] <= 29
+    assert 33 <= omni_out[1] <= 39
+    assert 29 <= omni_out[2] <= 35
 
-    # Patch 1: Pure black [0, 0, 0] -> #06090F (6, 9, 15) within +-1 LSB
+    # Patch 1: Pure black [0, 0, 0] -> #19231F (25, 35, 31) within +-1 LSB
     blk_out = _sample(1)
-    assert all(abs(blk_out[c] - (6, 9, 15)[c]) <= 1 for c in range(3))
+    assert all(abs(blk_out[c] - (25, 35, 31)[c]) <= 1 for c in range(3))
 
-    # Patch 2: Mid obsidian #161B22 preserved within +-2 LSB
+    # Patch 2: Elevated matte slate #25342E (37, 52, 46) preserved within +-2 LSB
     mid_out = _sample(2)
-    assert all(abs(mid_out[c] - (22, 27, 34)[c]) <= 2 for c in range(3))
+    assert all(abs(mid_out[c] - (37, 52, 46)[c]) <= 2 for c in range(3))
 
-    # Patch 3: Pure white [255, 255, 255] peak luma strictly <= 0.86!
+    # Patch 3: Pure white [255, 255, 255] peak luma strictly <= 0.90!
     w_out = _sample(3)
     w_luma = (0.2126 * w_out[0] + 0.7152 * w_out[1] + 0.0722 * w_out[2]) / 255.0
-    assert w_luma <= 0.86 + 1e-4
+    assert w_luma <= 0.90 + 1e-4
 
     # Patch 4: Saturated red stays strongly red-dominant (proves R-fastest / B-slowest order!)
     red_out = _sample(4)
-    assert red_out[0] > 160 and red_out[1] < 60 and red_out[2] < 60
+    assert red_out[0] > 160 and red_out[1] < 65 and red_out[2] < 65
 
-    # Patch 5: Off-brand magenta shifts measurably toward canonical purple (281.4 deg)
+    # Patch 5: Off-brand magenta shifts measurably toward warm_chalkboard lavender (265.7 deg)
     mag_in = np.array([[[255.0, 0.0, 200.0]]], dtype=np.float32) / 255.0
     mag_out = np.array([[[float(c) for c in _sample(5)]]], dtype=np.float32) / 255.0
     h_in, _, _ = genmedia_assets._rgb_to_hsv(mag_in)
     h_out, _, _ = genmedia_assets._rgb_to_hsv(mag_out)
-    assert abs(float(h_out[0, 0]) - 281.4) < abs(float(h_in[0, 0]) - 281.4) - 4.0
+    assert abs(float(h_out[0, 0]) - 265.7) < abs(float(h_in[0, 0]) - 265.7) - 4.0
 
 
 # ---------------------------------------------------------------------------
-# 6. 3D Surface Normals, Ambient >= 0.78 Relighting & depth_parallax_px > 6 Guard
+# 6. 3D Surface Normals, Ambient >= 0.84 Matte Studio Relighting & depth_parallax_px > 6 Guard
 # ---------------------------------------------------------------------------
 
 
 def test_decode_normal_map_and_relight_ambient_floor_and_depth_parallax_guard(
     tmp_path: Path,
 ) -> None:
+    assert genmedia_assets.NORMAL_RELIGHT_MIN_AMBIENT == pytest.approx(0.84)
+    assert genmedia_assets.NORMAL_RELIGHT_DEFAULTS["dark_matte"][
+        "specular_strength"
+    ] == pytest.approx(0.08)
+
     # 1) Exact normal decoding: N = normalize(1 - 2*R, 2*G - 1, 2*B - 1)
     norm_arr = np.zeros((2, 2, 3), dtype=np.uint8)
     norm_arr[0, 0] = (128, 128, 255)  # camera-facing -> ~(0, 0, +1)
@@ -933,7 +965,7 @@ def test_decode_normal_map_and_relight_ambient_floor_and_depth_parallax_guard(
     assert decoded[1, 0, 0] > 0.99
     assert decoded[1, 1, 1] > 0.99
 
-    # 2) Relighting clamps ambient >= 0.78 even if caller requests ambient=0.10!
+    # 2) Relighting clamps ambient >= 0.84 even if caller requests ambient=0.10!
     base = np.full((64, 64, 3), (100, 100, 100), dtype=np.uint8)
     # Left half faces right (+1, 0, 0), right half faces left (-1, 0, 0)
     normals_split = np.zeros((64, 64, 3), dtype=np.uint8)
@@ -944,16 +976,16 @@ def test_decode_normal_map_and_relight_ambient_floor_and_depth_parallax_guard(
         Image.fromarray(base, mode="RGB"),
         Image.fromarray(normals_split, mode="RGB"),
         light_dir=(1.0, 0.0, 0.0),  # Illuminates left half; right half has N·L = 0
-        light_color="#58C4DD",
-        ambient=0.10,  # Intentionally below 0.78 -> MUST clamp to 0.78!
+        light_color="#F2EDE2",
+        ambient=0.10,  # Intentionally below 0.84 -> MUST clamp to 0.84!
         diffuse_strength=0.45,
         specular_strength=0.0,
     )
     out = np.asarray(relit, dtype=np.float32)
     shadow_val = float(out[32, 48].mean())
     lit_val = float(out[32, 16].mean())
-    # Shadow side MUST stay >= 0.78 * 100 = 78.0 (never crushes obsidian!)
-    assert shadow_val >= 77.5
+    # Shadow side MUST stay >= 0.84 * 100 = 84.0 (never crushes matte green-slate!)
+    assert shadow_val >= 83.5
     assert lit_val > shadow_val + 25.0
 
     # 3) Hard ValueError guard rejecting abs(depth_parallax_px) > 6 everywhere!
@@ -977,14 +1009,14 @@ def test_decode_normal_map_and_relight_ambient_floor_and_depth_parallax_guard(
 
     # Also rejected in render_genmedia_asset & render_omni_video_asset & generate_surface_normals!
     base_png = tmp_path / "base_plate.png"
-    _make_obsidian_plate(160, 120).save(base_png, format="PNG")
+    _make_chalk_plate(160, 120).save(base_png, format="PNG")
     with pytest.raises(ValueError, match="depth_parallax_px"):
         genmedia_assets.generate_surface_normals(base_png, tmp_path / "n.png", depth_parallax_px=12)
     with pytest.raises(ValueError, match="depth_parallax_px"):
         genmedia_assets.render_genmedia_asset(
             asset_id="bad_warp",
             producer="editorial_plate",
-            spec={"prompt": "Isometric building", "depth_parallax_px": 18},
+            spec={"prompt": "Campus building", "depth_parallax_px": 18},
             out_dir=tmp_path / "out",
             visual_bible=None,
         )
@@ -1002,7 +1034,7 @@ def test_generate_surface_normals_caching_and_editorial_plate_integration(tmp_pa
     out_dir = ws_dir / "04_scenes" / "scene_03_relight" / "assets"
     bible = _make_mock_visual_bible(book_dir)
 
-    plate = _make_obsidian_plate(200, 150)
+    plate = _make_chalk_plate(200, 150)
     normal_im = Image.new("RGB", (200, 150), (128, 128, 255))
 
     client = Mock2CClient(
@@ -1017,7 +1049,7 @@ def test_generate_surface_normals_caching_and_editorial_plate_integration(tmp_pa
         asset_id="duplex_relight",
         producer="editorial_plate",
         spec={
-            "prompt": "Isometric obsidian duplex ready for virtual spotlight relighting",
+            "prompt": "Warm chalkboard campus duplex ready for studio relighting",
             "generate_normals": True,
         },
         out_dir=out_dir,

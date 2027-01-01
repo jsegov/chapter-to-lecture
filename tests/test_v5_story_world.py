@@ -59,13 +59,13 @@ def _encode_png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def _make_obsidian_plate(
-    width: int, height: int, *, accent: tuple[int, int, int] = (88, 196, 221)
+def _make_chalk_plate(
+    width: int, height: int, *, accent: tuple[int, int, int] = (147, 210, 236)
 ) -> Image.Image:
     arr = np.zeros((height, width, 4), dtype=np.uint8)
-    arr[..., :3] = (6, 9, 15)
+    arr[..., :3] = (25, 35, 31)  # warm_chalkboard matte heritage green-slate (#19231F)
     arr[..., 3] = 255
-    arr[height // 4 : 3 * height // 4, width // 4 : 3 * width // 4, :3] = (22, 27, 34)
+    arr[height // 4 : 3 * height // 4, width // 4 : 3 * width // 4, :3] = (32, 45, 40)
     arr[height // 3 : height // 2, width // 3 : width // 2, :3] = accent
     return Image.fromarray(arr, mode="RGBA")
 
@@ -77,7 +77,7 @@ def _make_synthetic_3x2_silhouette_sheet(
     empty_cell: int | None = None,
     solid_opaque_cell: int | None = None,
 ) -> Image.Image:
-    """Build a realistic 3x2 RGBA silhouette sheet with deliberate per-cell vertical offsets.
+    """Build a realistic 3x2 RGBA cast sheet with deliberate per-cell vertical offsets.
 
     Cell 0 sits high in its cell, Cell 5 sits nearly clipped at the bottom edge (mimicking
     prototype ``pose_6_aligned`` y=829/832 near-clip), and faint alpha<8 noise + border divider
@@ -88,17 +88,17 @@ def _make_synthetic_3x2_silhouette_sheet(
     cell_h = height // 2
 
     # Residual 2px alignment grid border inside cell edges (should be shaved by 8px guard)
-    arr[:, cell_w - 1 : cell_w + 1, :] = (22, 27, 34, 255)
-    arr[:, 2 * cell_w - 1 : 2 * cell_w + 1, :] = (22, 27, 34, 255)
-    arr[cell_h - 1 : cell_h + 1, :, :] = (22, 27, 34, 255)
+    arr[:, cell_w - 1 : cell_w + 1, :] = (32, 45, 40, 255)
+    arr[:, 2 * cell_w - 1 : 2 * cell_w + 1, :] = (32, 45, 40, 255)
+    arr[cell_h - 1 : cell_h + 1, :, :] = (32, 45, 40, 255)
 
     rim_colors = [
-        (88, 196, 221),  # curious cyan
-        (255, 255, 0),  # skeptical amber
-        (252, 98, 85),  # conflicted coral
-        (92, 208, 179),  # focused teal
-        (88, 196, 221),  # eureka cyan
-        (131, 193, 103),  # aligned emerald
+        (147, 210, 236),  # curious chalk sky blue
+        (242, 207, 109),  # skeptical butter ochre
+        (250, 169, 155),  # conflicted soft coral
+        (122, 216, 197),  # focused chalk mint
+        (203, 179, 235),  # eureka soft lavender
+        (141, 212, 160),  # aligned sage green
     ]
     # Deliberately staggered vertical placements inside each cell
     y_spans = [
@@ -117,16 +117,16 @@ def _make_synthetic_3x2_silhouette_sheet(
         y0 = row * cell_h
 
         if solid_opaque_cell == idx:
-            arr[y0 : y0 + cell_h, x0 : x0 + cell_w, :3] = (22, 27, 34)
+            arr[y0 : y0 + cell_h, x0 : x0 + cell_w, :3] = (32, 45, 40)
             arr[y0 : y0 + cell_h, x0 : x0 + cell_w, 3] = 255
             continue
         if empty_cell == idx:
             # Only sub-threshold micro-alpha dust (< 8)
-            arr[y0 + 50 : y0 + 80, x0 + 50 : x0 + 80, :] = (255, 255, 255, 5)
+            arr[y0 + 50 : y0 + 80, x0 + 50 : x0 + 80, :] = (242, 237, 226, 5)
             continue
 
         # Inject faint alpha=4 dust that Stage 1 must zero out
-        arr[y0 + 18 : y0 + 28, x0 + 18 : x0 + 28, :] = (240, 240, 240, 4)
+        arr[y0 + 18 : y0 + 28, x0 + 18 : x0 + 28, :] = (242, 237, 226, 4)
 
         yf0, yf1 = y_spans[idx]
         fy0 = y0 + int(cell_h * yf0)
@@ -135,29 +135,29 @@ def _make_synthetic_3x2_silhouette_sheet(
         cx = x0 + cell_w // 2
         torso_half_w = max(24, fig_h // 5)
 
-        # Head + lean torso mannequin silhouette (obsidian #161B22 with thin rim accent)
+        # Head + editorial chalk figure torso (chalk ivory + pastel cardigan accent)
         head_r = max(14, fig_h // 9)
         head_cy = fy0 + head_r
         yy, xx = np.ogrid[y0 : y0 + cell_h, x0 : x0 + cell_w]
         head_mask = (xx - cx) ** 2 + (yy - head_cy) ** 2 <= head_r**2
         sub = arr[y0 : y0 + cell_h, x0 : x0 + cell_w]
-        sub[head_mask, :3] = (22, 27, 34)
+        sub[head_mask, :3] = (242, 237, 226)
         sub[head_mask, 3] = 255
 
-        # Torso + legs block
+        # Torso + cardigan block
         ty0 = fy0 + 2 * head_r
         tx0 = cx - torso_half_w
         tx1 = cx + torso_half_w
-        arr[ty0:fy1, tx0:tx1, :3] = (22, 27, 34)
+        arr[ty0:fy1, tx0:tx1, :3] = rim_colors[idx]
         arr[ty0:fy1, tx0:tx1, 3] = 255
 
-        # Thin luminous rim edge
-        arr[ty0:fy1, tx0 : tx0 + 5, :3] = rim_colors[idx]
-        arr[ty0:fy1, tx1 - 5 : tx1, :3] = rim_colors[idx]
+        # Crisp ivory chalk contour edge
+        arr[ty0:fy1, tx0 : tx0 + 5, :3] = (242, 237, 226)
+        arr[ty0:fy1, tx1 - 5 : tx1, :3] = (242, 237, 226)
 
         # Distinct gesture arm for eureka vs aligned
         if idx == 4:
-            # Raised index gesture + floating cyan spark
+            # Raised index gesture + dry chalk spark
             arr[fy0 : fy0 + fig_h // 2, tx1 : tx1 + 22, :3] = rim_colors[idx]
             arr[fy0 : fy0 + fig_h // 2, tx1 : tx1 + 22, 3] = 255
 
@@ -215,9 +215,9 @@ class MockWorldClient:
 def _seed_initialized_book(book_dir: Path) -> dict[str, Any]:
     """Bootstrap a valid 4-plate BookVisualBible offline using a tiny mocked NB3 client."""
     plates = [
-        _make_obsidian_plate(320, 180),
-        _make_obsidian_plate(256, 256),
-        _make_obsidian_plate(280, 210),
+        _make_chalk_plate(320, 180),
+        _make_chalk_plate(256, 256),
+        _make_chalk_plate(280, 210),
     ]
     # Make plates 2 & 3 RGBA with transparent corners
     for i in (1, 2):
@@ -295,7 +295,7 @@ def test_slice_silhouette_pose_sheet_uniform_768_aligned_baselines_zero_clip(
     tmp_path: Path,
 ) -> None:
     sheet = _make_synthetic_3x2_silhouette_sheet(1800, 1200)
-    sheet_path = tmp_path / "visual_bible" / "silhouette_poses_rgba.png"
+    sheet_path = tmp_path / "visual_bible" / "cast_poses_rgba.png"
     sheet_path.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(sheet_path, format="PNG")
 
@@ -368,7 +368,7 @@ def test_init_world_kit_preserves_4plate_hash_syncs_book_memory_and_auto_locates
 
     # Create a canonical running-case prop plate to register inside world_spec
     canonical_prop = book_dir / "visual_bible" / "prop_real_estate_duplex.png"
-    _make_obsidian_plate(160, 120).save(canonical_prop, format="PNG")
+    _make_chalk_plate(160, 120).save(canonical_prop, format="PNG")
 
     world_spec = {
         "world_archetype": "cyclic_lifecycle_campus",
@@ -379,7 +379,7 @@ def test_init_world_kit_preserves_4plate_hash_syncs_book_memory_and_auto_locates
                 "label": "Intake Observatory",
                 "stage_tag": "STAGE 1 · INTAKE OBSERVATORY",
                 "center_norm": (0.20, 0.35),
-                "accent_hex": "#58C4DD",
+                "accent_hex": "#93D2EC",
                 "status": "completed",
             },
             {
@@ -387,7 +387,7 @@ def test_init_world_kit_preserves_4plate_hash_syncs_book_memory_and_auto_locates
                 "label": "Alignment Plaza",
                 "stage_tag": "STAGE 2B · ALIGNMENT PLAZA",
                 "center_norm": (0.50, 0.45),
-                "accent_hex": "#FFFF00",
+                "accent_hex": "#F2CF6D",
                 "status": "active",
                 "chapter_id": "ch04_collaborative_eval",
             },
@@ -396,7 +396,7 @@ def test_init_world_kit_preserves_4plate_hash_syncs_book_memory_and_auto_locates
                 "label": "Measure Foundry",
                 "stage_tag": "STAGE 3 · MEASURE FOUNDRY",
                 "center_norm": (0.78, 0.40),
-                "accent_hex": "#5CD0B3",
+                "accent_hex": "#7AD8C5",
                 "status": "upcoming",
             },
         ],
@@ -410,8 +410,8 @@ def test_init_world_kit_preserves_4plate_hash_syncs_book_memory_and_auto_locates
         },
     }
 
-    # Mock 4K world map (scaled down in test for speed, still 16:9) + 3x2 silhouette sheet
-    world_map_img = _make_obsidian_plate(1280, 720, accent=(92, 208, 179))
+    # Mock 4K world map (scaled down in test for speed, still 16:9) + 3x2 cast sheet
+    world_map_img = _make_chalk_plate(1280, 720, accent=(122, 216, 197))
     sil_sheet_img = _make_synthetic_3x2_silhouette_sheet(1200, 800)
 
     map_usage = SimpleNamespace(
@@ -467,11 +467,11 @@ def test_init_world_kit_preserves_4plate_hash_syncs_book_memory_and_auto_locates
     assert res["world_kit_sha256"].startswith("sha256:")
     assert set(res["generated_artifacts"]) == {
         "world_map_4k",
-        "silhouette_poses_rgba",
+        "cast_poses_rgba",
         "book_unifier_cube",
     }
 
-    # Verify NB3 request contracts (4K opaque map + 2K 3:2 transparent silhouette sheet + strict prompt lock)
+    # Verify NB3 request contracts (4K opaque map + 2K 3:2 opaque chalk_key cast sheet + diverse human lock)
     assert len(client.interaction_calls) == 2
     map_call = client.interaction_calls[0]
     assert map_call["response_format"]["image_size"] == "4K"
@@ -483,12 +483,10 @@ def test_init_world_kit_preserves_4plate_hash_syncs_book_memory_and_auto_locates
     sil_call = client.interaction_calls[1]
     assert sil_call["response_format"]["image_size"] == "2K"
     assert sil_call["response_format"]["aspect_ratio"] == "3:2"
-    assert sil_call["response_format"]["background"] == "transparent"
+    assert sil_call["response_format"]["background"] == "opaque"
     sil_prompt = sil_call["input"][0]["text"]
-    assert (
-        "lean, minimalist, unmuscled, gender-neutral abstract architectural mannequin" in sil_prompt
-    )
-    assert "NO sculpted pectorals, heroic anatomy, or armored torso" in sil_prompt
+    assert "diverse human engineers" in sil_prompt.lower()
+    assert "zero cyborgs" in sil_prompt.lower()
     for pose_name in visual_bible.SILHOUETTE_POSE_ORDER:
         assert pose_name in sil_prompt
 
@@ -500,7 +498,7 @@ def test_init_world_kit_preserves_4plate_hash_syncs_book_memory_and_auto_locates
     assert (book_dir / "visual_bible" / "world_map_4k.png").is_file()
     assert (book_dir / "visual_bible" / "ref_world_map_4k.png").is_file()
     assert (book_dir / "visual_bible" / "world_map_preview_1080p.png").is_file()
-    assert (book_dir / "visual_bible" / "silhouette_poses_rgba.png").is_file()
+    assert (book_dir / "visual_bible" / "cast_poses_rgba.png").is_file()
     assert (book_dir / "visual_bible" / "book_unifier.cube").is_file()
     for idx, pose_name in enumerate(visual_bible.SILHOUETTE_POSE_ORDER, start=1):
         assert (book_dir / "visual_bible" / "poses" / f"pose_{idx}_{pose_name}.png").is_file()
@@ -597,7 +595,7 @@ def test_cli_init_world_dry_run_offline_and_chapter_leak_rejection(tmp_path: Pat
     assert report["auto_locate_districts"] is True
     assert report["api_calls_planned"] == 3  # 4K map + 6-pose sheet + Helium locator
     assert len(report["districts"]) == 4  # 4-Act single-chapter territories
-    assert "NO sculpted pectorals" in report["silhouette_sheet_prompt"]
+    assert "zero cyborgs" in report["silhouette_sheet_prompt"].lower()
     assert not (book_dir / "visual_bible.json").exists()
     assert not (book_dir / "visual_bible").exists()
 
@@ -654,7 +652,7 @@ def test_world_prop_id_evolution_reference_lock_hard_mask_and_retention(tmp_path
 
     # Register canonical Duplex prop in BookMemory.world_bible
     canon_plate = book_dir / "visual_bible" / "duplex_canonical.png"
-    _make_obsidian_plate(200, 150, accent=(255, 255, 0)).save(canon_plate, format="PNG")
+    _make_chalk_plate(200, 150, accent=(242, 207, 109)).save(canon_plate, format="PNG")
     bm = schemas.load_book_memory(book_dir / "book_memory.json")
     bm.world_bible = schemas.WorldBibleRegistry(
         recurring_case_props={
@@ -670,7 +668,7 @@ def test_world_prop_id_evolution_reference_lock_hard_mask_and_retention(tmp_path
     )
     schemas.save_book_memory(bm, book_dir / "book_memory.json")
 
-    evolved_plate = _make_obsidian_plate(200, 150, accent=(88, 196, 221))
+    evolved_plate = _make_chalk_plate(200, 150, accent=(147, 210, 236))
 
     # 1) reference_lock: auto-injects canonical prop plate via extra_reference_paths & updates BookMemory
     client_ref = MockWorldClient(
@@ -684,7 +682,7 @@ def test_world_prop_id_evolution_reference_lock_hard_mask_and_retention(tmp_path
             "evolution_mode": "reference_lock",
             "base_state": "canonical",
             "target_state": "calibrated",
-            "prompt": "Keep exact isometric duplex from continuity_ref_1 and add cyan rubric plane.",
+            "prompt": "Keep exact architectural duplex from continuity_ref_1 and add chalk sky-blue rubric plane.",
         },
         out_dir=out_dir,
         visual_bible=bible,
@@ -726,7 +724,7 @@ def test_world_prop_id_evolution_reference_lock_hard_mask_and_retention(tmp_path
             "world_prop_id": "real_estate_duplex",
             "evolution_mode": "hard_mask",
             "mask_path": str(mask_png),
-            "prompt": "Illuminate only the masked dividing plane in cyan.",
+            "prompt": "Highlight only the masked dividing plane in soft sky-blue chalk.",
         },
         out_dir=out_dir,
         visual_bible=bible,
@@ -760,10 +758,10 @@ def test_world_prop_id_evolution_reference_lock_hard_mask_and_retention(tmp_path
     assert expired_info["prop_plate_path"] == canon_plate
 
 
-def test_alignment_grid_is_transparent_rgba_and_slicer_keys_opaque_dark_void_sheet(
+def test_alignment_grid_is_transparent_rgba_and_slicer_keys_opaque_chalk_slate_sheet(
     tmp_path: Path,
 ) -> None:
-    """Regression test: alignment grid must be RGBA transparent, and opaque dark-void NB3 sheets must slice cleanly."""
+    """Regression test: alignment grid must be RGBA transparent, and opaque slate NB3 sheets must slice cleanly."""
     grid_bytes = visual_bible.build_silhouette_alignment_grid(width=600, height=400)
     with Image.open(io.BytesIO(grid_bytes)) as grid_im:
         assert grid_im.mode == "RGBA"
@@ -773,9 +771,9 @@ def test_alignment_grid_is_transparent_rgba_and_slicer_keys_opaque_dark_void_she
         assert int(grid_arr[50, 50, 3]) == 0
         assert int(grid_arr[50, 200, 3]) > 0
 
-    # Composite a synthetic 3x2 sheet onto opaque dark obsidian void (#0B0E13, alpha=254)
+    # Composite a synthetic 3x2 sheet onto opaque warm_chalkboard matte slate (#19231F, alpha=254)
     rgba_sheet = _make_synthetic_3x2_silhouette_sheet(900, 600)
-    bg = Image.new("RGBA", rgba_sheet.size, (11, 14, 19, 255))
+    bg = Image.new("RGBA", rgba_sheet.size, (25, 35, 31, 255))
     opaque_sheet = Image.alpha_composite(bg, rgba_sheet)
     opaque_arr = np.asarray(opaque_sheet, dtype=np.uint8).copy()
     opaque_arr[..., 3] = 254  # mimic NB3 opaque alpha=254 output
@@ -806,7 +804,7 @@ def test_init_world_kit_reslices_cached_sheet_at_zero_cost_and_preserves_located
     book_dir = tmp_path / "lectures" / "evals_for_ai_engineers"
     _seed_initialized_book(book_dir)
 
-    map_img = Image.new("RGB", (640, 360), (6, 9, 15))
+    map_img = Image.new("RGB", (640, 360), (25, 35, 31))
     sil_img = _make_synthetic_3x2_silhouette_sheet(900, 600)
     located_payload = {
         "districts": [
@@ -839,7 +837,7 @@ def test_init_world_kit_reslices_cached_sheet_at_zero_cost_and_preserves_located
     assert res1["ok"] is True
     assert len(first_client.interaction_calls) == 2
 
-    # Delete sliced poses/ while keeping cached silhouette_poses_rgba.png; re-run with client=None ($0)
+    # Delete sliced poses/ while keeping cached cast_poses_rgba.png; re-run with client=None ($0)
     for pf in (book_dir / "visual_bible" / "poses").glob("*.png"):
         pf.unlink()
 

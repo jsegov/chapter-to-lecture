@@ -35,11 +35,11 @@ SAMPLE_TS = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
 
 def _make_reference_plates() -> dict[str, dict[str, Any]]:
     return {
-        "ref_world_isometric": {
-            "plate_id": "ref_world_isometric",
-            "path": "visual_bible/ref_world_isometric.png",
+        "ref_world_campus": {
+            "plate_id": "ref_world_campus",
+            "path": "visual_bible/ref_world_campus.png",
             "sha256": SHA_1,
-            "role": "Isometric world anchor",
+            "role": "Master Warm Chalkboard architectural campus anchor",
             "transparent_rgba": False,
             "width_px": 2048,
             "height_px": 1152,
@@ -53,11 +53,11 @@ def _make_reference_plates() -> dict[str, dict[str, Any]]:
             "width_px": 2048,
             "height_px": 2048,
         },
-        "ref_human_silhouette": {
-            "plate_id": "ref_human_silhouette",
-            "path": "visual_bible/ref_human_silhouette.png",
+        "ref_human_cast": {
+            "plate_id": "ref_human_cast",
+            "path": "visual_bible/ref_human_cast.png",
             "sha256": SHA_3,
-            "role": "Geometric silhouette RGBA anchor",
+            "role": "Diverse editorial human cast RGBA anchor",
             "transparent_rgba": True,
             "width_px": 2048,
             "height_px": 1536,
@@ -66,7 +66,7 @@ def _make_reference_plates() -> dict[str, dict[str, Any]]:
             "plate_id": "ref_backdrop_texture",
             "path": "visual_bible/ref_backdrop_texture.png",
             "sha256": SHA_4,
-            "role": "Deterministic obsidian backdrop",
+            "role": "Deterministic warm chalkboard backdrop",
             "transparent_rgba": False,
             "width_px": 1920,
             "height_px": 1080,
@@ -77,9 +77,9 @@ def _make_reference_plates() -> dict[str, dict[str, Any]]:
 def _make_visual_bible_dict(*, approved: bool = False) -> dict[str, Any]:
     plates = _make_reference_plates()
     style_lock = schemas.VisualBibleStyleLock()
-    palette = dict(schemas.OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE)
+    palette = schemas.default_visual_bible_palette("warm_chalkboard")
     digest = schemas.compute_visual_bible_sha256(
-        aesthetic_preset="obsidian_isometric_minimal",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=plates,
@@ -88,7 +88,7 @@ def _make_visual_bible_dict(*, approved: bool = False) -> dict[str, Any]:
     return {
         "schema_version": "1.0",
         "book_id": "evals_for_ai_engineers",
-        "aesthetic_preset": "obsidian_isometric_minimal",
+        "aesthetic_preset": "warm_chalkboard",
         "palette_hex": palette,
         "style_lock": style_lock.model_dump(mode="json"),
         "reference_plates": plates,
@@ -156,7 +156,7 @@ def test_v4_enums_and_expanded_producers() -> None:
             asset_id="test_v4_asset",
             producer=producer,  # type: ignore[arg-type]
             template=tmpl,
-            spec={"prompt": "Isometric prism"},
+            spec={"prompt": "Chalkboard prism"},
         )
         assert spec.producer == producer
 
@@ -172,7 +172,7 @@ def test_v4_enums_and_expanded_producers() -> None:
             estimated_duration_sec=45.0,
             active_palette_keys=["P_o"],
             source_grounding=schemas.SourceGrounding(source_pages=[1]),
-            canvas_entry_state="Obsidian canvas",
+            canvas_entry_state="Warm chalkboard canvas",
             canvas_exit_state="Editorial plate revealed",
             audio_manifest_ref="03_audio/scene_01_editorial_hook_audio_manifest.json",
             beats=[
@@ -201,9 +201,11 @@ def test_project_config_v4_defaults_and_constraints() -> None:
     assert cfg.enable_ambient_canvas is True
     assert cfg.enable_bloom is False
     assert cfg.enable_sfx is True
-    assert cfg.scene_edge_fade_s == pytest.approx(0.30)
+    assert cfg.scene_edge_fade_s == pytest.approx(0.25)
+    assert cfg.saturation_boost == pytest.approx(1.00)
+    assert cfg.theme_id == "warm_chalkboard"
 
-    # Backward-compatible load from legacy v1.0 config dict (no V4 fields)
+    # Backward-compatible load from legacy v1.0 config dict (no V4/V6 fields)
     legacy = schemas.ProjectConfig.model_validate(
         {
             "fps": 30,
@@ -218,7 +220,9 @@ def test_project_config_v4_defaults_and_constraints() -> None:
             "music_enabled": True,
         }
     )
-    assert legacy == cfg
+    assert legacy.theme_id == "warm_chalkboard"
+    assert legacy.saturation_boost == pytest.approx(1.30)
+    assert legacy.model_copy(update={"saturation_boost": 1.00}) == cfg
 
     # Bounds & literal validation
     with pytest.raises(ValidationError):
@@ -290,7 +294,7 @@ def test_book_visual_bible_round_trip_and_approval_hash_stability(tmp_path: Path
     payload = _make_visual_bible_dict(approved=False)
     bible = schemas.BookVisualBible.model_validate(payload)
     assert bible.approved is False
-    assert bible.aesthetic_preset == "obsidian_isometric_minimal"
+    assert bible.aesthetic_preset == "warm_chalkboard"
     assert len(bible.reference_plates) == 4
 
     # Save & load round-trip (file path and directory path)
@@ -346,9 +350,25 @@ def test_book_visual_bible_validation_errors() -> None:
 
     # Mismatched dict key vs plate_id
     bad_mismatch = _make_visual_bible_dict()
-    bad_mismatch["reference_plates"]["ref_world_isometric"]["plate_id"] = "ref_metaphor_object"
+    bad_mismatch["reference_plates"]["ref_world_campus"]["plate_id"] = "ref_metaphor_object"
     with pytest.raises(ValidationError, match="plate_id mismatch"):
         schemas.BookVisualBible.model_validate(bad_mismatch)
+
+    # Removed legacy preset rejected with remediation command
+    bad_legacy_preset = _make_visual_bible_dict()
+    bad_legacy_preset["aesthetic_preset"] = "obsidian_" + "isometric_minimal"
+    with pytest.raises(ValidationError, match="--init-book --theme warm_chalkboard --force"):
+        schemas.BookVisualBible.model_validate(bad_legacy_preset)
+
+    # Removed legacy plate ID rejected with remediation command
+    bad_legacy_plate = _make_visual_bible_dict()
+    legacy_pid = "ref_" + "world_isometric"
+    bad_legacy_plate["reference_plates"][legacy_pid] = {
+        **bad_legacy_plate["reference_plates"].pop("ref_world_campus"),
+        "plate_id": legacy_pid,
+    }
+    with pytest.raises(ValidationError, match="--init-book --theme warm_chalkboard --force"):
+        schemas.BookVisualBible.model_validate(bad_legacy_plate)
 
     # Extra key rejected (StrictModel)
     bad_extra = _make_visual_bible_dict()
@@ -476,7 +496,7 @@ def test_compute_asset_spec_hash_backward_compat_and_v4_reactivity() -> None:
         "asset_id": "plate_iso",
         "producer": "editorial_plate",
         "template": None,
-        "spec": {"prompt": "Obsidian prism", "layers": 2},
+        "spec": {"prompt": "Chalkboard prism", "layers": 2},
         "width_px": 1440,
         "dpr": 2,
     }
@@ -485,7 +505,7 @@ def test_compute_asset_spec_hash_backward_compat_and_v4_reactivity() -> None:
             "producer": "editorial_plate",
             "template": None,
             "template_sha": SHA_1,
-            "spec": {"prompt": "Obsidian prism", "layers": 2},
+            "spec": {"prompt": "Chalkboard prism", "layers": 2},
             "palette": {},
             "width_px": 1440,
             "dpr": 2,
@@ -517,14 +537,14 @@ def test_compute_asset_spec_hash_backward_compat_and_v4_reactivity() -> None:
         template_sha256=SHA_1,
         fonts_sha256=SHA_2,
         visual_bible_sha256=SHA_3,
-        saturation_boost=1.30,
+        saturation_boost=1.04,
     )
     h_sat2 = schemas.compute_asset_spec_hash(
         asset,
         template_sha256=SHA_1,
         fonts_sha256=SHA_2,
         visual_bible_sha256=SHA_3,
-        saturation_boost=1.20,
+        saturation_boost=1.02,
     )
     assert h_bible != legacy_manual
     assert h_sat != h_bible
@@ -542,7 +562,7 @@ def test_compute_render_input_hash_backward_compat_and_v4_reactivity() -> None:
                 "fps": 30,
                 "resolution": [1920, 1080],
                 "math_engine": "typst",
-                "saturation_boost": 1.3,
+                "saturation_boost": 1.0,
                 "quality": "final_1080p30",
             },
         }

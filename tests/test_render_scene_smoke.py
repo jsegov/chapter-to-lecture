@@ -245,7 +245,7 @@ def test_render_scene_draft_and_final_stream_contract_and_contact_sheet(tmp_path
     )
     assert final_meta.quality == "final_1080p30"
     assert final_meta.color_graded is True
-    assert final_meta.saturation == 1.30
+    assert final_meta.saturation == pytest.approx(1.04)
     assert final_meta.geometry_passed is True
     assert final_meta.has_timing_overrun is False
 
@@ -556,7 +556,7 @@ class MinimalAssetScene(LectureScene):
                 "render_input_hash": "sha256:" + "2" * 64,
                 "mp4_sha256": "sha256:" + "3" * 64,
                 "color_graded": True,
-                "saturation": 1.3,
+                "saturation": 1.04,
                 "stream_spec": {
                     "codec": "h264",
                     "profile": "High",

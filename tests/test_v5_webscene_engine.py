@@ -330,132 +330,166 @@ def _extract_frame_by_index(mp4_path: Path, frame_idx: int) -> np.ndarray:
 
 
 def test_ctl_tokens_hex_parity_across_python_schemas_base_card_and_css() -> None:
-    tokens = ctl_tokens.load_ctl_tokens()
-    surfaces = tokens["surfaces"]
-    palette = tokens["palette"]
-
-    # 1. Parity with lecture_kit._C & surface constants
-    surface_to_lk = {
-        "canvas_bg": lecture_kit._C.CANVAS_BG,
-        "obsidian_dim_bg": lecture_kit.OBSIDIAN_DIM_BG,
-        "scrim_bg": lecture_kit._C.SCRIM_BG,
-        "card_bg": lecture_kit._C.CARD_BG,
-        "card_bg_elevated": lecture_kit._C.CARD_BG_ELEVATED,
-        "card_border": lecture_kit._C.CARD_BORDER,
-        "dark_ink": lecture_kit._C.DARK_INK,
-    }
-    for key, lk_hex in surface_to_lk.items():
-        assert surfaces[key].upper() == lk_hex.upper(), f"Surface {key} drifted from lecture_kit"
-
-    lk_palette_keys = (
-        "BLUE",
-        "YELLOW",
-        "TEAL",
-        "GREEN",
-        "RED",
-        "ORANGE",
-        "GOLD",
-        "PURPLE",
-        "PINK",
-        "WHITE",
-        "GREY_A",
-        "GREY_B",
-        "GREY_C",
-        "GREY_D",
-        "GREY_E",
-    )
-    for key in lk_palette_keys:
-        assert palette[key].upper() == getattr(lecture_kit._C, key).upper(), (
-            f"Palette {key} drifted from lecture_kit._C"
-        )
-
-    # 2. Parity with schemas.CANONICAL_3B1B_PALETTE & OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE
-    schema_canonical_map = {
-        "BLACK": surfaces["canvas_bg"],
-        "DARK_INK": surfaces["dark_ink"],
-        "CARD_BG": surfaces["card_bg"],
-        "CARD_BG_ELEVATED": surfaces["card_bg_elevated"],
-        "CARD_BORDER": surfaces["card_border"],
-        "BLUE": palette["BLUE"],
-        "YELLOW": palette["YELLOW"],
-        "TEAL": palette["TEAL"],
-        "GREEN": palette["GREEN"],
-        "RED": palette["RED"],
-        "ORANGE": palette["ORANGE"],
-        "PURPLE": palette["PURPLE"],
-        "WHITE": palette["WHITE"],
-        "GREY_B": palette["GREY_B"],
-        "GREY_D": palette["GREY_D"],
-    }
-    for key, expected_hex in schema_canonical_map.items():
-        assert schemas.CANONICAL_3B1B_PALETTE[key].upper() == expected_hex.upper()
-
-    obsidian_map = {
-        "void": surfaces["obsidian_void"],
-        "surface": surfaces["card_bg"],
-        "elevated": surfaces["card_bg_elevated"],
-        "border": surfaces["card_border"],
-        "cyan": palette["BLUE"],
-        "emerald": palette["GREEN"],
-        "amber": palette["YELLOW"],
-        "coral": palette["RED"],
-        "teal": palette["TEAL"],
-        "purple": palette["PURPLE"],
-    }
-    for key, expected_hex in obsidian_map.items():
-        assert schemas.OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE[key].upper() == expected_hex.upper()
-
-    # 3. Parity with templates/_base_card.html CSS custom properties (incl. TEXT_PRIMARY/TEXT_MUTED)
+    css_var_re = re.compile(r"(--[a-z0-9-]+)\s*:\s*(#[0-9A-Fa-f]{6})\s*;")
     base_card_html = (
         REPO_ROOT / "skills" / "chapter-to-lecture" / "templates" / "_base_card.html"
     ).read_text(encoding="utf-8")
-    css_var_re = re.compile(r"(--[a-z0-9-]+)\s*:\s*(#[0-9A-Fa-f]{6})\s*;")
-    base_card_vars = {m.group(1): m.group(2).upper() for m in css_var_re.finditer(base_card_html)}
 
-    base_card_expected = {
-        "--bg-canvas": surfaces["canvas_bg"],
-        "--bg-card": surfaces["card_bg"],
-        "--bg-card-top": surfaces["card_bg_top"],
-        "--bg-card-bottom": surfaces["card_bg_bottom"],
-        "--bg-elevated": surfaces["card_bg_elevated"],
-        "--border": surfaces["card_border"],
-        "--text": palette["TEXT_PRIMARY"],
-        "--muted": palette["TEXT_MUTED"],
-        "--dark-ink": surfaces["dark_ink"],
-        "--blue": palette["BLUE"],
-        "--yellow": palette["YELLOW"],
-        "--teal": palette["TEAL"],
-        "--green": palette["GREEN"],
-        "--red": palette["RED"],
-        "--orange": palette["ORANGE"],
-        "--gold": palette["GOLD"],
-        "--purple": palette["PURPLE"],
-        "--pink": palette["PINK"],
-        "--grey-b": palette["GREY_B"],
-        "--grey-d": palette["GREY_D"],
-    }
-    for css_var, expected_hex in base_card_expected.items():
-        assert base_card_vars.get(css_var) == expected_hex.upper(), (
-            f"_base_card.html {css_var} ({base_card_vars.get(css_var)}) != {expected_hex}"
-        )
+    # Explicit negative rejection: permanently removed obsidian preset must fail fast!
+    with pytest.raises(ctl_tokens.ObsidianThemeRemovedError):
+        ctl_tokens.load_theme_dict("obsidian_isometric_minimal")
 
-    # 4. Parity with generated tokens.css (:root { --ctl-*: ... })
-    tokens_css = ctl_tokens.render_css_variables(tokens)
-    rendered_vars = {m.group(1): m.group(2).upper() for m in css_var_re.finditer(tokens_css)}
-    assert rendered_vars["--ctl-bg-void"] == surfaces["obsidian_void"].upper()
-    assert rendered_vars["--ctl-bg-edge"] == surfaces["obsidian_edge"].upper()
-    assert rendered_vars["--ctl-bg-center"] == surfaces["obsidian_center"].upper()
-    assert rendered_vars["--ctl-card-bg"] == surfaces["card_bg"].upper()
-    assert rendered_vars["--ctl-text-primary"] == palette["TEXT_PRIMARY"].upper()
-    assert rendered_vars["--ctl-text-muted"] == palette["TEXT_MUTED"].upper()
-    for key, val in palette.items():
-        css_key = f"--ctl-{key.lower().replace('_', '-')}"
-        assert rendered_vars[css_key] == val.upper()
+    # _base_card.html delegates theme colors dynamically to compiled {{ tokens_css | safe }}
+    assert "{{ tokens_css | safe }}" in base_card_html
+    for alias_decl in (
+        "--bg-canvas: var(--ctl-bg-canvas);",
+        "--bg-card: var(--ctl-surface);",
+        "--bg-elevated: var(--ctl-surface-elevated);",
+        "--bg-code: var(--ctl-surface-code);",
+        "--border: var(--ctl-border);",
+        "--text: var(--ctl-text-primary);",
+        "--muted: var(--ctl-text-muted);",
+    ):
+        assert alias_decl in base_card_html, f"_base_card.html missing dynamic alias {alias_decl}"
 
-    # 5. Caption safe-zone 1080p parity with Manim SAFE_FRAME.y_min = -2.85
-    expected_cap_y = round(((4.0 - (-2.85)) / 8.0) * 1080)
-    assert tokens["safe_zones_1080p"]["caption_safe_y_px"] == 925
-    assert tokens["safe_zones_1080p"]["caption_safe_y_px"] == expected_cap_y
+    # Verify 1:1 token parity across ALL 3 locked V6 themes!
+    try:
+        for theme_id in ctl_tokens.VALID_THEME_IDS:
+            theme = ctl_tokens.load_theme_dict(theme_id)
+            tokens = ctl_tokens.compile_tokens_dict(theme)
+            surfaces = tokens["surfaces"]
+            accents = tokens["accents"]
+            palette = tokens["palette"]
+
+            # Zero legacy obsidian_* keys anywhere in compiled tokens or CSS
+            assert not any("obsidian" in k.lower() for k in surfaces)
+            assert not any("obsidian" in k.lower() for k in palette)
+            assert not any("obsidian" in k.lower() for k in accents)
+            assert not hasattr(lecture_kit, "OBSIDIAN_DIM_BG")
+
+            # 1. Parity with live lecture_kit.apply_theme(theme_id) -> _C namespace
+            lecture_kit.apply_theme(theme_id)
+            surface_to_lk = {
+                "canvas_bg": lecture_kit._C.CANVAS_BG,
+                "canvas_center": lecture_kit._C.CANVAS_CENTER,
+                "canvas_edge": lecture_kit._C.CANVAS_EDGE,
+                "surface": lecture_kit._C.SURFACE,
+                "surface_elevated": lecture_kit._C.SURFACE_ELEVATED,
+                "surface_code": lecture_kit._C.SURFACE_CODE,
+                "scrim": lecture_kit._C.SCRIM_BG,
+                "card_bg": lecture_kit._C.CARD_BG,
+                "card_bg_elevated": lecture_kit._C.CARD_BG_ELEVATED,
+                "card_border": lecture_kit._C.CARD_BORDER,
+                "dark_ink": lecture_kit._C.DARK_INK,
+            }
+            for key, lk_hex in surface_to_lk.items():
+                assert surfaces[key].upper() == lk_hex.upper(), (
+                    f"[{theme_id}] Surface {key} drifted from lecture_kit._C"
+                )
+
+            lk_palette_keys = (
+                "BLUE",
+                "YELLOW",
+                "TEAL",
+                "GREEN",
+                "RED",
+                "ORANGE",
+                "GOLD",
+                "PURPLE",
+                "PINK",
+                "WHITE",
+                "GREY_A",
+                "GREY_B",
+                "GREY_C",
+                "GREY_D",
+                "GREY_E",
+            )
+            for key in lk_palette_keys:
+                assert palette[key].upper() == getattr(lecture_kit._C, key).upper(), (
+                    f"[{theme_id}] Palette {key} drifted from lecture_kit._C"
+                )
+
+            # 2. Parity with schemas.canonical_theme_palette & default_visual_bible_palette
+            canonical_pal = schemas.canonical_theme_palette(theme_id)
+            schema_canonical_map = {
+                "CANVAS_BG": surfaces["canvas_bg"],
+                "DARK_INK": surfaces["dark_ink"],
+                "SURFACE": surfaces["surface"],
+                "SURFACE_ELEVATED": surfaces["surface_elevated"],
+                "SURFACE_CODE": surfaces["surface_code"],
+                "CARD_BG": surfaces["card_bg"],
+                "CARD_BG_ELEVATED": surfaces["card_bg_elevated"],
+                "CARD_BORDER": surfaces["card_border"],
+                "BLUE": palette["BLUE"],
+                "YELLOW": palette["YELLOW"],
+                "TEAL": palette["TEAL"],
+                "GREEN": palette["GREEN"],
+                "RED": palette["RED"],
+                "ORANGE": palette["ORANGE"],
+                "PURPLE": palette["PURPLE"],
+                "WHITE": palette["WHITE"],
+                "GREY_B": palette["GREY_B"],
+                "GREY_D": palette["GREY_D"],
+            }
+            for key, expected_hex in schema_canonical_map.items():
+                assert canonical_pal[key].upper() == expected_hex.upper(), (
+                    f"[{theme_id}] canonical_theme_palette[{key}] drifted"
+                )
+
+            vb_pal = schemas.default_visual_bible_palette(theme_id)
+            vb_map = {
+                "canvas_bg": surfaces["canvas_bg"],
+                "surface": surfaces["surface"],
+                "surface_elevated": surfaces["surface_elevated"],
+                "border": surfaces["border"],
+                "text_primary": surfaces["text_primary"],
+                "primary": accents["primary"],
+                "secondary": accents["secondary"],
+                "positive": accents["positive"],
+                "warning_ink": accents["warning_ink"],
+                "warning_fill": accents["warning_fill"],
+                "negative": accents["negative"],
+                "tertiary": accents["tertiary"],
+            }
+            for key, expected_hex in vb_map.items():
+                assert vb_pal[key].upper() == expected_hex.upper(), (
+                    f"[{theme_id}] default_visual_bible_palette[{key}] drifted"
+                )
+
+            # 3. Parity with compiled ctl_tokens.render_css_variables(theme)
+            tokens_css = ctl_tokens.render_css_variables(theme)
+            assert "obsidian" not in tokens_css.lower()
+            rendered_vars = {
+                m.group(1): m.group(2).upper() for m in css_var_re.finditer(tokens_css)
+            }
+            assert "--ctl-bg-void" not in rendered_vars
+            assert rendered_vars["--ctl-bg-canvas"] == surfaces["canvas_bg"].upper()
+            assert rendered_vars["--ctl-bg-center"] == surfaces["canvas_center"].upper()
+            assert rendered_vars["--ctl-bg-edge"] == surfaces["canvas_edge"].upper()
+            assert rendered_vars["--ctl-surface"] == surfaces["surface"].upper()
+            assert rendered_vars["--ctl-surface-elevated"] == surfaces["surface_elevated"].upper()
+            assert rendered_vars["--ctl-surface-code"] == surfaces["surface_code"].upper()
+            assert rendered_vars["--ctl-border"] == surfaces["border"].upper()
+            assert rendered_vars["--ctl-card-bg"] == surfaces["card_bg"].upper()
+            assert rendered_vars["--ctl-text-primary"] == palette["TEXT_PRIMARY"].upper()
+            assert rendered_vars["--ctl-text-muted"] == palette["TEXT_MUTED"].upper()
+            assert rendered_vars["--ctl-accent-primary"] == accents["primary"].upper()
+            assert rendered_vars["--ctl-accent-secondary"] == accents["secondary"].upper()
+            assert rendered_vars["--ctl-accent-positive"] == accents["positive"].upper()
+            assert rendered_vars["--ctl-accent-warning"] == accents["warning_ink"].upper()
+            assert rendered_vars["--ctl-accent-warning-fill"] == accents["warning_fill"].upper()
+            assert rendered_vars["--ctl-accent-negative"] == accents["negative"].upper()
+            assert rendered_vars["--ctl-accent-tertiary"] == accents["tertiary"].upper()
+            for key, val in palette.items():
+                css_key = f"--ctl-{key.lower().replace('_', '-')}"
+                assert rendered_vars[css_key] == val.upper()
+
+            # 4. Caption safe-zone 1080p parity with Manim SAFE_FRAME.y_min = -2.85
+            expected_cap_y = round(((4.0 - (-2.85)) / 8.0) * 1080)
+            assert tokens["safe_zones_1080p"]["caption_safe_y_px"] == 925
+            assert tokens["safe_zones_1080p"]["caption_safe_y_px"] == expected_cap_y
+    finally:
+        lecture_kit.apply_theme(ctl_tokens.DEFAULT_THEME_ID)
 
 
 def test_vendor_manifest_sha256_mit_isc_only_zero_gsap_and_size_cap() -> None:
@@ -553,7 +587,7 @@ def test_ctl_virtual_route_esm_three_blocks_external_and_preserves_render_card_a
         esm_html = """<!DOCTYPE html>
 <html>
 <head><link rel="stylesheet" href="https://ctl.local/tokens.css" /></head>
-<body style="background: var(--ctl-bg-void);">
+<body style="background: var(--ctl-bg-canvas);">
   <div id="scene-root"></div>
   <script type="module">
     import * as THREE from 'https://ctl.local/vendor/three/three.module.js';
@@ -769,7 +803,7 @@ def test_dom_gate_c_catches_injected_defects_and_passes_clean_determinism() -> N
 <head>
   <link rel="stylesheet" href="https://ctl.local/tokens.css" />
   <style>
-    html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; background: var(--ctl-bg-void); }
+    html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; background: var(--ctl-bg-canvas); }
     #scene-root { position: relative; width: 1920px; height: 1080px; overflow: auto; }
     .box-a { position: absolute; left: 100px; top: 100px; width: 400px; height: 120px; background: var(--ctl-card-bg); }
     .box-b { position: absolute; left: 150px; top: 120px; width: 400px; height: 120px; background: var(--ctl-card-bg); }
@@ -968,7 +1002,7 @@ def test_render_scene_web_tier_a_with_experiment_ref_sidecars_and_cache(
                         "experiment_ref": "experiments/sim_01.json",
                         "web_scene_spec": {
                             "act_label": "ACT II",
-                            "accent_hex": "#58C4DD",
+                            "accent_hex": "#93D2EC",
                         },
                     }
                 ],
@@ -1114,21 +1148,21 @@ def test_render_scene_web_tier_b_lint_fail_fast_saturation_fidelity_and_gate_c_f
     assert fail_res["lint_report"]["error_count"] >= 1
     monkeypatch.setattr(ra, "render_web_scene_to_raw_mp4", real_render_web)
 
-    # 2. Clean Tier-B scene.html with canonical #58C4DD cyan patch verifies saturation=1.00 fidelity
+    # 2. Clean Tier-B scene.html with canonical #93D2EC chalk-blue patch verifies saturation=1.00 fidelity
     scene_html.write_text(
         """<!DOCTYPE html>
 <html>
 <head>
   <link rel="stylesheet" href="https://ctl.local/tokens.css" />
   <style>
-    html, body { margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden; background: var(--ctl-bg-void); }
-    #scene-root { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: var(--ctl-bg-void); }
+    html, body { margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden; background: var(--ctl-bg-canvas); }
+    #scene-root { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: var(--ctl-bg-canvas); }
     .swatch { position: absolute; left: 25%; top: 20%; width: 50%; height: 45%; background: var(--ctl-blue); border-radius: 12px; }
   </style>
 </head>
 <body>
   <div id="scene-root">
-    <div class="swatch" data-no-overlap="true" data-anchor="cyan_swatch"></div>
+    <div class="swatch" data-no-overlap="true" data-anchor="chalk_blue_swatch"></div>
   </div>
   <script src="https://ctl.local/vendor/ctl/web_lecture_kit.js"></script>
   <script>
@@ -1151,18 +1185,23 @@ def test_render_scene_web_tier_b_lint_fail_fast_saturation_fidelity_and_gate_c_f
     ok_meta = RenderMeta.model_validate_json((scene_dir / "render_meta.json").read_text("utf-8"))
     assert ok_meta.saturation == 1.0
 
-    # Compare center cyan swatch pixel against untouched #58C4DD (88, 196, 221) vs 1.40x boosted
+    # Compare center chalk-blue swatch pixel against untouched #93D2EC (147, 210, 236) vs 1.40x boosted
     out_mp4 = scene_dir / "draft_480p15.mp4"
     mid_frame = _extract_frame_rgb(out_mp4, 0.5)
     swatch_px = mid_frame[200, 427]
-    expected_cyan = np.array([88, 196, 221], dtype=np.int16)
+    expected_chalk_blue = np.array([147, 210, 236], dtype=np.int16)
 
-    boosted_mp4 = tmp_path / "cyan_boosted.mp4"
-    src_cyan = _make_solid_mp4(
-        tmp_path / "cyan_src.mp4", (88, 196, 221), width=854, height=480, duration_s=0.5, fps=15
+    boosted_mp4 = tmp_path / "chalk_blue_boosted.mp4"
+    src_chalk_blue = _make_solid_mp4(
+        tmp_path / "chalk_blue_src.mp4",
+        (147, 210, 236),
+        width=854,
+        height=480,
+        duration_s=0.5,
+        fps=15,
     )
     rs._normalize_video_with_ffmpeg(
-        src_cyan,
+        src_chalk_blue,
         boosted_mp4,
         profile=rs.QUALITY_PROFILES["draft"],
         saturation=1.40,
@@ -1170,9 +1209,9 @@ def test_render_scene_web_tier_b_lint_fail_fast_saturation_fidelity_and_gate_c_f
         edge_fade_out_s=0.0,
     )
     boosted_px = _extract_frame_rgb(boosted_mp4, 0.2)[200, 427]
-    dist_untouched = float(np.linalg.norm(swatch_px - expected_cyan))
+    dist_untouched = float(np.linalg.norm(swatch_px - expected_chalk_blue))
     dist_boosted = float(np.linalg.norm(swatch_px - boosted_px))
-    assert dist_untouched <= 8.0, f"Swatch drifted from #58C4DD: got {swatch_px.tolist()}"
+    assert dist_untouched <= 8.0, f"Swatch drifted from #93D2EC: got {swatch_px.tolist()}"
     assert dist_untouched < dist_boosted, (
         f"WebScene swatch should stay closer to 1.00x ({dist_untouched:.2f}) than 1.40x ({dist_boosted:.2f})"
     )
@@ -1189,8 +1228,8 @@ def test_render_scene_web_tier_b_lint_fail_fast_saturation_fidelity_and_gate_c_f
 <head>
   <link rel="stylesheet" href="https://ctl.local/tokens.css" />
   <style>
-    html, body { margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden; background: var(--ctl-bg-void); }
-    #scene-root { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: var(--ctl-bg-void); }
+    html, body { margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden; background: var(--ctl-bg-canvas); }
+    #scene-root { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: var(--ctl-bg-canvas); }
     .a { position: absolute; left: 40px; top: 40px; width: 220px; height: 80px; background: var(--ctl-card-bg); }
     .b { position: absolute; left: 60px; top: 50px; width: 220px; height: 80px; background: var(--ctl-card-bg); }
     .low { position: absolute; left: 40px; top: 430px; width: 240px; height: 40px; font-size: 20px; color: var(--ctl-text-primary); }
@@ -1239,7 +1278,7 @@ def test_mixed_manim_and_webscene_assemble_lossless_stream_copy(tmp_path: Path) 
         tmp_path,
         [s1_id, s2_id],
         config=ProjectConfig(
-            saturation_boost=1.30,
+            saturation_boost=1.04,
             enable_bloom=False,
             enable_sfx=True,
             music_enabled=False,
@@ -1433,8 +1472,8 @@ def test_full_bleed_mask_free_overlay_passthrough_filtergraph_and_pixels(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w, h = 640, 360
-    base_rgb = (11, 17, 28)
-    ov_rgb = (70, 155, 200)
+    base_rgb = (25, 35, 31)
+    ov_rgb = (147, 210, 236)
     raw_mp4 = _make_solid_mp4(tmp_path / "base.mp4", base_rgb, width=w, height=h, duration_s=1.6)
     ov_mp4 = _make_solid_mp4(tmp_path / "fullbleed.mp4", ov_rgb, width=w, height=h, duration_s=0.8)
 
@@ -1450,20 +1489,21 @@ def test_full_bleed_mask_free_overlay_passthrough_filtergraph_and_pixels(
         apply_saturation_grade=False,
     )
 
-    # 1. Filtergraph unit check: skips alphamerge / mask input even if a mask path is passed!
+    # 1. Filtergraph unit check: skips alphamerge / mask input AND forces optical bloom OFF!
     raw_spec = rs.probe_video_stream(raw_mp4)
     dummy_mask = tmp_path / "ignored_mask.png"
     extra_in, fc = rs.build_step4_filtergraph(
         raw_spec=raw_spec,
         profile=rs.QUALITY_PROFILES["final"],
         saturation=1.25,
-        enable_bloom=True,
+        enable_bloom=True,  # V6 permanently disables optical bloom even when requested!
         edge_fade_in_s=0.0,
         edge_fade_out_s=0.0,
         resolved_overlays=[(entry, ov_mp4, 0, 0, w, h, 0, dummy_mask)],
         overlay_fps=30,
     )
     assert extra_in == [ov_mp4], "Full-bleed pass-through must NOT attach a mask PNG input"
+    assert "gblur" not in fc
     assert "alphamerge" not in fc
     assert "ov_mask_0" not in fc
     assert "overlay=0:0:format=rgb:eof_action=pass" in fc
@@ -1507,7 +1547,7 @@ def test_full_bleed_mask_free_overlay_passthrough_filtergraph_and_pixels(
         out_mp4,
         profile=rs.QUALITY_PROFILES["final"],
         saturation=1.25,
-        enable_bloom=True,
+        enable_bloom=False,
         edge_fade_in_s=0.0,
         edge_fade_out_s=0.0,
         video_overlays=manifest,
@@ -1537,6 +1577,6 @@ def test_full_bleed_mask_free_overlay_passthrough_filtergraph_and_pixels(
         np.linalg.norm(center_px - ov_boosted_px)
     )
 
-    # Alpha fade-in blends strictly between obsidian base and full-bleed overlay
+    # Alpha fade-in blends strictly between matte chalkboard base and full-bleed overlay
     fade_b = int(f_fadein[h // 2, w // 2][2])
     assert int(bg_px[2]) + 10 < fade_b < int(ov_ref_px[2]) - 10

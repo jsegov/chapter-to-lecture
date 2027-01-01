@@ -79,23 +79,23 @@ def _open_web_scene_page(
 
 
 def _make_synthetic_map_png(out_path: Path, width: int = 960, height: int = 540) -> None:
-    """Write a deterministic obsidian world-map PNG for workspace route tests."""
+    """Write a deterministic warm_chalkboard world-map PNG for workspace route tests."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     arr = np.zeros((height, width, 3), dtype=np.uint8)
-    arr[..., 0] = 6
-    arr[..., 1] = 9
-    arr[..., 2] = 15
-    arr[::45, :, :] = (24, 34, 48)
-    arr[:, ::45, :] = (24, 34, 48)
-    arr[180:300, 380:540, :] = (22, 48, 66)
-    arr[180:186, 380:540, :] = (88, 196, 221)
+    arr[..., 0] = 25
+    arr[..., 1] = 35
+    arr[..., 2] = 31
+    arr[::45, :, :] = (45, 62, 55)
+    arr[:, ::45, :] = (45, 62, 55)
+    arr[180:300, 380:540, :] = (37, 52, 46)
+    arr[180:186, 380:540, :] = (147, 210, 236)
     Image.fromarray(arr, mode="RGB").save(out_path, format="PNG")
 
 
 def _make_synthetic_plate_and_normals(
     base_path: Path, normal_path: Path, width: int = 320, height: int = 180
 ) -> None:
-    """Write deterministic obsidian base plate + encoded camera-space normal map PNGs."""
+    """Write deterministic warm_chalkboard base plate + encoded camera-space normal map PNGs."""
     base_path.parent.mkdir(parents=True, exist_ok=True)
     normal_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -108,12 +108,12 @@ def _make_synthetic_plate_and_normals(
     inside = r2 <= 1.0
 
     base = np.zeros((height, width, 3), dtype=np.uint8)
-    base[..., 0] = 18
-    base[..., 1] = 24
-    base[..., 2] = 36
-    base[inside, 0] = 56
-    base[inside, 1] = 74
-    base[inside, 2] = 96
+    base[..., 0] = 25
+    base[..., 1] = 35
+    base[..., 2] = 31
+    base[inside, 0] = 74
+    base[inside, 1] = 104
+    base[inside, 2] = 92
 
     nx = np.zeros((height, width), dtype=np.float32)
     ny = np.zeros((height, width), dtype=np.float32)
@@ -214,27 +214,27 @@ def test_eval_harness_replay_gate_c_payload_disclosure_and_widget(tmp_path: Path
         "metric_name": "COHEN'S KAPPA GAUGE",
         "metric_decimals": 3,
         "bands": [
-            {"label": "Draft", "short_label": "DRAFT", "min": 0.0, "max": 0.50, "color": "#FC6255"},
+            {"label": "Draft", "short_label": "DRAFT", "min": 0.0, "max": 0.50, "color": "#FAA99B"},
             {
                 "label": "Judge Floor",
                 "short_label": "FLOOR",
                 "min": 0.50,
                 "max": 0.65,
-                "color": "#F0AC5F",
+                "color": "#F2CF6D",
             },
             {
                 "label": "Calibrated",
                 "short_label": "CAL",
                 "min": 0.65,
                 "max": 0.80,
-                "color": "#58C4DD",
+                "color": "#93D2EC",
             },
             {
                 "label": "High Stakes",
                 "short_label": "HIGH",
                 "min": 0.80,
                 "max": 1.00,
-                "color": "#83C167",
+                "color": "#8DD4A0",
             },
         ],
         "metrics": {"cohens_kappa": 0.795, "precision": 0.875, "fpr": 0.125},
@@ -568,7 +568,7 @@ def test_world_map_flyin_lossless_zoom_bezier_under_pins_and_gate_c(tmp_path: Pa
             "stage_tag": "STAGE 1 · SCOPING",
             "center_norm": [0.22, 0.64],
             "zoom_scale": 2.35,
-            "accent_hex": "#5CD0B3",
+            "accent_hex": "#7AD8C5",
             "status": "completed",
         },
         "alignment_plaza": {
@@ -577,7 +577,7 @@ def test_world_map_flyin_lossless_zoom_bezier_under_pins_and_gate_c(tmp_path: Pa
             "stage_tag": "STAGE 2 · CALIBRATION",
             "center_norm": [0.46, 0.44],
             "zoom_scale": 2.42,
-            "accent_hex": "#58C4DD",
+            "accent_hex": "#93D2EC",
             "status": "active",
         },
         "measure_foundry": {
@@ -586,7 +586,7 @@ def test_world_map_flyin_lossless_zoom_bezier_under_pins_and_gate_c(tmp_path: Pa
             "stage_tag": "STAGE 3 · AUTOMATION",
             "center_norm": [0.74, 0.56],
             "zoom_scale": 2.42,
-            "accent_hex": "#83C167",
+            "accent_hex": "#8DD4A0",
             "status": "upcoming",
         },
         "synthesis_spire": {
@@ -595,7 +595,7 @@ def test_world_map_flyin_lossless_zoom_bezier_under_pins_and_gate_c(tmp_path: Pa
             "stage_tag": "STAGE 4 · PRODUCTION",
             "center_norm": [0.60, 0.28],
             "zoom_scale": 2.38,
-            "accent_hex": "#F0AC5F",
+            "accent_hex": "#F2CF6D",
             "status": "upcoming",
         },
     }
@@ -604,7 +604,7 @@ def test_world_map_flyin_lossless_zoom_bezier_under_pins_and_gate_c(tmp_path: Pa
     try:
         browser = renderer._ensure_browser()
 
-        # Pass A: Built-in deterministic obsidian fallback canvas + skyway_bezier mode at 1080p
+        # Pass A: Built-in deterministic warm_chalkboard fallback canvas + skyway_bezier mode at 1080p
         skyway_data = {
             "title": "Discipline Lifecycle Territory",
             "duration_s": 4.0,
@@ -742,7 +742,7 @@ def test_world_map_flyin_lossless_zoom_bezier_under_pins_and_gate_c(tmp_path: Pa
 
 
 # ---------------------------------------------------------------------------
-# 5. Milestone 2C: `normal_relight_stage.html` Pixel-Shader, Ambient >= 0.78, max_diff <= 1
+# 5. Milestone 2C: `normal_relight_stage.html` Pixel-Shader, Matte Ambient >= 0.84, max_diff <= 1
 # ---------------------------------------------------------------------------
 
 
@@ -755,31 +755,31 @@ def test_normal_relight_stage_pixel_shader_ambient_floor_and_zero_flicker(tmp_pa
     try:
         browser = renderer._ensure_browser()
 
-        # Pass A: Procedural normal-sphere fallback + ambient clamp verification (0.10 -> >= 0.78)
+        # Pass A: Procedural normal-sphere fallback + matte ambient clamp verification (0.10 -> >= 0.84)
         proc_data = {
             "title": "Camera-Space Normal Relighting",
             "duration_s": 3.0,
-            "ambient_floor": 0.10,  # Intentionally below 0.78 to verify hard clamp!
+            "ambient_floor": 0.10,  # Intentionally below 0.84 to verify hard clamp!
             "light_keyframes": [
                 {
                     "at_s": 0.0,
                     "lx": -0.82,
                     "ly": 0.35,
                     "lz": 0.55,
-                    "color": "#58C4DD",
+                    "color": "#93D2EC",
                     "intensity": 1.1,
                     "ambient": 0.10,
-                    "callout": "Left cyan virtual spotlight illuminating obsidian geometry.",
+                    "callout": "Left sky-chalk studio key light illuminating chalkboard geometry.",
                 },
                 {
                     "at_s": 3.0,
                     "lx": 0.82,
                     "ly": 0.35,
                     "lz": 0.55,
-                    "color": "#F0AC5F",
+                    "color": "#F2CF6D",
                     "intensity": 1.1,
                     "ambient": 0.25,
-                    "callout": "Right amber virtual spotlight sweeping across surface normals.",
+                    "callout": "Right ochre studio light sweeping across surface normals.",
                 },
             ],
         }
@@ -826,7 +826,7 @@ def test_normal_relight_stage_pixel_shader_ambient_floor_and_zero_flicker(tmp_pa
             )
             assert proc_canvas_diff == 0
 
-            # Verify directional lighting visibly shifts pixels left -> right & ambient clamped >= 0.78
+            # Verify directional lighting visibly shifts pixels left -> right & ambient clamped >= 0.84
             page1.evaluate("async (t) => { await Promise.resolve(window.__ctlSetTime(t)); }", 0.0)
             state_left = page1.evaluate("() => window.__ctlRelightState")
             shot_left = np.asarray(
@@ -839,8 +839,8 @@ def test_normal_relight_stage_pixel_shader_ambient_floor_and_zero_flicker(tmp_pa
                 Image.open(io.BytesIO(page1.screenshot(type="png"))).convert("RGB"), dtype=np.int16
             )
 
-            assert state_left["ambient"] >= 0.78
-            assert state_right["ambient"] >= 0.78
+            assert state_left["ambient"] >= 0.84
+            assert state_right["ambient"] >= 0.84
             assert state_left["lx"] < -0.5
             assert state_right["lx"] > 0.5
             assert float(np.abs(shot_left - shot_right).mean()) > 0.5
@@ -876,10 +876,10 @@ def test_normal_relight_stage_pixel_shader_ambient_floor_and_zero_flicker(tmp_pa
                     "lx": -0.7,
                     "ly": 0.4,
                     "lz": 0.6,
-                    "color": "#58C4DD",
-                    "ambient": 0.80,
+                    "color": "#93D2EC",
+                    "ambient": 0.86,
                 },
-                {"at_s": 2.0, "lx": 0.7, "ly": 0.4, "lz": 0.6, "color": "#83C167", "ambient": 0.80},
+                {"at_s": 2.0, "lx": 0.7, "ly": 0.4, "lz": 0.6, "color": "#8DD4A0", "ambient": 0.86},
             ],
         }
         html_plate = ra.compile_web_scene_template(
@@ -928,8 +928,8 @@ def test_normal_relight_stage_pixel_shader_ambient_floor_and_zero_flicker(tmp_pa
             assert plate_canvas_diff == 0
             relight_state = page2.evaluate("() => window.__ctlRelightState")
             assert relight_state["sourceMode"] == "plate_and_normal_map"
-            assert relight_state["ambient"] >= 0.78
-            # Verify base obsidian pixels (18, 24, 36) never crush below 0.78 * base floor
+            assert relight_state["ambient"] >= 0.84
+            # Verify base warm_chalkboard slate pixels (25, 35, 31) never crush below 0.84 * base floor
             corner_rgb = page2.evaluate(
                 """() => {
                     const c = document.getElementById('nrs-canvas');
@@ -937,9 +937,9 @@ def test_normal_relight_stage_pixel_shader_ambient_floor_and_zero_flicker(tmp_pa
                     return [d[0], d[1], d[2]];
                 }"""
             )
-            assert corner_rgb[0] >= int(18 * 0.78)
-            assert corner_rgb[1] >= int(24 * 0.78)
-            assert corner_rgb[2] >= int(36 * 0.78)
+            assert corner_rgb[0] >= int(25 * 0.84)
+            assert corner_rgb[1] >= int(35 * 0.84)
+            assert corner_rgb[2] >= int(31 * 0.84)
         finally:
             page2.close()
             ctx2.close()

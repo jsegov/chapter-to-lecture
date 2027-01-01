@@ -307,19 +307,19 @@ def _make_clean_storyboard() -> dict[str, Any]:
         "is_vertical_slice": False,
         "symbol_palette": {
             "P_o": {
-                "hex": "#83C167",
+                "hex": "#8DD4A0",
                 "color_name": "GREEN",
                 "meaning": "Observed agreement",
                 "spoken_as": "P observed",
             },
             "P_e": {
-                "hex": "#58C4DD",
+                "hex": "#93D2EC",
                 "color_name": "BLUE",
                 "meaning": "Chance agreement",
                 "spoken_as": "P expected",
             },
             "\\kappa": {
-                "hex": "#FFFF00",
+                "hex": "#F2CF6D",
                 "color_name": "YELLOW",
                 "meaning": "Cohen kappa",
                 "spoken_as": "kappa",
@@ -373,7 +373,7 @@ def _make_clean_storyboard() -> dict[str, Any]:
                     {
                         "eq_id": "eq_kappa",
                         "latex": r"\kappa = \frac{P_o - P_e}{1 - P_e}",
-                        "color_map": {"P_o": "#83C167"},
+                        "color_map": {"P_o": "#8DD4A0"},
                     }
                 ],
                 caption_extra=" Notice κ < 0.6 signals moderate reliability.",

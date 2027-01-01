@@ -66,7 +66,7 @@ def _make_v5_clean_storyboard() -> dict[str, Any]:
             "dpr": 2,
             "expected_anchors": ["unit_left", "unit_right"],
             "spec": {
-                "prompt": "Obsidian isometric cutaway duplex house, zero text",
+                "prompt": "Warm chalkboard architectural cutaway duplex house, zero text",
                 "layers": 2,
             },
         }
@@ -251,8 +251,8 @@ CLEAN_WEB_SCENE_HTML = """\
       width: 1920px;
       height: 1080px;
       overflow: hidden;
-      background: var(--ctl-bg-void, #06090F);
-      color: var(--ctl-text-primary, #F0F6FC);
+      background: var(--ctl-bg-canvas, #19231F);
+      color: var(--ctl-text-primary, #F2EDE2);
       font-family: var(--ctl-font-sans, sans-serif);
     }
     #scene-root {
@@ -268,26 +268,26 @@ CLEAN_WEB_SCENE_HTML = """\
       top: 70px;
       font-size: 48px;
       margin: 0;
-      color: #FFFFFF;
+      color: #F2EDE2;
     }
     .ctl-body {
       position: absolute;
       left: 80px;
       top: 200px;
       font-size: 28px;
-      color: #BBBBBB;
+      color: #BCC2B7;
     }
     .code-box {
       position: absolute;
       left: 80px;
       top: 320px;
-      background: #0D1117;
-      border: 1px solid #30363D;
+      background: #202D28;
+      border: 1px solid #465C52;
       padding: 16px 24px;
     }
     code {
       font-size: 20px;
-      color: #58C4DD;
+      color: #93D2EC;
     }
   </style>
 </head>
@@ -299,7 +299,7 @@ CLEAN_WEB_SCENE_HTML = """\
       <code>if score &lt;= 0.50: flag_split() # raw -&gt; review</code>
     </div>
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="40" style="position:absolute;left:80px;top:460px;">
-      <rect x="0" y="10" width="160" height="12" fill="#58C4DD" />
+      <rect x="0" y="10" width="160" height="12" fill="#93D2EC" />
     </svg>
   </div>
   <script>
@@ -326,6 +326,7 @@ def test_lint_web_scene_top_level_imports_are_100_percent_stdlib() -> None:
     """AST guard: `lint_web_scene.py` top-level imports must be 100% stdlib for --no-project hooks."""
     tree = ast.parse(LINT_WEB_PY.read_text(encoding="utf-8"))
     stdlib = sys.stdlib_module_names
+    allowed_local_stdlib = {"ctl_tokens"}
 
     top_level_imports: set[str] = set()
     non_gate_c_imports: set[str] = set()
@@ -352,13 +353,24 @@ def test_lint_web_scene_top_level_imports_are_100_percent_stdlib() -> None:
                 elif isinstance(sub, ast.ImportFrom) and sub.module:
                     non_gate_c_imports.add(sub.module.split(".")[0])
 
-    assert not (top_level_imports - stdlib), (
+    assert not (top_level_imports - stdlib - allowed_local_stdlib), (
         f"Non-stdlib top-level imports in lint_web_scene.py: {top_level_imports - stdlib}"
     )
-    assert not (non_gate_c_imports - stdlib), (
+    assert not (non_gate_c_imports - stdlib - allowed_local_stdlib), (
         f"Non-stdlib imports outside run_dom_gate_c(): {non_gate_c_imports - stdlib}"
     )
     assert {"numpy", "PIL"} <= gate_c_imports
+
+    # Also verify ctl_tokens.py itself has zero non-stdlib imports
+    ctl_tree = ast.parse((SCRIPTS_DIR / "ctl_tokens.py").read_text(encoding="utf-8"))
+    ctl_imports: set[str] = set()
+    for node in ast.walk(ctl_tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                ctl_imports.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            ctl_imports.add(node.module.split(".")[0])
+    assert not (ctl_imports - stdlib), f"ctl_tokens.py must be 100% stdlib: {ctl_imports - stdlib}"
 
 
 # ---------------------------------------------------------------------------
@@ -1023,18 +1035,18 @@ def test_wctl_clean_web_scene_passes_zero_errors_zero_warnings(tmp_path: Path) -
             "WCTL004",
             CLEAN_WEB_SCENE_HTML.replace(
                 "https://ctl.local/tokens.css", "https://ctl.local/other.css"
-            ).replace("--ctl-bg-void", "--other-bg"),
+            ).replace("--ctl-bg-canvas", "--other-bg"),
         ),
         (
             "WCTL005",
             CLEAN_WEB_SCENE_HTML.replace(
-                "background: var(--ctl-bg-void, #06090F);", "background: #ffffff;"
+                "background: var(--ctl-bg-canvas, #19231F);", "background: #ffffff;"
             ),
         ),
         (
             "WCTL005",
             CLEAN_WEB_SCENE_HTML.replace(
-                "background: var(--ctl-bg-void, #06090F);", "background-color: white;"
+                "background: var(--ctl-bg-canvas, #19231F);", "background-color: white;"
             ),
         ),
         (
@@ -1089,7 +1101,7 @@ def test_wctl001_through_wctl008_catch_violations(rule_id: str, mutated_html: st
 
 def test_wctl005_off_palette_warning_and_wctl007_cue_validation(tmp_path: Path) -> None:
     # Off-palette hex triggers WARNING only (still passed=True)
-    off_palette = CLEAN_WEB_SCENE_HTML.replace("color: #BBBBBB;", "color: #123456;")
+    off_palette = CLEAN_WEB_SCENE_HTML.replace("color: #BCC2B7;", "color: #123456;")
     rep_warn = lint_web_scene.lint_web_source(off_palette)
     assert rep_warn.passed
     assert any(d.rule_id == "WCTL005" and d.severity == "WARNING" for d in rep_warn.diagnostics)
@@ -1227,12 +1239,12 @@ def test_run_dom_gate_c_passes_clean_deterministic_webscene() -> None:
 <html>
 <head>
 <style>
-  html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hidden; background: #06090F; color: #F0F6FC; font-family: sans-serif; }
+  html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hidden; background: #19231F; color: #F2EDE2; font-family: sans-serif; }
   #scene-root { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
   h1 { position: absolute; left: 80px; top: 64px; margin: 0; font-size: 48px; }
   .ctl-body { position: absolute; left: 80px; top: 180px; margin: 0; font-size: 28px; }
-  .code-panel { position: absolute; left: 80px; top: 300px; padding: 16px; background: #0D1117; }
-  code { font-size: 20px; font-family: monospace; color: #58C4DD; }
+  .code-panel { position: absolute; left: 80px; top: 300px; padding: 16px; background: #202D28; }
+  code { font-size: 20px; font-family: monospace; color: #93D2EC; }
 </style>
 </head>
 <body>
@@ -1270,11 +1282,11 @@ def test_run_dom_gate_c_catches_overflow_caption_overlap_typography_and_nondeter
 <html>
 <head>
 <style>
-  html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; background: #06090F; color: #F0F6FC; font-family: sans-serif; }
+  html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; background: #19231F; color: #F2EDE2; font-family: sans-serif; }
   #scene-root { position: relative; width: 1920px; height: 1080px; }
   .overflow-box { position: absolute; left: 1850px; top: 100px; width: 250px; height: 40px; }
-  .box-a { position: absolute; left: 100px; top: 100px; width: 320px; height: 100px; background: #0D1117; }
-  .box-b { position: absolute; left: 140px; top: 120px; width: 320px; height: 100px; background: #161B22; }
+  .box-a { position: absolute; left: 100px; top: 100px; width: 320px; height: 100px; background: #202D28; }
+  .box-b { position: absolute; left: 140px; top: 120px; width: 320px; height: 100px; background: #25342E; }
   .too-low { position: absolute; left: 100px; top: 900px; height: 60px; font-size: 32px; }
   .tiny-body { position: absolute; left: 100px; top: 340px; font-size: 16px; }
   code { position: absolute; left: 100px; top: 420px; font-size: 12px; }
@@ -1310,7 +1322,7 @@ def test_run_dom_gate_c_catches_overflow_caption_overlap_typography_and_nondeter
 <html>
 <head>
 <style>
-  html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hidden; background: #06090F; color: #F0F6FC; }
+  html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hidden; background: #19231F; color: #F2EDE2; }
   #scene-root { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
   #drift { position: absolute; left: 100px; top: 100px; width: 600px; height: 400px; }
 </style>
@@ -1324,7 +1336,7 @@ def test_run_dom_gate_c_catches_overflow_caption_overlap_typography_and_nondeter
     window.__ctlSetTime = (t) => {
       seekCount += 1;
       document.getElementById("drift").style.background =
-        seekCount % 2 === 0 ? "#58C4DD" : "#FC6255";
+        seekCount % 2 === 0 ? "#93D2EC" : "#FAA99B";
       return true;
     };
   </script>

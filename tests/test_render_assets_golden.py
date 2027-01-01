@@ -455,21 +455,45 @@ def test_matplotlib_heatmap_centroid_zero_drift_and_histogram_ci(tmp_path: Path)
     AssetAnchorsManifest.model_validate(manifest_h.model_dump(mode="json"))
 
 
-def test_mplstyle_parses_cleanly_with_dark_palette(caplog: pytest.LogCaptureFixture) -> None:
+def test_mpl_rcparams_and_d2_preamble_match_all_v6_themes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     import logging
 
     import matplotlib as mpl
 
-    style_path = REPO_ROOT / "skills" / "chapter-to-lecture" / "templates" / "3b1b_dark.mplstyle"
     with caplog.at_level(logging.WARNING, logger="matplotlib"):
-        rc = mpl.rc_params_from_file(str(style_path), use_default_template=False)
+        rc_chalk = ra.build_mpl_rcparams("warm_chalkboard")
+        rc_vellum = ra.build_mpl_rcparams("engineering_vellum")
+        rc_broad = ra.build_mpl_rcparams("editorial_broadsheet")
+        with mpl.rc_context(rc_chalk), mpl.rc_context(rc_vellum), mpl.rc_context(rc_broad):
+            pass
 
     bad_msgs = [r.message for r in caplog.records if "Bad value" in r.getMessage()]
-    assert not bad_msgs, f"3b1b_dark.mplstyle emitted Matplotlib parse warnings: {bad_msgs}"
-    assert rc["text.color"].lower() in ("#ffffff", "ffffff")
-    assert rc["axes.facecolor"].lower() in ("#0b0e14", "0b0e14")
-    assert rc["axes.labelcolor"].lower() in ("#e6edf3", "e6edf3")
-    assert rc["xtick.color"].lower() in ("#bbbbbb", "bbbbbb")
+    assert not bad_msgs, f"build_mpl_rcparams emitted Matplotlib parse warnings: {bad_msgs}"
+
+    # Default warm_chalkboard tokens
+    assert rc_chalk["text.color"].lower() == "#f2ede2"
+    assert rc_chalk["axes.facecolor"].lower() == "#202d28"
+    assert rc_chalk["axes.labelcolor"].lower() == "#f2ede2"
+    assert rc_chalk["xtick.color"].lower() == "#bcc2b7"
+
+    # Light-paper themes use dark ink on paper surfaces
+    assert rc_vellum["text.color"].lower() == "#1a222d"
+    assert rc_vellum["axes.facecolor"].lower() == "#eae4d7"
+    assert rc_vellum["xtick.color"].lower() == "#525c6b"
+
+    assert rc_broad["text.color"].lower() == "#1b1917"
+    assert rc_broad["axes.facecolor"].lower() == "#ede8dc"
+    assert rc_broad["xtick.color"].lower() == "#5c564d"
+
+    # Dynamic build_d2_preamble replaces static legacy D2 preamble across all 3 themes
+    d2_chalk = ra.build_d2_preamble("warm_chalkboard")
+    d2_vellum = ra.build_d2_preamble("engineering_vellum")
+    d2_broad = ra.build_d2_preamble("editorial_broadsheet")
+    assert "theme-id: 200" in d2_chalk and "#202D28" in d2_chalk and "#F2EDE2" in d2_chalk
+    assert "theme-id: 0" in d2_vellum and "#F9F6F0" in d2_vellum and "#1A222D" in d2_vellum
+    assert "theme-id: 103" in d2_broad and "#FAF8F3" in d2_broad and "#1B1917" in d2_broad
 
 
 # ---------------------------------------------------------------------------

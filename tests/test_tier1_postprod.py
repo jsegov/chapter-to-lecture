@@ -29,6 +29,7 @@ from schemas import (
     VideoOverlayManifest,
     VideoOverlaySpec,
     compute_visual_bible_sha256,
+    default_visual_bible_palette,
     file_sha256,
     save_project_manifest,
     save_visual_bible,
@@ -237,113 +238,72 @@ class PostProdTestScene(LectureScene):
 
 
 # ---------------------------------------------------------------------------
-# 1. Planar-RGB Optical Bloom Tests (Zero Purple Shift + Soft Halo + Draft Skip)
+# 1. V6 Zero-Bloom Matte Enforcement (Bloom Disabled Even If enable_bloom=True)
 # ---------------------------------------------------------------------------
 
 
-def test_planar_rgb_bloom_zero_purple_shift_soft_halo_and_draft_skip(tmp_path: Path) -> None:
+def test_step4_bloom_permanently_disabled_even_when_requested(tmp_path: Path) -> None:
     w, h = 640, 360
-    im = Image.new("RGB", (w, h), (11, 17, 28))  # Obsidian #0B111C
+    im = Image.new("RGB", (w, h), (25, 35, 31))  # Warm chalkboard #19231F
     draw = ImageDraw.Draw(im)
-    draw.rectangle([180, 60, 460, 110], fill=(88, 196, 221))  # Bright cyan #58C4DD
-    draw.rectangle([180, 150, 460, 250], fill=(255, 255, 255))  # Peak white highlight >185
-    raw_mp4 = _make_solid_or_drawn_mp4(tmp_path / "raw_obsidian.mp4", im, duration_s=1.0, fps=30)
+    draw.rectangle([180, 60, 460, 110], fill=(147, 210, 236))  # Chalk sky #93D2EC
+    draw.rectangle([180, 150, 460, 250], fill=(242, 237, 226))  # Warm chalk ivory #F2EDE2
+    raw_mp4 = _make_solid_or_drawn_mp4(tmp_path / "raw_chalk.mp4", im, duration_s=1.0, fps=30)
 
     final_profile = rs.QUALITY_PROFILES["final"]
     draft_profile = rs.QUALITY_PROFILES["draft"]
 
-    out_nobloom = tmp_path / "final_nobloom.mp4"
-    out_bloom = tmp_path / "final_bloom.mp4"
-    out_draft_bloom = tmp_path / "draft_bloom.mp4"
-    out_draft_nobloom = tmp_path / "draft_nobloom.mp4"
+    raw_spec = rs.probe_video_stream(raw_mp4)
+    for prof in (final_profile, draft_profile):
+        _, fc = rs.build_step4_filtergraph(
+            raw_spec=raw_spec,
+            profile=prof,
+            saturation=1.04,
+            enable_bloom=True,
+            edge_fade_in_s=0.0,
+            edge_fade_out_s=0.0,
+            theme="warm_chalkboard",
+        )
+        assert "gblur" not in fc
+        assert "blend=all_mode=screen" not in fc
+        assert "format=gbrp" not in fc
 
+    out_nobloom = tmp_path / "final_nobloom.mp4"
+    out_bloom_req = tmp_path / "final_bloom_req.mp4"
     rs._normalize_video_with_ffmpeg(
         raw_mp4,
         out_nobloom,
         profile=final_profile,
-        saturation=1.30,
+        saturation=1.04,
         enable_bloom=False,
         edge_fade_in_s=0.0,
         edge_fade_out_s=0.0,
+        theme="warm_chalkboard",
     )
-    spec_bloom = rs._normalize_video_with_ffmpeg(
+    spec_bloom_req = rs._normalize_video_with_ffmpeg(
         raw_mp4,
-        out_bloom,
+        out_bloom_req,
         profile=final_profile,
-        saturation=1.30,
+        saturation=1.04,
         enable_bloom=True,
         edge_fade_in_s=0.0,
         edge_fade_out_s=0.0,
+        theme="warm_chalkboard",
     )
 
-    assert spec_bloom.codec == "h264"
-    assert spec_bloom.profile == "High"
-    assert spec_bloom.level == 41
-    assert spec_bloom.fps == 30.0
-    assert spec_bloom.pix_fmt == "yuv420p"
-    assert spec_bloom.video_track_timescale == 30000
-    assert spec_bloom.color_space == "bt709"
-    assert spec_bloom.has_audio is False
+    assert spec_bloom_req.codec == "h264"
+    assert spec_bloom_req.profile == "High"
+    assert spec_bloom_req.level == 41
+    assert spec_bloom_req.fps == 30.0
+    assert spec_bloom_req.pix_fmt == "yuv420p"
+    assert spec_bloom_req.video_track_timescale == 30000
+    assert spec_bloom_req.color_space == "bt709"
+    assert spec_bloom_req.has_audio is False
 
     base_arr = _extract_frame_rgb(out_nobloom, 0.5)
-    bloom_arr = _extract_frame_rgb(out_bloom, 0.5)
-
-    # 1. Obsidian corners must have ZERO purple tint (<= 2 channel delta vs non-bloom baseline)
-    for cx, cy in ((8, 8), (w - 9, 8), (8, h - 9), (w - 9, h - 9)):
-        r0, g0, b0 = base_arr[cy, cx]
-        r1, g1, b1 = bloom_arr[cy, cx]
-        assert abs(int(r1) - int(r0)) <= 2, f"Corner ({cx},{cy}) R shifted: {r0} -> {r1}"
-        assert abs(int(g1) - int(g0)) <= 2, f"Corner ({cx},{cy}) G shifted: {g0} -> {g1}"
-        assert abs(int(b1) - int(b0)) <= 2, f"Corner ({cx},{cy}) B shifted: {b0} -> {b1}"
-        # Explicitly verify NO YUV magenta wash (R must stay well below B)
-        assert int(r1) < int(b1), f"Purple wash detected at ({cx},{cy}): {(r1, g1, b1)}"
-
-    # 2. Dark pixels immediately adjacent to bright white highlight bar must gain a soft halo
-    halo_before = base_arr[170:230, 172:178].mean(axis=(0, 1))
-    halo_after = bloom_arr[170:230, 172:178].mean(axis=(0, 1))
-    assert float(halo_after.mean() - halo_before.mean()) >= 1.5, (
-        f"Expected soft halo glow next to highlight: before={halo_before}, after={halo_after}"
-    )
-    assert np.all(halo_after > halo_before), (
-        f"Expected every RGB channel in adjacent halo to brighten: {halo_before} -> {halo_after}"
-    )
-
-    # 3. Draft mode must NEVER run bloom (both filtergraph & pixels must skip bloom)
-    raw_spec = rs.probe_video_stream(raw_mp4)
-    _, draft_fc = rs.build_step4_filtergraph(
-        raw_spec=raw_spec,
-        profile=draft_profile,
-        saturation=1.30,
-        enable_bloom=True,
-        edge_fade_in_s=0.0,
-        edge_fade_out_s=0.0,
-    )
-    assert "gbrp" not in draft_fc
-    assert "lutrgb" not in draft_fc
-    assert "gblur" not in draft_fc
-    assert "blend=" not in draft_fc
-
-    rs._normalize_video_with_ffmpeg(
-        raw_mp4,
-        out_draft_nobloom,
-        profile=draft_profile,
-        saturation=1.30,
-        enable_bloom=False,
-        edge_fade_in_s=0.0,
-        edge_fade_out_s=0.0,
-    )
-    rs._normalize_video_with_ffmpeg(
-        raw_mp4,
-        out_draft_bloom,
-        profile=draft_profile,
-        saturation=1.30,
-        enable_bloom=True,
-        edge_fade_in_s=0.0,
-        edge_fade_out_s=0.0,
-    )
-    d_base = _extract_frame_rgb(out_draft_nobloom, 0.5)
-    d_bloom = _extract_frame_rgb(out_draft_bloom, 0.5)
-    assert int(np.max(np.abs(d_bloom - d_base))) == 0
+    req_arr = _extract_frame_rgb(out_bloom_req, 0.5)
+    # Requesting enable_bloom=True produces byte-identical frames (zero optical halo!)
+    assert int(np.max(np.abs(req_arr - base_arr))) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -353,7 +313,7 @@ def test_planar_rgb_bloom_zero_purple_shift_soft_halo_and_draft_skip(tmp_path: P
 
 def test_video_overlays_single_pass_timing_corners_and_untouched_saturation(tmp_path: Path) -> None:
     w, h = 640, 360
-    base_im = Image.new("RGB", (w, h), (11, 17, 28))
+    base_im = Image.new("RGB", (w, h), (25, 35, 31))
     raw_mp4 = _make_solid_or_drawn_mp4(tmp_path / "base.mp4", base_im, duration_s=2.4, fps=30)
 
     # Two sequential clips with distinct moderate-saturation colors so saturation=1.22 is detectable
@@ -417,7 +377,7 @@ def test_video_overlays_single_pass_timing_corners_and_untouched_saturation(tmp_
         out_mp4,
         profile=rs.QUALITY_PROFILES["final"],
         saturation=1.22,
-        enable_bloom=True,
+        enable_bloom=False,
         edge_fade_in_s=0.0,
         edge_fade_out_s=0.0,
         video_overlays=manifest,
@@ -437,7 +397,7 @@ def test_video_overlays_single_pass_timing_corners_and_untouched_saturation(tmp_
 
     bg_px = f_before[10, 10]
 
-    # Before slot A: both slot centers match obsidian background
+    # Before slot A: both slot centers match chalkboard slate background
     assert np.all(np.abs(f_before[140, 160] - bg_px) <= 3)
     assert np.all(np.abs(f_before[200, 460] - bg_px) <= 3)
 
@@ -452,9 +412,9 @@ def test_video_overlays_single_pass_timing_corners_and_untouched_saturation(tmp_
     assert dist_to_untouched < dist_to_boosted, (
         f"Slot A should stay closer to 1.00x ({dist_to_untouched:.2f}) than 1.22x ({dist_to_boosted:.2f})"
     )
-    # Rounded corner preserves obsidian background
+    # Rounded corner preserves matte slate background
     assert np.all(np.abs(slot_a_corner - bg_px) <= 4), (
-        f"Rounded corner should preserve obsidian bg {bg_px.tolist()}, got {slot_a_corner.tolist()}"
+        f"Rounded corner should preserve slate bg {bg_px.tolist()}, got {slot_a_corner.tolist()}"
     )
     # Slot B is NOT active yet
     assert np.all(np.abs(f_in_a[200, 460] - bg_px) <= 3)
@@ -479,7 +439,7 @@ def test_video_overlays_single_pass_timing_corners_and_untouched_saturation(tmp_
 
 def test_filtergraph_exact_stage_order_single_pass(tmp_path: Path) -> None:
     raw_mp4 = _make_solid_or_drawn_mp4(
-        tmp_path / "raw.mp4", Image.new("RGB", (320, 180), (11, 17, 28)), duration_s=1.0, fps=30
+        tmp_path / "raw.mp4", Image.new("RGB", (320, 180), (25, 35, 31)), duration_s=1.0, fps=30
     )
     ov_mp4 = _make_solid_or_drawn_mp4(
         tmp_path / "ov.mp4", Image.new("RGB", (100, 60), (80, 160, 200)), duration_s=0.5, fps=30
@@ -499,17 +459,19 @@ def test_filtergraph_exact_stage_order_single_pass(tmp_path: Path) -> None:
     extra_in, fc = rs.build_step4_filtergraph(
         raw_spec=raw_spec,
         profile=rs.QUALITY_PROFILES["final"],
-        saturation=1.30,
-        enable_bloom=True,
+        saturation=1.04,
+        enable_bloom=True,  # Must still emit ZERO bloom stages!
         edge_fade_in_s=0.25,
         edge_fade_out_s=0.25,
         resolved_overlays=[(entry, ov_mp4, 40, 40, 100, 60, 12, mask_png)],
         overlay_fps=30,
+        theme="warm_chalkboard",
     )
     assert extra_in == [ov_mp4, mask_png]
-    idx_sat = fc.index("eq=saturation=1.30")
-    idx_bloom = fc.index("format=gbrp")
-    idx_blend = fc.index("blend=all_mode=screen")
+    assert "gblur" not in fc
+    assert "blend=all_mode=screen" not in fc
+    assert "format=gbrp" not in fc
+    idx_sat = fc.index("eq=saturation=1.04")
     idx_overlay = fc.index("overlay=40:40")
     idx_fade_in = fc.index("fade=t=in:st=0:")
     idx_fade_out = fc.rindex("fade=t=out:st=")
@@ -517,30 +479,36 @@ def test_filtergraph_exact_stage_order_single_pass(tmp_path: Path) -> None:
     idx_setparams = fc.rindex(
         "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vout]"
     )
-    assert (
-        idx_sat
-        < idx_bloom
-        < idx_blend
-        < idx_overlay
-        < idx_fade_in
-        < idx_fade_out
-        < idx_yuv
-        < idx_setparams
-    )
-    assert ":color=0x030509" in fc[idx_fade_out:idx_yuv]
+    assert idx_sat < idx_overlay < idx_fade_in < idx_fade_out < idx_yuv < idx_setparams
+    assert ":color=0x19231F" in fc[idx_fade_out:idx_yuv]
     assert fc.count("eq=saturation=") == 1, "Overlay must NOT receive Manim eq=saturation grade"
 
+    # Verify light-paper engineering_vellum filtergraph emits #F3EFE6 fade and sat 1.02
+    _, fc_vellum = rs.build_step4_filtergraph(
+        raw_spec=raw_spec,
+        profile=rs.QUALITY_PROFILES["final"],
+        saturation=1.02,
+        enable_bloom=True,
+        edge_fade_in_s=0.25,
+        edge_fade_out_s=0.25,
+        theme="engineering_vellum",
+    )
+    assert "gblur" not in fc_vellum
+    assert "eq=saturation=1.02" in fc_vellum
+    assert ":color=0xF3EFE6" in fc_vellum
+
 
 # ---------------------------------------------------------------------------
-# 3. Obsidian #030509 Edge Dip Fade Tests
+# 3. Theme-Matched Edge Dip Fade Tests (#19231F Slate & #F3EFE6 Light Paper)
 # ---------------------------------------------------------------------------
 
 
-def test_edge_dip_fades_obsidian_color_and_zero_disable(tmp_path: Path) -> None:
+def test_edge_dip_fades_theme_colors_and_zero_disable(tmp_path: Path) -> None:
     bright_im = Image.new("RGB", (320, 180), (120, 175, 210))
     raw_mp4 = _make_solid_or_drawn_mp4(tmp_path / "bright.mp4", bright_im, duration_s=1.5, fps=30)
 
-    out_faded = tmp_path / "faded.mp4"
+    # A. Default warm_chalkboard matte slate #19231F (25, 35, 31) fade
+    out_faded = tmp_path / "faded_chalk.mp4"
     spec_faded = rs._normalize_video_with_ffmpeg(
         raw_mp4,
         out_faded,
@@ -549,6 +517,7 @@ def test_edge_dip_fades_obsidian_color_and_zero_disable(tmp_path: Path) -> None:
         enable_bloom=False,
         edge_fade_in_s=0.30,
         edge_fade_out_s=0.30,
+        theme="warm_chalkboard",
     )
     assert spec_faded.frame_count == 45
 
@@ -556,17 +525,37 @@ def test_edge_dip_fades_obsidian_color_and_zero_disable(tmp_path: Path) -> None:
     f_mid = _extract_frame_by_index(out_faded, 22)[90, 160]
     f_last = _extract_frame_by_index(out_faded, 44)[90, 160]
 
-    # #030509 (3, 5, 9) quantized in bt709 yuv420p lands near (2, 3, 8) — NOT pure black (0, 0, 0)
+    # #19231F (25, 35, 31) quantized in bt709 yuv420p: g > b > r and NOT pure black (0, 0, 0)
     for label, px in (("frame_0", f0), ("frame_last", f_last)):
         r, g, b = int(px[0]), int(px[1]), int(px[2])
-        assert (r, g, b) != (0, 0, 0), f"{label} faded to pure black instead of #030509"
-        assert r <= 6 and g <= 8 and 5 <= b <= 13 and b > r, (
-            f"{label} should match obsidian #030509, got {(r, g, b)}"
+        assert (r, g, b) != (0, 0, 0), f"{label} faded to pure black instead of #19231F"
+        assert 19 <= r <= 31 and 29 <= g <= 41 and 25 <= b <= 37 and g > b > r, (
+            f"{label} should match warm_chalkboard matte slate #19231F, got {(r, g, b)}"
         )
     # Mid frame stays bright content
     assert int(f_mid[2]) > 180
 
-    # Disabled when edge_fade == 0.0
+    # B. Light-paper engineering_vellum #F3EFE6 (243, 239, 230) fade (zero black flash!)
+    out_vellum = tmp_path / "faded_vellum.mp4"
+    rs._normalize_video_with_ffmpeg(
+        raw_mp4,
+        out_vellum,
+        profile=rs.QUALITY_PROFILES["final"],
+        saturation=1.0,
+        enable_bloom=False,
+        edge_fade_in_s=0.30,
+        edge_fade_out_s=0.30,
+        theme="engineering_vellum",
+    )
+    vf0 = _extract_frame_by_index(out_vellum, 0)[90, 160]
+    vf_last = _extract_frame_by_index(out_vellum, 44)[90, 160]
+    for label, px in (("vellum_frame_0", vf0), ("vellum_frame_last", vf_last)):
+        r, g, b = int(px[0]), int(px[1]), int(px[2])
+        assert abs(r - 243) <= 8 and abs(g - 239) <= 8 and abs(b - 230) <= 8, (
+            f"{label} should match engineering_vellum #F3EFE6, got {(r, g, b)}"
+        )
+
+    # C. Disabled when edge_fade == 0.0
     out_nofade = tmp_path / "nofade.mp4"
     rs._normalize_video_with_ffmpeg(
         raw_mp4,
@@ -737,7 +726,7 @@ def test_manim_env_vars_stale_sidecar_cleanup_and_cli_overrides(
     assert rc2 == 0
     assert len(captured_envs) == 1
 
-    # 3. CLI overrides (--enable-bloom, --no-ambient-canvas, --edge-dip-s 0.0) invalidate cache!
+    # 3. CLI overrides (--enable-bloom forced False in V6, --no-ambient-canvas, --edge-dip-s 0.0) invalidate cache!
     rc3 = rs.main(
         [
             "--workspace",
@@ -762,7 +751,7 @@ def test_manim_env_vars_stale_sidecar_cleanup_and_cli_overrides(
         "CTL_SCENE_MOOD": "derivation",
         "CTL_RENDER_QUALITY": "final",
     }
-    assert captured_norm_calls[1]["enable_bloom"] is True
+    assert captured_norm_calls[1]["enable_bloom"] is False
     assert captured_norm_calls[1]["edge_fade_in_s"] == pytest.approx(0.0)
     assert captured_norm_calls[1]["edge_fade_out_s"] == pytest.approx(0.0)
 
@@ -786,7 +775,7 @@ def test_manim_env_vars_stale_sidecar_cleanup_and_cli_overrides(
     assert captured_envs[2]["CTL_RENDER_QUALITY"] == "draft"
     assert captured_norm_calls[2]["enable_bloom"] is False
 
-    # Re-running draft WITHOUT --enable-bloom hits the SAME draft cache (bloom is final-only!)
+    # Re-running draft WITHOUT --enable-bloom hits the SAME draft cache (bloom permanently off!)
     rc5 = rs.main(
         [
             "--workspace",
@@ -814,9 +803,9 @@ def _write_test_visual_bible(book_dir: Path, plate_rgb: tuple[int, int, int]) ->
     vb_dir = book_dir / "visual_bible"
     vb_dir.mkdir(parents=True, exist_ok=True)
     plate_ids = (
-        "ref_world_isometric",
+        "ref_world_campus",
         "ref_metaphor_object",
-        "ref_human_silhouette",
+        "ref_human_cast",
         "ref_backdrop_texture",
     )
     plates: dict[str, ReferencePlateRecord] = {}
@@ -832,25 +821,17 @@ def _write_test_visual_bible(book_dir: Path, plate_rgb: tuple[int, int, int]) ->
             width_px=64,
             height_px=64,
         )
+    palette = default_visual_bible_palette("warm_chalkboard")
     vb_sha = compute_visual_bible_sha256(
-        aesthetic_preset="obsidian_isometric_minimal",
-        palette_hex={
-            "void": "#06090F",
-            "surface": "#0D1117",
-            "elevated": "#161B22",
-            "border": "#30363D",
-            "cyan": "#58C4DD",
-            "emerald": "#83C167",
-            "amber": "#FFFF00",
-            "coral": "#FC6255",
-            "teal": "#5CD0B3",
-            "purple": "#9A72AC",
-        },
+        aesthetic_preset="warm_chalkboard",
+        palette_hex=palette,
         style_lock={},
         reference_plates=plates,
     )
     bible = BookVisualBible(
         book_id="test_book",
+        aesthetic_preset="warm_chalkboard",
+        palette_hex=palette,
         reference_plates=plates,  # type: ignore[arg-type]
         created_at=datetime.now(UTC),
         visual_bible_sha256=vb_sha,
@@ -861,19 +842,19 @@ def _write_test_visual_bible(book_dir: Path, plate_rgb: tuple[int, int, int]) ->
 
 def test_asset_freshness_shared_hash_and_html_motion_mp4_check(tmp_path: Path) -> None:
     book_dir = tmp_path / "book"
-    workspace = book_dir / "ch01_v4"
+    workspace = book_dir / "ch01_v6"
     workspace.mkdir(parents=True)
-    _write_test_visual_bible(book_dir, (12, 18, 28))
+    _write_test_visual_bible(book_dir, (25, 35, 31))
 
     scene_id = "scene_01_fresh"
     plate_asset: dict[str, object] = {
-        "asset_id": "hero_iso_plate",
+        "asset_id": "hero_chalk_plate",
         "producer": "editorial_plate",
         "width_px": 1200,
         "dpr": 2,
         "expected_anchors": ["subject_bounds"],
         "spec": {
-            "prompt": "Minimalist isometric obsidian calibration block",
+            "prompt": "Warm chalkboard calibration balance block",
             "aspect_ratio": "4:3",
             "image_size": "2K",
         },
@@ -894,7 +875,7 @@ def test_asset_freshness_shared_hash_and_html_motion_mp4_check(tmp_path: Path) -
     _write_minimal_scene_workspace(
         workspace,
         scene_id=scene_id,
-        config=ProjectConfig(saturation_boost=1.30, visual_tier="deterministic_pro"),
+        config=ProjectConfig(saturation_boost=1.04, visual_tier="deterministic_pro"),
         assets=[plate_asset, motion_asset],
     )
 
@@ -913,7 +894,7 @@ def test_asset_freshness_shared_hash_and_html_motion_mp4_check(tmp_path: Path) -
     motion_hash = ra.expected_asset_spec_hash(motion_asset, workspace=workspace)
     motion_mp4 = assets_dir / "act_intro_stinger.mp4"
     motion_mp4.write_bytes(b"fake-compiled-html-motion-mp4")
-    Image.new("RGB", (64, 36), (11, 17, 28)).save(assets_dir / "act_intro_stinger.png")
+    Image.new("RGB", (64, 36), (25, 35, 31)).save(assets_dir / "act_intro_stinger.png")
     (assets_dir / "act_intro_stinger.anchors.json").write_text(
         json.dumps({"asset_id": "act_intro_stinger", "spec_hash": motion_hash}),
         encoding="utf-8",
@@ -925,7 +906,7 @@ def test_asset_freshness_shared_hash_and_html_motion_mp4_check(tmp_path: Path) -
                 "schema_version": "1.0",
                 "scene_id": scene_id,
                 "assets": {
-                    "hero_iso_plate": plate_rec.model_dump(mode="json"),
+                    "hero_chalk_plate": plate_rec.model_dump(mode="json"),
                     "act_intro_stinger": {
                         "asset_id": "act_intro_stinger",
                         "producer": "html_motion",
@@ -963,12 +944,12 @@ def test_asset_freshness_shared_hash_and_html_motion_mp4_check(tmp_path: Path) -
     assert rs._scene_needs_asset_build(workspace, scene_entry, symbol_palette={}) is True
 
     # Restore saturation_boost -> fresh again
-    proj.config.saturation_boost = 1.30
+    proj.config.saturation_boost = 1.04
     save_project_manifest(proj, workspace / "project.json")
     assert rs._scene_needs_asset_build(workspace, scene_entry, symbol_palette={}) is False
 
     # 4. Updating visual_bible.json invalidates editorial_plate via shared hash!
-    _write_test_visual_bible(book_dir, (24, 36, 48))
+    _write_test_visual_bible(book_dir, (32, 45, 40))
     assert rs._scene_needs_asset_build(workspace, scene_entry, symbol_palette={}) is True
 
 

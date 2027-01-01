@@ -112,7 +112,7 @@ def _make_sample_storyboard() -> schemas.DirectorStoryboard:
                 new_technical_terms=["chance agreement", "skew paradox"],
                 active_palette_keys=["BLUE", "YELLOW"],
                 source_grounding=schemas.SourceGrounding(source_pages=[1, 2]),
-                canvas_entry_state="Clean obsidian void",
+                canvas_entry_state="Clean chalkboard stage",
                 canvas_exit_state="Duplex agreement confusion grid",
                 assets=[
                     schemas.AssetSpec(
@@ -606,6 +606,7 @@ def _make_tier0_decision_response(
         "formula_double_read_present": 0.95,
         "scale_calibration_unhurried": 0.92,
         "standalone_cold_outsider_clear": 0.94,
+        "inline_preview_0_8s_clean": 0.96,
     }
     vals.update(overrides or {})
     answers: dict[str, Any] = {
@@ -1030,10 +1031,11 @@ def test_stage45_draft_screen_tiered_cache_lock_h4_floor_and_guardrails(tmp_path
     # 1. Uploaded ONCE via Files API and reused across Tier 0, Tier 1a/1b/1c, and ALL Tier 2 zooms
     assert len(client.upload_calls) == 1
     assert len(client.decision_calls) == 1
-    # Verify exact 12 atomic rubric questions in Tier 0 (9 binary noul + 3 score 0..4)
+    # Verify exact 13 atomic rubric questions in Tier 0 (10 binary noul incl. inline_preview_0_8s_clean + 3 score 0..4)
     q_sent = client.decision_calls[0]["questions"]
-    assert len(q_sent) == 12
-    assert sum(1 for q in q_sent.values() if q["type"] == "noul") == 9
+    assert len(q_sent) == 13
+    assert sum(1 for q in q_sent.values() if q["type"] == "noul") == 10
+    assert "inline_preview_0_8s_clean" in q_sent
     assert sum(1 for q in q_sent.values() if q["type"] == "score") == 3
     assert report.tier0_decisions["visual_dynamism"] == pytest.approx(2.40)
     assert any("2.51" in f.summary and "visual_dynamism" in f.summary for f in report.findings)

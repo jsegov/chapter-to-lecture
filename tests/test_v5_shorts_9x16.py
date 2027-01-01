@@ -197,7 +197,7 @@ def _build_short_workspace_fixture(
                 new_technical_terms=["Cohen's Kappa", "chance agreement", "#shorts"],
                 active_palette_keys=["P_o"],
                 source_grounding=schemas.SourceGrounding(source_pages=[1]),
-                canvas_entry_state="Clean obsidian stage",
+                canvas_entry_state="Clean chalkboard stage",
                 canvas_exit_state="Split duplex verdict highlighted",
                 audio_manifest_ref="03_audio/scene_01_duplex_clash_audio_manifest.json",
                 short_clip_eligible=True,
@@ -565,7 +565,7 @@ def test_hook_7_7_non_phase_locked_acrossfade_and_hook_7_4_book_lut(tmp_path: Pa
             "-f",
             "lavfi",
             "-i",
-            "color=c=0x131924:s=320x180:r=30:d=0.5",
+            "color=c=0x19231F:s=320x180:r=30:d=0.5",
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -641,8 +641,8 @@ def test_short_safe_box_and_art_coverage_pass_and_reject_bad_fixtures(tmp_path: 
         # 2) Failing SHORT_SAFE_BOX fixture pushing text into right 192px & bottom 672px dead zones
         bad_safe_html = """<!DOCTYPE html>
         <html><body style="margin:0;width:1080px;height:1920px;background:#000;position:relative;">
-          <div data-safe-ui="bad_right" style="position:absolute;left:820px;top:340px;width:220px;height:90px;background:#58C4DD;color:#010101;">Right Dead Zone Leak</div>
-          <div data-safe-ui="bad_bottom" style="position:absolute;left:100px;top:1210px;width:400px;height:180px;background:#FC6255;color:#010101;">Bottom Dead Zone Leak</div>
+          <div data-safe-ui="bad_right" style="position:absolute;left:820px;top:340px;width:220px;height:90px;background:#93D2EC;color:#010101;">Right Dead Zone Leak</div>
+          <div data-safe-ui="bad_bottom" style="position:absolute;left:100px;top:1210px;width:400px;height:180px;background:#FAA99B;color:#010101;">Bottom Dead Zone Leak</div>
           <script>window.__ctlSetTime = function() { return true; };</script>
         </body></html>"""
         ctx_b = browser.new_context(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)

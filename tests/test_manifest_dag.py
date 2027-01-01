@@ -181,7 +181,7 @@ def _build_four_scene_state() -> tuple[
     kit_sha = schemas.canonical_sha256({"lecture_kit": "v1"})
     template_sha = schemas.canonical_sha256({"template": "v1"})
     fonts_sha = schemas.canonical_sha256({"fonts": "v1"})
-    palette = {"P_o": {"hex": "#83C167", "color_name": "GREEN"}}
+    palette = {"P_o": {"hex": "#8DD4A0", "color_name": "GREEN"}}
     code_shas = {sid: schemas.canonical_sha256({"scene_py": sid, "rev": 1}) for sid in scenes_by_id}
 
     prep_hash = schemas.compute_prep_input_hash(
@@ -405,7 +405,7 @@ def test_surgical_case_3_fix_one_asset_label_in_scene1() -> None:
 
     template_sha = schemas.canonical_sha256({"template": "v1"})
     fonts_sha = schemas.canonical_sha256({"fonts": "v1"})
-    palette = {"P_o": {"hex": "#83C167", "color_name": "GREEN"}}
+    palette = {"P_o": {"hex": "#8DD4A0", "color_name": "GREEN"}}
     new_asset_hashes = {
         a.asset_id: schemas.compute_asset_spec_hash(
             a, template_sha256=template_sha, symbol_palette=palette, fonts_sha256=fonts_sha

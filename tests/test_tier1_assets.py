@@ -19,11 +19,10 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import build_tier1_assets as bta
 
-EXPECTED_BACKGROUNDS = (
-    "obsidian_curiosity.png",
-    "obsidian_build.png",
-    "obsidian_derivation.png",
-    "obsidian_resolution.png",
+EXPECTED_BACKGROUNDS = tuple(
+    f"{theme_id}_{mood}.png"
+    for theme_id in ("warm_chalkboard", "engineering_vellum", "editorial_broadsheet")
+    for mood in ("curiosity", "build", "derivation", "resolution")
 )
 
 EXPECTED_SFX = (
@@ -46,9 +45,12 @@ RECONCILED_FIVE_ICONS = (
 )
 
 
-def test_obsidian_backgrounds_geometry_and_dither() -> None:
+def test_themed_backgrounds_geometry_and_dither() -> None:
     bg_dir = REPO_ROOT / "assets" / "backgrounds"
     assert bg_dir.is_dir()
+
+    actual_pngs = sorted(p.name for p in bg_dir.glob("*.png"))
+    assert actual_pngs == sorted(EXPECTED_BACKGROUNDS)
 
     for filename in EXPECTED_BACKGROUNDS:
         path = bg_dir / filename
@@ -59,7 +61,6 @@ def test_obsidian_backgrounds_geometry_and_dither() -> None:
             assert im.size == (1920, 1080), f"{filename}: expected 1920x1080, got {im.size}"
             arr = np.asarray(im, dtype=np.float32)
 
-        # Dark obsidian floor: corners near #030509, center gently lifted
         center_patch = arr[420:560, 860:1060]
         corner_patch = arr[0:100, 0:100]
         bottom_caption_strip = arr[960:1060, 300:1620]
@@ -68,14 +69,31 @@ def test_obsidian_backgrounds_geometry_and_dither() -> None:
         mean_corner = float(corner_patch.mean())
         mean_caption = float(bottom_caption_strip.mean())
 
-        assert mean_center > mean_corner, (
-            f"{filename}: center ({mean_center:.2f}) must be brighter than corner ({mean_corner:.2f})"
-        )
-        assert mean_caption < mean_center, (
-            f"{filename}: caption strip ({mean_caption:.2f}) must be quieter than center ({mean_center:.2f})"
-        )
-        assert mean_corner < 10.0, f"{filename}: corner floor too bright ({mean_corner:.2f})"
-        assert mean_center < 35.0, f"{filename}: center too bright for obsidian ({mean_center:.2f})"
+        if filename.startswith("warm_chalkboard_"):
+            # Matte heritage green-slate floor (#121A17..#202D28): center gently lifted over edges
+            assert mean_center > mean_corner, (
+                f"{filename}: center ({mean_center:.2f}) must be brighter than corner ({mean_corner:.2f})"
+            )
+            assert mean_caption < mean_center, (
+                f"{filename}: caption strip ({mean_caption:.2f}) must be quieter than center ({mean_center:.2f})"
+            )
+            assert 12.0 <= mean_corner <= 32.0, (
+                f"{filename}: warm_chalkboard corner outside matte slate band ({mean_corner:.2f})"
+            )
+            assert mean_center <= 52.0, (
+                f"{filename}: center too bright for warm_chalkboard ({mean_center:.2f})"
+            )
+        else:
+            # Light-paper themes (engineering_vellum #F3EFE6 / editorial_broadsheet #F6F3EC)
+            assert mean_center >= 220.0, (
+                f"{filename}: light-paper center too dark ({mean_center:.2f})"
+            )
+            assert mean_corner >= 210.0, (
+                f"{filename}: light-paper corner too dark ({mean_corner:.2f})"
+            )
+            assert mean_caption >= 215.0, (
+                f"{filename}: light-paper caption band too dark ({mean_caption:.2f})"
+            )
 
         # Non-zero static spatial dither variance prevents 8-bit gradient banding
         dither_std = float(np.std(np.diff(center_patch, axis=1)))
@@ -200,9 +218,11 @@ def test_build_tier1_assets_roundtrip_and_corruption_detection(tmp_path: Path) -
     assert bta.verify_sfx(assets_tmp) == []
 
     # Corrupt one background dimension and ensure --check catches it
-    Image.new("RGB", (640, 360), (0, 0, 0)).save(assets_tmp / "backgrounds" / "obsidian_build.png")
+    Image.new("RGB", (640, 360), (0, 0, 0)).save(
+        assets_tmp / "backgrounds" / "warm_chalkboard_build.png"
+    )
     bg_errs = bta.verify_backgrounds(assets_tmp)
-    assert any("obsidian_build.png" in err for err in bg_errs)
+    assert any("warm_chalkboard_build.png" in err for err in bg_errs)
 
     # Corrupt one SFX file by removing it and ensure --check catches it
     (assets_tmp / "sfx" / "lock_click.wav").unlink()
@@ -226,7 +246,7 @@ def test_gitignore_allows_bundled_sfx_wavs(sfx_file: str) -> None:
         "foo.wav",
         "03_audio/scene_01/chunk.wav",
         "lectures/x/visual_bible.json",
-        "lectures/x/visual_bible/ref_world_isometric.png",
+        "lectures/x/visual_bible/ref_world_campus.png",
         "visual_bible.json",
         "visual_bible_refs/plate.png",
         "04_scenes/s01/sfx_events.json",

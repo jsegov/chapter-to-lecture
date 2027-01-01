@@ -24,28 +24,41 @@ EXPECTED_FONTS = (
     "cmunbx.ttf",
     "cmunti.ttf",
     "cmunbi.ttf",
+    "IBMPlexMono-Regular.ttf",
+    "IBMPlexMono-Medium.ttf",
+    "IBMPlexMono-Bold.ttf",
+    "IBMPlexSans-Regular.ttf",
+    "IBMPlexSans-Medium.ttf",
+    "IBMPlexSans-SemiBold.ttf",
+    "IBMPlexSans-Bold.ttf",
     "Inter-Regular.ttf",
     "Inter-Medium.ttf",
     "Inter-SemiBold.ttf",
     "Inter-Bold.ttf",
+    "Inter-Black.ttf",
     "Inter-Italic.ttf",
     "JetBrainsMonoNL-Regular.ttf",
     "JetBrainsMonoNL-Medium.ttf",
     "JetBrainsMonoNL-Bold.ttf",
     "JetBrainsMonoNL-Italic.ttf",
+    "SourceSerif4-Regular.ttf",
+    "SourceSerif4-SemiBold.ttf",
+    "SourceSerif4-Bold.ttf",
+    "SourceSerif4-Italic.ttf",
 )
 
 EXPECTED_OFL_FILES = (
     "OFL-CMU.txt",
+    "OFL-IBMPlex.txt",
     "OFL-Inter.txt",
     "OFL-JetBrainsMono.txt",
+    "OFL-SourceSerif4.txt",
 )
 
-EXPECTED_V4_BACKGROUNDS = (
-    "obsidian_curiosity.png",
-    "obsidian_build.png",
-    "obsidian_derivation.png",
-    "obsidian_resolution.png",
+EXPECTED_V6_BACKGROUNDS = tuple(
+    f"{theme_id}_{mood}.png"
+    for theme_id in ("warm_chalkboard", "engineering_vellum", "editorial_broadsheet")
+    for mood in ("curiosity", "build", "derivation", "resolution")
 )
 
 EXPECTED_V4_SFX = (
@@ -104,8 +117,12 @@ EXPECTED_V5_PHASE3_SCRIPTS = (
     "dub_lecture.py",
 )
 
-EXPECTED_V5_PHASE3_THUMBNAIL_TEMPLATES = (
-    "thumb_dynamic_16x9.html",
+EXPECTED_V6_THUMBNAIL_TEMPLATES = (
+    "_thumb_base.html",
+    "thumb_big_number_poster.html",
+    "thumb_full_bleed_paradox.html",
+    "thumb_magnified_anomaly.html",
+    "thumb_split_reality.html",
     "youtube_feed_sheet.html",
 )
 
@@ -353,7 +370,7 @@ def test_rules_agents_md_size_and_guardrails() -> None:
     agents_path = REPO_ROOT / "rules" / "AGENTS.md"
     assert agents_path.is_file()
     raw_bytes = agents_path.read_bytes()
-    # Keep < 10,000 B as the permanent CI ceiling (V5 Phase 3 targets < 9,650 B).
+    # Keep < 10,000 B as the permanent CI ceiling (V6 targets < 9,600 B).
     assert len(raw_bytes) < 10_000, f"rules/AGENTS.md is {len(raw_bytes)} bytes (must be < 10,000)"
 
     text = raw_bytes.decode("utf-8")
@@ -363,8 +380,11 @@ def test_rules_agents_md_size_and_guardrails() -> None:
         "ShowCreation",
         "LANCZOS",
         "#010101",
-        "#0D1117",
-        "#BBBBBB",
+        "warm_chalkboard",
+        "engineering_vellum",
+        "editorial_broadsheet",
+        "#19231F",
+        "#F2EDE2",
         "SVGMobject",
         "manim-voiceover",
         "lyria-4",
@@ -377,6 +397,8 @@ def test_rules_agents_md_size_and_guardrails() -> None:
         assert required_token in text, (
             f"Missing guardrail token {required_token!r} in rules/AGENTS.md"
         )
+    for banned in ("obsidian_" + "isometric_minimal", "#" + "06090F", "#" + "0D1117"):
+        assert banned not in text, f"Removed legacy token {banned!r} leaked into rules/AGENTS.md"
 
 
 def test_skill_md_frontmatter_and_skeleton() -> None:
@@ -529,12 +551,14 @@ def test_bundled_v4_assets_scripts_and_templates() -> None:
         )
         assert "__ctlSetTime" in tmpl_path.read_text(encoding="utf-8")
 
-    # 4 obsidian 1920x1080 PNG mood backdrops
+    # 12 themed 1920x1080 PNG mood backdrops (3 themes x 4 moods)
     bg_dir = REPO_ROOT / "assets" / "backgrounds"
     assert bg_dir.is_dir()
-    for bg_name in EXPECTED_V4_BACKGROUNDS:
+    actual_bgs = sorted(p.name for p in bg_dir.glob("*.png"))
+    assert actual_bgs == sorted(EXPECTED_V6_BACKGROUNDS)
+    for bg_name in EXPECTED_V6_BACKGROUNDS:
         bg_path = bg_dir / bg_name
-        assert bg_path.is_file(), f"Missing obsidian backdrop {bg_name}"
+        assert bg_path.is_file(), f"Missing V6 backdrop {bg_name}"
         hdr = bg_path.read_bytes()[:24]
         assert hdr[:8] == b"\x89PNG\r\n\x1a\n", f"Invalid PNG signature in {bg_name}"
         w, h = struct.unpack(">II", hdr[16:24])
@@ -575,13 +599,17 @@ def test_bundled_v5_webscene_assets_tokens_vendor_and_scripts() -> None:
             f"Missing/empty V5 script {script_name}"
         )
 
-    # 1. Single-source ctl_tokens.json
+    # 1. Single-source ctl_tokens.json v2.0 (warm_chalkboard primary default)
     tokens_path = skill_dir / "assets" / "ctl_tokens.json"
     assert tokens_path.is_file() and tokens_path.stat().st_size > 0
     tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
     for section in EXPECTED_V5_TOKEN_SECTIONS:
         assert section in tokens, f"ctl_tokens.json missing section {section!r}"
-    assert tokens["surfaces"]["obsidian_void"] == "#06090F"
+    assert tokens["schema_version"] == "2.0"
+    assert tokens["theme_id"] == "warm_chalkboard"
+    assert tokens["surfaces"]["canvas_bg"] == "#19231F"
+    assert tokens["surfaces"]["card_bg"] == "#202D28"
+    assert tokens["surfaces"]["dark_ink"] == "#010101"
     assert tokens["safe_zones_1080p"]["caption_safe_y_px"] == 925
 
     # 2. Pure-MIT/ISC offline vendor pack + SHA-256 manifest + zero GSAP + < 3 MiB cap
@@ -708,15 +736,27 @@ def test_bundled_v5_phase3_scripts_templates_and_hygiene() -> None:
 
     thumbs_dir = skill_dir / "templates" / "thumbnails"
     assert thumbs_dir.is_dir()
-    for tmpl_name in EXPECTED_V5_PHASE3_THUMBNAIL_TEMPLATES:
+    actual_thumb_tpls = sorted(p.name for p in thumbs_dir.glob("*.html"))
+    assert actual_thumb_tpls == sorted(EXPECTED_V6_THUMBNAIL_TEMPLATES), (
+        f"Unexpected V6 thumbnail templates: {actual_thumb_tpls}"
+    )
+    assert not (thumbs_dir / ("thumb_" + "dynamic_16x9.html")).exists()
+    for tmpl_name in EXPECTED_V6_THUMBNAIL_TEMPLATES:
         tmpl_path = thumbs_dir / tmpl_name
         assert tmpl_path.is_file() and tmpl_path.stat().st_size > 0, (
-            f"Missing/empty Phase 3 thumbnail template {tmpl_name}"
+            f"Missing/empty V6 thumbnail template {tmpl_name}"
         )
         tmpl_text = tmpl_path.read_text(encoding="utf-8")
-        assert "Inter" in tmpl_text, f"{tmpl_name} missing Inter font rule"
-        if tmpl_name == "thumb_dynamic_16x9.html":
-            assert "CMU Serif" not in tmpl_text, "Thumbnail template must ban CMU Serif"
+        assert "CMU Serif" not in tmpl_text, f"{tmpl_name} must ban CMU Serif"
+        if tmpl_name == "_thumb_base.html":
+            assert "Inter" in tmpl_text
+            assert "roughjs/rough.js" in tmpl_text
+        elif tmpl_name == "youtube_feed_sheet.html":
+            assert "Inter" in tmpl_text
+            assert "#0f0f0f" in tmpl_text.lower()
+            assert "#ffffff" in tmpl_text.lower()
+        else:
+            assert "_thumb_base.html" in tmpl_text
 
     shorts_dir = skill_dir / "templates" / "shorts"
     assert shorts_dir.is_dir()
@@ -772,6 +812,65 @@ def test_bundled_v5_phase3_scripts_templates_and_hygiene() -> None:
         )
 
 
+def test_bundled_v6_themes_and_zero_obsidian_regression() -> None:
+    """Verify exact 3 V6 ThemeManifest JSONs, photometry, and zero legacy obsidian leaks in plugin core."""
+    import sys
+
+    scripts_dir = REPO_ROOT / "skills" / "chapter-to-lecture" / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import schemas
+
+    themes_dir = REPO_ROOT / "skills" / "chapter-to-lecture" / "assets" / "themes"
+    assert themes_dir.is_dir()
+    theme_files = sorted(p.name for p in themes_dir.glob("*.json"))
+    assert theme_files == [
+        "editorial_broadsheet.json",
+        "engineering_vellum.json",
+        "warm_chalkboard.json",
+    ]
+    for tf in theme_files:
+        manifest = schemas.ThemeManifest.model_validate_json(
+            (themes_dir / tf).read_text(encoding="utf-8")
+        )
+        assert manifest.theme_id == tf[:-5]
+        assert manifest.postprod.enable_bloom is False
+
+    banned_tokens = (
+        "obsidian_" + "isometric_minimal",
+        "OBSIDIAN_" + "ISOMETRIC_DEFAULT_PALETTE",
+        "OBSIDIAN_" + "DIM_BG",
+        "bas_" + "obsidian_palette_match",
+        "obsidian_" + "curiosity.png",
+        "#" + "06090F",
+        "#" + "0D1117",
+    )
+    allowlisted = {
+        "skills/chapter-to-lecture/scripts/ctl_tokens.py",
+    }
+    offenders: list[str] = []
+    for root_rel in ("skills", "rules"):
+        for path in sorted((REPO_ROOT / root_rel).rglob("*")):
+            if not path.is_file() or path.suffix.lower() in (".png", ".woff2", ".ttf", ".wav"):
+                continue
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel in allowlisted:
+                continue
+            text_low = path.read_text(encoding="utf-8", errors="ignore").lower()
+            for tok in banned_tokens:
+                if tok.lower() in text_low:
+                    offenders.append(f"{rel}: {tok!r}")
+    for root_doc in ("README.md", "THIRD_PARTY_NOTICES.md"):
+        doc_path = REPO_ROOT / root_doc
+        text_low = doc_path.read_text(encoding="utf-8", errors="ignore").lower()
+        for tok in banned_tokens:
+            if tok.lower() in text_low:
+                offenders.append(f"{root_doc}: {tok!r}")
+    assert not offenders, "Legacy obsidian regression in plugin files:\n" + "\n".join(
+        offenders[:20]
+    )
+
+
 @pytest.mark.parametrize(
     "ignored_path",
     [
@@ -779,11 +878,13 @@ def test_bundled_v5_phase3_scripts_templates_and_hygiene() -> None:
         "lectures/evals_for_ai_engineers/book_memory.json",
         "lectures/evals_for_ai_engineers/voice_config.json",
         "lectures/evals_for_ai_engineers/visual_bible.json",
-        "lectures/evals_for_ai_engineers/visual_bible/ref_world_isometric.png",
+        "lectures/evals_for_ai_engineers/visual_bible/ref_world_campus.png",
+        "lectures/evals_for_ai_engineers/visual_bible/theme_picker_sheet.png",
         "lectures/evals_for_ai_engineers/visual_bible/book_unifier.cube",
         "voice_config.json",
         "visual_bible.json",
         "visual_bible/style_contact_sheet.png",
+        "visual_bible/theme_picker_sheet.png",
         "book_unifier.cube",
         "04_scenes/scene_01_team_eval_and_duplex/video_overlays.json",
         "04_scenes/scene_01_team_eval_and_duplex/sfx_events.json",
@@ -847,7 +948,12 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "rules/AGENTS.md",
         "assets/logo.svg",
         "assets/fonts/cmunrm.ttf",
-        "assets/backgrounds/obsidian_curiosity.png",
+        "assets/fonts/Inter-Black.ttf",
+        "assets/fonts/IBMPlexSans-Regular.ttf",
+        "assets/fonts/SourceSerif4-Regular.ttf",
+        "assets/backgrounds/warm_chalkboard_curiosity.png",
+        "assets/backgrounds/engineering_vellum_curiosity.png",
+        "assets/backgrounds/editorial_broadsheet_curiosity.png",
         "assets/icons/lucide_paths.json",
         "assets/icons/LICENSE-Lucide-ISC.txt",
         "assets/sfx/chime_ponder.wav",
@@ -859,6 +965,9 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "skills/chapter-to-lecture/references/critic_loop_guide.md",
         "skills/chapter-to-lecture/references/multiformat_distribution.md",
         "skills/chapter-to-lecture/assets/ctl_tokens.json",
+        "skills/chapter-to-lecture/assets/themes/warm_chalkboard.json",
+        "skills/chapter-to-lecture/assets/themes/engineering_vellum.json",
+        "skills/chapter-to-lecture/assets/themes/editorial_broadsheet.json",
         "skills/chapter-to-lecture/assets/vendor/manifest.json",
         "skills/chapter-to-lecture/assets/vendor/ctl/web_lecture_kit.js",
         "skills/chapter-to-lecture/assets/vendor/d3/d3.min.js",
@@ -868,7 +977,11 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "skills/chapter-to-lecture/templates/motion/act_stinger.html",
         "skills/chapter-to-lecture/templates/motion/animated_code_diff.html",
         "skills/chapter-to-lecture/templates/motion/youtube_endscreen_coda.html",
-        "skills/chapter-to-lecture/templates/thumbnails/thumb_dynamic_16x9.html",
+        "skills/chapter-to-lecture/templates/thumbnails/_thumb_base.html",
+        "skills/chapter-to-lecture/templates/thumbnails/thumb_big_number_poster.html",
+        "skills/chapter-to-lecture/templates/thumbnails/thumb_full_bleed_paradox.html",
+        "skills/chapter-to-lecture/templates/thumbnails/thumb_magnified_anomaly.html",
+        "skills/chapter-to-lecture/templates/thumbnails/thumb_split_reality.html",
         "skills/chapter-to-lecture/templates/thumbnails/youtube_feed_sheet.html",
         "skills/chapter-to-lecture/templates/shorts/_base_short_9x16.html",
         "skills/chapter-to-lecture/templates/shorts/short_plate_story.html",

@@ -144,7 +144,7 @@ def _build_explorable_workspace(
         target_duration_sec=600,
         symbol_palette={
             "kappa": schemas.SymbolPaletteEntry(
-                hex="#58C4DD",
+                hex="#93D2EC",
                 color_name="BLUE",
                 meaning="Cohen's Kappa chance-corrected agreement",
                 spoken_as="kappa",
@@ -161,7 +161,7 @@ def _build_explorable_workspace(
                 estimated_duration_sec=180.0,
                 active_palette_keys=["kappa"],
                 source_grounding=schemas.SourceGrounding(source_pages=[1]),
-                canvas_entry_state="Obsidian stage",
+                canvas_entry_state="Warm chalkboard stage",
                 canvas_exit_state="Duplex verdict card",
                 audio_manifest_ref="03_audio/scene_01_intro_audio_manifest.json",
                 experiment_ref="ch4_eval_experiment",

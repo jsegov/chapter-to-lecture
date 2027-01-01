@@ -808,17 +808,23 @@ def test_l11_allows_domain_world_map_outro_and_bans_chapter_and_next_video(tmp_p
 
 
 def test_lint_scene_remains_100_percent_stdlib() -> None:
-    tree = ast.parse(LINT_SCENE_PY.read_text(encoding="utf-8"))
     stdlib = sys.stdlib_module_names
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module.split(".")[0])
-    non_stdlib = imported - stdlib
-    assert not non_stdlib, f"lint_scene.py must stay 100% Python stdlib; found: {non_stdlib}"
+    for script_path, allowed_local in (
+        (LINT_SCENE_PY, {"ctl_tokens"}),
+        (SCRIPTS_DIR / "ctl_tokens.py", set()),
+    ):
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        non_stdlib = imported - stdlib - allowed_local
+        assert not non_stdlib, (
+            f"{script_path.name} must stay 100% Python stdlib; found: {non_stdlib}"
+        )
 
 
 @pytest.mark.parametrize(

@@ -62,16 +62,26 @@ class FakeInteractionsAPI:
             w, h = 280, 210
 
         if bg == "transparent":
-            raw = _make_png_bytes(w, h, (20 + idx * 7, 40, 60, 0), mode="RGBA")
+            raw = _make_png_bytes(w, h, (243, 239, 230, 0), mode="RGBA")
             img = Image.open(io.BytesIO(raw))
+            fg_col = (26 + (idx * 9) % 80, 77, 135, 255)
             for y in range(h // 4, 3 * h // 4):
                 for x in range(w // 4, 3 * w // 4):
-                    img.putpixel((x, y), (88, 196, 221, 255))
+                    img.putpixel((x, y), fg_col)
             buf = io.BytesIO()
             img.save(buf, format="PNG")
             png_bytes = buf.getvalue()
         else:
-            png_bytes = _make_png_bytes(w, h, (11 + idx * 5, 17, 28), mode="RGB")
+            # Matte heritage green-slate (#19231F) with a distinct pastel chalk subject per call
+            raw = _make_png_bytes(w, h, (25, 35, 31), mode="RGB")
+            img = Image.open(io.BytesIO(raw))
+            chalk_col = (140 + (idx * 17) % 105, 210, 220)
+            for y in range(h // 4, 3 * h // 4):
+                for x in range(w // 4, 3 * w // 4):
+                    img.putpixel((x, y), chalk_col)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            png_bytes = buf.getvalue()
 
         b64 = base64.b64encode(png_bytes).decode("ascii")
         return SimpleNamespace(
@@ -93,9 +103,10 @@ class FakeGenMediaClient:
 # ---------------------------------------------------------------------------
 
 
-def test_build_deterministic_backdrop_plate_reproducible_and_obsidian(tmp_path: Path) -> None:
-    p1 = tmp_path / "bg_1.png"
-    p2 = tmp_path / "bg_2.png"
+def test_build_deterministic_backdrop_plate_reproducible_all_3_themes(tmp_path: Path) -> None:
+    # Default warm_chalkboard: bit-for-bit reproducible matte green-slate (#19231F..#202D28)
+    p1 = tmp_path / "chalk_1.png"
+    p2 = tmp_path / "chalk_2.png"
 
     visual_bible.build_deterministic_backdrop_plate(p1)
     visual_bible.build_deterministic_backdrop_plate(p2)
@@ -108,22 +119,36 @@ def test_build_deterministic_backdrop_plate_reproducible_and_obsidian(tmp_path: 
         assert im.mode == "RGB"
         arr = np.asarray(im, dtype=np.float32)
 
-    # Center should be slightly brighter obsidian (#0B111C) than dark corners (#030509)
+    # Center should be softly lifted slate (#202D28) over outer corners (#121A17)
     center_mean = float(arr[460:520, 920:1000].mean())
     corner_mean = float(arr[0:40, 0:40].mean())
     caption_mean = float(arr[950:1070, 200:1720].mean())
     assert center_mean > corner_mean
-    assert center_mean < 35.0
-    assert caption_mean < 16.0
+    assert center_mean < 45.0
+    assert caption_mean < center_mean
+    assert caption_mean < 36.0
+
+    # Light-paper themes: engineering_vellum (#F3EFE6) & editorial_broadsheet (#F6F3EC)
+    for light_theme, min_mean in (("engineering_vellum", 220.0), ("editorial_broadsheet", 225.0)):
+        lp1 = tmp_path / f"{light_theme}_1.png"
+        lp2 = tmp_path / f"{light_theme}_2.png"
+        visual_bible.build_deterministic_backdrop_plate(lp1, theme=light_theme)
+        visual_bible.build_deterministic_backdrop_plate(lp2, theme=light_theme)
+        assert lp1.read_bytes() == lp2.read_bytes()
+        with Image.open(lp1) as lim:
+            assert lim.size == (1920, 1080)
+            assert lim.mode == "RGB"
+            larr = np.asarray(lim, dtype=np.float32)
+        assert float(larr[460:520, 920:1000].mean()) >= min_mean
 
 
 def test_build_style_contact_sheet_dimensions_and_rgba_handling(tmp_path: Path) -> None:
     plates: dict[str, Path] = {}
     for pid, (w, h, mode, col) in [
-        ("ref_world_isometric", (320, 180, "RGB", (13, 17, 23))),
-        ("ref_metaphor_object", (256, 256, "RGBA", (88, 196, 221, 180))),
-        ("ref_human_silhouette", (280, 210, "RGBA", (131, 193, 103, 180))),
-        ("ref_backdrop_texture", (320, 180, "RGB", (6, 9, 15))),
+        ("ref_world_campus", (320, 180, "RGB", (25, 35, 31))),
+        ("ref_metaphor_object", (256, 256, "RGBA", (147, 210, 236, 180))),
+        ("ref_human_cast", (280, 210, "RGBA", (141, 212, 160, 180))),
+        ("ref_backdrop_texture", (320, 180, "RGB", (25, 35, 31))),
     ]:
         p = tmp_path / f"{pid}.png"
         p.write_bytes(_make_png_bytes(w, h, col, mode=mode))
@@ -132,7 +157,7 @@ def test_build_style_contact_sheet_dimensions_and_rgba_handling(tmp_path: Path) 
     out = tmp_path / "style_contact_sheet.png"
     res = visual_bible.build_style_contact_sheet(
         plates,
-        schemas.OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE,
+        schemas.default_visual_bible_palette("warm_chalkboard"),
         out,
         book_id="evals_for_ai_engineers",
     )
@@ -140,8 +165,8 @@ def test_build_style_contact_sheet_dimensions_and_rgba_handling(tmp_path: Path) 
     with Image.open(out) as im:
         assert im.size == (1920, 1080)
         assert im.mode == "RGB"
-        # Top header bar has dark surface fill (#0D1117), not pure white
-        assert im.getpixel((10, 10)) == (13, 17, 23)
+        # Top header bar has warm_chalkboard surface fill (#202D28 -> RGB 32, 45, 40)
+        assert im.getpixel((10, 10)) == (32, 45, 40)
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +177,7 @@ def test_build_style_contact_sheet_dimensions_and_rgba_handling(tmp_path: Path) 
 def test_build_plate_interaction_kwargs_progressive_chaining_and_banned_params() -> None:
     banned_keys = {"seed", "temperature", "top_p", "top_k"}
 
-    kw1 = visual_bible.build_plate_interaction_kwargs("ref_world_isometric")
+    kw1 = visual_bible.build_plate_interaction_kwargs("ref_world_campus")
     assert kw1["model"] == "gemini-nano-banana-3"
     assert isinstance(kw1["input"], str)
     assert kw1["response_format"] == {
@@ -166,9 +191,10 @@ def test_build_plate_interaction_kwargs_progressive_chaining_and_banned_params()
     assert not (banned_keys & set(kw1))
     assert not (banned_keys & set(kw1["generation_config"]))
 
-    ref1 = _make_png_bytes(16, 16, (10, 12, 18), mode="RGB")
-    ref2 = _make_png_bytes(16, 16, (88, 196, 221, 255), mode="RGBA")
+    ref1 = _make_png_bytes(16, 16, (25, 35, 31), mode="RGB")
+    ref2 = _make_png_bytes(16, 16, (147, 210, 236, 255), mode="RGBA")
 
+    # On warm_chalkboard (chalk_key), NB3 generates opaque matte slate for dry-chalk post-extraction
     kw2 = visual_bible.build_plate_interaction_kwargs(
         "ref_metaphor_object", ref_images_bytes=[ref1]
     )
@@ -177,14 +203,24 @@ def test_build_plate_interaction_kwargs_progressive_chaining_and_banned_params()
     assert kw2["input"][0]["type"] == "text"
     assert kw2["input"][1]["type"] == "image"
     assert kw2["response_format"]["aspect_ratio"] == "1:1"
-    assert kw2["response_format"]["background"] == "transparent"
+    assert kw2["response_format"]["background"] == "opaque"
 
     kw3 = visual_bible.build_plate_interaction_kwargs(
-        "ref_human_silhouette", ref_images_bytes=[ref1, ref2]
+        "ref_human_cast", ref_images_bytes=[ref1, ref2]
     )
     assert len(kw3["input"]) == 3
     assert kw3["response_format"]["aspect_ratio"] == "4:3"
-    assert kw3["response_format"]["background"] == "transparent"
+    assert kw3["response_format"]["background"] == "opaque"
+
+    # On light_paper themes (multiply), isolated metaphor & cast plates request transparent RGBA
+    kw2_light = visual_bible.build_plate_interaction_kwargs(
+        "ref_metaphor_object", ref_images_bytes=[ref1], theme="engineering_vellum"
+    )
+    kw3_light = visual_bible.build_plate_interaction_kwargs(
+        "ref_human_cast", ref_images_bytes=[ref1, ref2], theme="editorial_broadsheet"
+    )
+    assert kw2_light["response_format"]["background"] == "transparent"
+    assert kw3_light["response_format"]["background"] == "transparent"
 
     # Deterministic backdrop plate rejects NB3 kwargs builder
     with pytest.raises(ValueError, match="deterministic"):
@@ -263,7 +299,7 @@ def test_init_approve_regenerate_and_book_memory_linkage(tmp_path: Path) -> None
     assert regen_res["visual_bible_sha256"] != init_res["visual_bible_sha256"]
 
     # Missing plate on disk causes resolve_book_visual_bible to return (None, None)
-    (book_dir / "visual_bible" / "ref_human_silhouette.png").unlink()
+    (book_dir / "visual_bible" / "ref_human_cast.png").unlink()
     assert visual_bible.resolve_book_visual_bible(chapter_ws) == (None, None)
 
 

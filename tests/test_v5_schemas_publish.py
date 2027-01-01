@@ -88,7 +88,7 @@ def _make_legacy_scene_dict(
         "new_technical_terms": list(new_technical_terms or []),
         "active_palette_keys": ["BLUE", "YELLOW"],
         "source_grounding": {"source_pages": [56]},
-        "canvas_entry_state": "Obsidian canvas",
+        "canvas_entry_state": "Warm chalkboard canvas",
         "canvas_exit_state": "Key frame settled",
         "audio_manifest_ref": f"03_audio/{scene_id}_audio_manifest.json",
         "beats": beats if beats is not None else [_make_legacy_beat_dict()],
@@ -164,13 +164,13 @@ def _make_storyboard(
             if symbol_palette is not None
             else {
                 "P_o": {
-                    "hex": "#83C167",
+                    "hex": "#8DD4A0",
                     "color_name": "GREEN",
                     "meaning": "Observed agreement",
                     "spoken_as": "P observed",
                 },
                 "\\kappa": {
-                    "hex": "#FFFF00",
+                    "hex": "#F2CF6D",
                     "color_name": "YELLOW",
                     "meaning": "Chance-corrected agreement",
                     "spoken_as": "kappa",
@@ -316,7 +316,7 @@ def _make_canonical_scene_mp4(
             "-f",
             "lavfi",
             "-i",
-            f"color=c=0x06090F:s={width}x{height}:r={fps}:d={duration_s:.6f}",
+            f"color=c=0x19231F:s={width}x{height}:r={fps}:d={duration_s:.6f}",
             "-vf",
             "format=yuv420p",
             "-r",
@@ -704,7 +704,7 @@ def test_compute_render_input_hash_v5_backward_compat_and_web_reactivity() -> No
                 "fps": 30,
                 "resolution": [1920, 1080],
                 "math_engine": "typst",
-                "saturation_boost": 1.3,
+                "saturation_boost": 1.0,
                 "quality": "final_1080p30",
             },
         }

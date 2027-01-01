@@ -26,17 +26,21 @@ import lint_scene
 
 
 def test_lint_scene_has_zero_third_party_imports() -> None:
-    tree = ast.parse(LINT_SCRIPT.read_text(encoding="utf-8"))
     stdlib = sys.stdlib_module_names
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module.split(".")[0])
-    non_stdlib = imported - stdlib
-    assert not non_stdlib, f"lint_scene.py must be 100% stdlib, found: {non_stdlib}"
+    for script_path, allowed_local in (
+        (LINT_SCRIPT, {"ctl_tokens"}),
+        (SCRIPTS_DIR / "ctl_tokens.py", set()),
+    ):
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        non_stdlib = imported - stdlib - allowed_local
+        assert not non_stdlib, f"{script_path.name} must be 100% stdlib, found: {non_stdlib}"
 
 
 # ---------------------------------------------------------------------------
@@ -1092,7 +1096,7 @@ def test_chapter4_v3_eight_real_scenes_zero_false_positives() -> None:
 
     flagged: dict[str, list[tuple[str, int]]] = {}
     for sp in scene_files:
-        rep = lint_scene.lint_file(sp)
+        rep = lint_scene.lint_file(sp, theme_id="warm_chalkboard")
         assert rep.syntax_error is None, f"{sp}: {rep.syntax_error}"
         legacy_warnings = [
             d for d in rep.diagnostics if d.severity == "WARNING" and d.rule_id != "CTL017"
@@ -1104,5 +1108,6 @@ def test_chapter4_v3_eight_real_scenes_zero_false_positives() -> None:
 
     assert flagged == {
         "scene_02_dictator_and_loop": [("CTL013", 921)],
+        "scene_06_choosing_the_right_metric": [("CTL022", 1)],
         "scene_08_traps_and_synthesis": [("CTL016", 1396)],
     }

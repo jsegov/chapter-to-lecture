@@ -53,18 +53,18 @@ def _encode_png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def _make_obsidian_opaque_plate(width: int = 240, height: int = 180) -> Image.Image:
-    """Create a realistic dark-obsidian opaque plate matching #06090F + _C accents."""
+def _make_chalk_opaque_plate(width: int = 240, height: int = 180) -> Image.Image:
+    """Create a realistic warm_chalkboard opaque plate matching #19231F + pastel chalk accents."""
     arr = np.zeros((height, width, 4), dtype=np.uint8)
-    arr[..., 0] = 6
-    arr[..., 1] = 9
-    arr[..., 2] = 15
+    arr[..., 0] = 25
+    arr[..., 1] = 35
+    arr[..., 2] = 31
     arr[..., 3] = 255
-    # Elevated dark slate block (#161B22)
-    arr[45:135, 55:185, :3] = (22, 27, 34)
-    # Restrained cyan (#58C4DD) and emerald (#83C167) accent strips
-    arr[60:80, 70:120, :3] = (88, 196, 221)
-    arr[95:115, 125:170, :3] = (131, 193, 103)
+    # Elevated matte green-slate block (#25342E)
+    arr[45:135, 55:185, :3] = (37, 52, 46)
+    # Restrained chalk sky blue (#93D2EC) and sage green (#8DD4A0) accent strips
+    arr[60:80, 70:120, :3] = (147, 210, 236)
+    arr[95:115, 125:170, :3] = (141, 212, 160)
     return Image.fromarray(arr, mode="RGBA")
 
 
@@ -72,13 +72,13 @@ def _make_rgba_cutout_plate(
     width: int = 200,
     height: int = 200,
     *,
-    accent_rgb: tuple[int, int, int] = (88, 196, 221),
+    accent_rgb: tuple[int, int, int] = (147, 210, 236),
     box: tuple[int, int, int, int] = (50, 50, 150, 150),
 ) -> Image.Image:
-    """Create a clean centered dark-obsidian + _C accent RGBA cutout."""
+    """Create a clean centered warm_chalkboard matte slate + pastel chalk accent RGBA cutout."""
     arr = np.zeros((height, width, 4), dtype=np.uint8)
     x0, y0, x1, y1 = box
-    arr[y0:y1, x0:x1, :3] = (22, 27, 34)
+    arr[y0:y1, x0:x1, :3] = (37, 52, 46)
     arr[y0:y1, x0:x1, 3] = 255
     # Inner accent core
     ix0, iy0 = x0 + (x1 - x0) // 4, y0 + (y1 - y0) // 4
@@ -88,20 +88,20 @@ def _make_rgba_cutout_plate(
 
 
 def _make_mock_visual_bible(book_dir: Path) -> schemas.BookVisualBible:
-    """Create a valid 4-plate BookVisualBible + style_contact_sheet.png on disk."""
+    """Create a valid V6 4-plate BookVisualBible + style_contact_sheet.png on disk."""
     vb_dir = book_dir / "visual_bible"
     vb_dir.mkdir(parents=True, exist_ok=True)
 
     plate_defs: list[tuple[schemas.VisualBiblePlateId, bool, Image.Image, str]] = [
-        ("ref_world_isometric", False, _make_obsidian_opaque_plate(128, 72), "World anchor"),
+        ("ref_world_campus", False, _make_chalk_opaque_plate(128, 72), "World campus anchor"),
         ("ref_metaphor_object", True, _make_rgba_cutout_plate(96, 96), "Object anchor"),
         (
-            "ref_human_silhouette",
+            "ref_human_cast",
             True,
-            _make_rgba_cutout_plate(96, 72, accent_rgb=(131, 193, 103), box=(24, 16, 72, 56)),
-            "Human silhouettes anchor",
+            _make_rgba_cutout_plate(96, 72, accent_rgb=(141, 212, 160), box=(24, 16, 72, 56)),
+            "Human cast anchor",
         ),
-        ("ref_backdrop_texture", False, _make_obsidian_opaque_plate(128, 72), "Backdrop anchor"),
+        ("ref_backdrop_texture", False, _make_chalk_opaque_plate(128, 72), "Backdrop anchor"),
     ]
     records: dict[schemas.VisualBiblePlateId, schemas.ReferencePlateRecord] = {}
     for pid, is_rgba, im, role in plate_defs:
@@ -118,12 +118,12 @@ def _make_mock_visual_bible(book_dir: Path) -> schemas.BookVisualBible:
         )
 
     sheet_path = vb_dir / "style_contact_sheet.png"
-    _make_obsidian_opaque_plate(192, 108).save(sheet_path, format="PNG")
+    _make_chalk_opaque_plate(192, 108).save(sheet_path, format="PNG")
 
     style_lock = schemas.VisualBibleStyleLock()
-    palette = dict(schemas.OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE)
+    palette = schemas.default_visual_bible_palette("warm_chalkboard")
     bible_sha = schemas.compute_visual_bible_sha256(
-        aesthetic_preset="obsidian_isometric_minimal",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=records,
@@ -131,6 +131,7 @@ def _make_mock_visual_bible(book_dir: Path) -> schemas.BookVisualBible:
     )
     return schemas.BookVisualBible(
         book_id="test_book",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=records,
@@ -232,16 +233,16 @@ class ScriptedMockClient:
 
 
 # ---------------------------------------------------------------------------
-# 1. 5-Stage Deterministic Unification Baker Exact Math Tests (Pure Pillow + NumPy)
+# 1. Dual-Polarity 5-Stage Deterministic Unification Baker Exact Math Tests
 # ---------------------------------------------------------------------------
 
 
-def test_baker_stage1_opaque_black_floor_toe_and_44px_vignette() -> None:
+def test_baker_stage1_opaque_slate_floor_toe_and_36px_vignette() -> None:
     arr = np.zeros((200, 200, 4), dtype=np.uint8)
-    # Interior pure black pixels (< 14) should clamp cleanly to #06090F = (6, 9, 15)
+    # Interior pure black pixels (< 20) should lift cleanly to #19231F = (25, 35, 31)
     arr[..., :3] = (0, 0, 0)
-    # Bright cyan strip reaching the very top-left border so vignette blend is observable
-    arr[0:10, 0:10, :3] = (88, 196, 221)
+    # Bright chalk sky-blue strip reaching the top-left border so vignette feather is observable
+    arr[0:10, 0:10, :3] = (147, 210, 236)
     arr[..., 3] = 128  # Should be forced to 255 in opaque mode
 
     baked, tel = genmedia_assets.postprocess_genmedia_plate(
@@ -249,18 +250,18 @@ def test_baker_stage1_opaque_black_floor_toe_and_44px_vignette() -> None:
         transparent_rgba=False,
         saturation_boost=1.0,
         hue_pull_strength=0.0,
-        vignette_feather_px=44,
+        vignette_feather_px=36,
     )
     out = np.asarray(baked)
 
-    # Interior dark pixel clamped to (6, 9, 15)
-    assert tuple(int(c) for c in out[100, 100, :3]) == (6, 9, 15)
-    # Exact border corner (0, 0) blended to #080C14 = (8, 12, 20)
-    assert tuple(int(c) for c in out[0, 0, :3]) == (8, 12, 20)
+    # Interior dark pixel lifted cleanly to warm_chalkboard matte slate #19231F (25, 35, 31)
+    assert tuple(int(c) for c in out[100, 100, :3]) == (25, 35, 31)
+    # Exact border corner (0, 0) blended to #19231F = (25, 35, 31)
+    assert tuple(int(c) for c in out[0, 0, :3]) == (25, 35, 31)
     # Opaque plate forces full alpha=255 everywhere
     assert int(out[..., 3].min()) == 255
     assert tel.min_alpha == 255
-    assert tel.black_floor_p05 <= 0.045
+    assert 0.05 <= tel.black_floor_p05 <= 0.18
 
 
 def test_baker_stage1_rgba_micro_alpha_fringe_cleanup_and_interior_preservation() -> None:
@@ -271,8 +272,8 @@ def test_baker_stage1_rgba_micro_alpha_fringe_cleanup_and_interior_preservation(
     # Semi-transparent fringe (alpha=14 in [8, 32)) with bright white halo
     arr[20:30, 20:30, :3] = (255, 255, 255)
     arr[20:30, 20:30, 3] = 14
-    # Solid interior dark obsidian block (alpha=255)
-    arr[40:70, 40:70, :3] = (22, 27, 34)
+    # Solid interior matte green-slate block (#25342E, alpha=255)
+    arr[40:70, 40:70, :3] = (37, 52, 46)
     arr[40:70, 40:70, 3] = 255
 
     baked, tel = genmedia_assets.postprocess_genmedia_plate(
@@ -286,19 +287,19 @@ def test_baker_stage1_rgba_micro_alpha_fringe_cleanup_and_interior_preservation(
     # alpha < 8 zeroed AND RGB zeroed to prevent BICUBIC halo bleed
     assert int(out[10, 10, 3]) == 0
     assert tuple(int(c) for c in out[10, 10, :3]) == (0, 0, 0)
-    # Semi-transparent fringe attenuated heavily toward dark matte #080C14
-    assert int(out[25, 25, 0]) < 90
+    # Semi-transparent fringe attenuated heavily toward matte slate #19231F
+    assert int(out[25, 25, 0]) < 95
     assert int(out[25, 25, 3]) == 14
-    # Solid dark interior untouched
-    assert tuple(int(c) for c in out[55, 55, :3]) == (22, 27, 34)
+    # Solid matte slate interior untouched
+    assert tuple(int(c) for c in out[55, 55, :3]) == (37, 52, 46)
     assert int(out[55, 55, 3]) == 255
     assert tel.min_alpha == 0
 
 
 def test_baker_stage2_soft_luminance_ceiling_and_mean_dominance_guard() -> None:
-    # 1) Pure white specular hotspot inside dark obsidian plate -> peak_luma <= 0.86
+    # 1) Pure white hotspot inside matte green-slate plate -> peak_luma <= 0.90
     arr_hot = np.zeros((160, 160, 4), dtype=np.uint8)
-    arr_hot[..., :3] = (10, 14, 20)
+    arr_hot[..., :3] = (25, 35, 31)
     arr_hot[70:90, 70:90, :3] = (255, 255, 255)
     arr_hot[..., 3] = 255
 
@@ -307,9 +308,9 @@ def test_baker_stage2_soft_luminance_ceiling_and_mean_dominance_guard() -> None:
         transparent_rgba=False,
         saturation_boost=1.0,
     )
-    assert tel_hot.post_peak_luma <= 0.86
+    assert tel_hot.post_peak_luma <= 0.90
 
-    # 2) Overly bright mean_luma = 0.55 plate -> compresses cleanly to post_mean_luma <= 0.34
+    # 2) Overly bright mean_luma = 0.55 plate -> compresses cleanly to post_mean_luma in [0.08, 0.45]
     arr_bright = np.full((160, 160, 4), 140, dtype=np.uint8)  # 140/255 = 0.549
     arr_bright[..., 3] = 255
     _, tel_bright = genmedia_assets.postprocess_genmedia_plate(
@@ -319,15 +320,15 @@ def test_baker_stage2_soft_luminance_ceiling_and_mean_dominance_guard() -> None:
         vignette_feather_px=0,
     )
     assert 0.53 <= tel_bright.pre_mean_luma <= 0.57
-    assert tel_bright.post_mean_luma <= 0.34
+    assert 0.08 <= tel_bright.post_mean_luma <= 0.45
 
 
-def test_baker_stage3_chromatic_pull_shifts_offbrand_magenta_leaves_obsidian_untouched() -> None:
+def test_baker_stage3_chromatic_pull_shifts_offbrand_magenta_leaves_slate_untouched() -> None:
     arr = np.zeros((120, 120, 4), dtype=np.uint8)
     arr[..., 3] = 255
-    # Left half: dark neutral obsidian #0D1117
-    arr[:, :60, :3] = (13, 17, 23)
-    # Right half: saturated off-brand magenta (255, 0, 200) -> hue ~313° (nearest _C.PURPLE 281.4°)
+    # Left half: matte green-slate substrate #19231F
+    arr[:, :60, :3] = (25, 35, 31)
+    # Right half: saturated off-brand magenta (255, 0, 200) -> hue ~313 deg (nearest chalk lavender 265.7 deg)
     arr[40:80, 70:110, :3] = (255, 0, 200)
 
     src_rgb = np.array([[[255 / 255.0, 0.0, 200 / 255.0]]], dtype=np.float32)
@@ -343,41 +344,41 @@ def test_baker_stage3_chromatic_pull_shifts_offbrand_magenta_leaves_obsidian_unt
     )
     out = np.asarray(baked)
 
-    # Neutral obsidian #0D1117 stays within +-1 LSB (zero tint!)
-    obs_px = out[60, 30, :3].astype(int)
-    assert np.max(np.abs(obs_px - np.array([13, 17, 23]))) <= 1
+    # Matte green-slate #19231F stays within +-1 LSB (zero chromatic tint!)
+    slate_px = out[60, 30, :3].astype(int)
+    assert np.max(np.abs(slate_px - np.array([25, 35, 31]))) <= 1
 
-    # Off-brand magenta shifts measurably toward purple (281.4°)
+    # Off-brand magenta shifts measurably toward warm_chalkboard lavender (265.7 deg)
     mag_px = out[60, 90, :3].astype(np.float32) / 255.0
     h_after, _, _ = genmedia_assets._rgb_to_hsv(mag_px[None, None, :])
-    dist_before = abs(float(h_before[0, 0]) - 281.4)
-    dist_after = abs(float(h_after[0, 0]) - 281.4)
+    dist_before = abs(float(h_before[0, 0]) - 265.7)
+    dist_after = abs(float(h_after[0, 0]) - 265.7)
     assert dist_after < dist_before - 4.0
 
 
 def test_baker_stage4_dynamic_saturation_precomp_roundtrip_and_noop() -> None:
     arr = np.zeros((100, 100, 4), dtype=np.uint8)
     arr[..., 3] = 255
-    # Pure cyan (#58C4DD) patch on dark obsidian
-    arr[:, :, :3] = (13, 17, 23)
-    arr[25:75, 25:75, :3] = (88, 196, 221)
+    # Chalk sky blue (#93D2EC) patch on matte green-slate (#19231F)
+    arr[:, :, :3] = (25, 35, 31)
+    arr[25:75, 25:75, :3] = (147, 210, 236)
     src = Image.fromarray(arr, mode="RGBA")
 
-    # With saturation_boost=1.30, applying exact 1.30x luminance-preserving boost recovers chroma!
-    baked_130, tel_130 = genmedia_assets.postprocess_genmedia_plate(
+    # With V6 warm_chalkboard saturation_boost=1.04, applying exact 1.04x boost recovers chroma!
+    baked_104, tel_104 = genmedia_assets.postprocess_genmedia_plate(
         src,
         transparent_rgba=True,
-        saturation_boost=1.30,
+        saturation_boost=1.04,
         hue_pull_strength=0.0,
         peak_luma_cap=1.0,
         mean_luma_max=1.0,
     )
-    assert tel_130.saturation_precomp_applied == pytest.approx(1.0 / 1.30, abs=1e-4)
+    assert tel_104.saturation_precomp_applied == pytest.approx(1.0 / 1.04, abs=1e-4)
 
-    px_baked = np.asarray(baked_130)[50, 50, :3].astype(np.float32) / 255.0
+    px_baked = np.asarray(baked_104)[50, 50, :3].astype(np.float32) / 255.0
     y_val = 0.2126 * px_baked[0] + 0.7152 * px_baked[1] + 0.0722 * px_baked[2]
-    px_restored = np.clip(y_val + 1.30 * (px_baked - y_val), 0.0, 1.0)
-    px_orig = np.array([88, 196, 221], dtype=np.float32) / 255.0
+    px_restored = np.clip(y_val + 1.04 * (px_baked - y_val), 0.0, 1.0)
+    px_orig = np.array([147, 210, 236], dtype=np.float32) / 255.0
     assert float(np.max(np.abs(px_restored - px_orig))) <= 0.02
 
     # With saturation_boost=1.0, chroma stays unchanged
@@ -397,17 +398,46 @@ def test_baker_stage4_dynamic_saturation_precomp_roundtrip_and_noop() -> None:
 def test_baker_stage5_tight_alpha_bbox_exact_coordinates() -> None:
     arr = np.zeros((1000, 1000, 4), dtype=np.uint8)
     # Faint alpha=10 dust outside bbox (ignored by alpha >= 16 threshold)
-    arr[10:20, 10:20, :] = (88, 196, 221, 10)
+    arr[10:20, 10:20, :] = (147, 210, 236, 10)
     # Exact centered 200x100 opaque sprite: x in [400, 600), y in [450, 550)
-    arr[450:550, 400:600, :3] = (88, 196, 221)
+    arr[450:550, 400:600, :3] = (147, 210, 236)
     arr[450:550, 400:600, 3] = 255
 
     _, tel = genmedia_assets.postprocess_genmedia_plate(
         Image.fromarray(arr, mode="RGBA"),
         transparent_rgba=True,
-        saturation_boost=1.30,
+        saturation_boost=1.04,
     )
     assert tel.subject_bounds == {"x": 0.4, "y": 0.45, "w": 0.2, "h": 0.1}
+
+
+def test_baker_dual_polarity_light_paper_multiply_normalization() -> None:
+    # Off-white drafting paper with pure-black ink lines -> white-point normalized + #FFFFFF edge + velvety ink floor
+    arr = np.full((180, 240, 4), 240, dtype=np.uint8)
+    arr[..., 3] = 255
+    arr[50:130, 60:180, :3] = (
+        0,
+        0,
+        0,
+    )  # crushed ink block lifts cleanly toward #1A222D (26, 34, 45)
+    arr[65:95, 85:155, :3] = (28, 77, 135)  # blueprint cobalt (#1C4D87)
+
+    baked, tel = genmedia_assets.postprocess_genmedia_plate(
+        Image.fromarray(arr, mode="RGBA"),
+        transparent_rgba=False,
+        theme="engineering_vellum",
+        saturation_boost=1.02,
+    )
+    out = np.asarray(baked)
+    # Outer multiply border fades cleanly to pure #FFFFFF (zero dark vignette!)
+    assert tuple(int(c) for c in out[0, 0, :3]) == (255, 255, 255)
+    # Crushed black interior lifted toward velvety iron-gall ink (#1A222D)
+    assert int(out[55, 65, 2]) >= 35
+    assert 0.62 <= tel.post_mean_luma <= 0.96
+    ok, failed, _ = genmedia_assets.evaluate_baker_telemetry(
+        tel, transparent_rgba=False, theme="engineering_vellum"
+    )
+    assert ok is True, failed
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +446,7 @@ def test_baker_stage5_tight_alpha_bbox_exact_coordinates() -> None:
 
 
 def test_build_nb3_request_kwargs_single_rgba_custom_size_multilayer_and_batch() -> None:
-    ref_blobs = [_encode_png(_make_obsidian_opaque_plate(16, 16)) for _ in range(20)]
+    ref_blobs = [_encode_png(_make_chalk_opaque_plate(16, 16)) for _ in range(20)]
 
     # Single RGBA cutout: caps refs at 14, sets background="transparent", zero banned params
     kw_single = genmedia_assets.build_nb3_request_kwargs(
@@ -490,7 +520,7 @@ def test_build_nb3_request_kwargs_single_rgba_custom_size_multilayer_and_batch()
 
 
 def test_extract_all_image_payloads_steps_and_uri_download() -> None:
-    im0 = _make_obsidian_opaque_plate(48, 36)
+    im0 = _make_chalk_opaque_plate(48, 36)
     im1 = _make_rgba_cutout_plate(48, 36, box=(8, 8, 40, 28))
     b0 = _encode_png(im0)
     b1 = _encode_png(im1)
@@ -543,15 +573,15 @@ def test_render_genmedia_asset_single_rgba_emblem_and_schema_roundtrip(tmp_path:
         asset_id="prism_emblem",
         producer="icon_emblem",
         spec={
-            "prompt": "Minimal obsidian optical prism icon with cyan rim glow",
-            "accent_hexes": ["#58C4DD"],
+            "prompt": "Minimal dry chalk balance scale icon with sky-blue highlights",
+            "accent_hexes": ["#93D2EC"],
         },
         out_dir=out_dir,
         visual_bible=bible,
         book_dir=book_dir,
         workspace_dir=ws_dir,
         spec_hash_short="abcdef0123456789",
-        saturation_boost=1.30,
+        saturation_boost=1.04,
         client=client,
     )
 
@@ -604,13 +634,13 @@ def test_render_genmedia_asset_multilayer_extraction_and_batch_billing(
     out_dir = ws_dir / "04_scenes" / "scene_01_intro" / "assets"
     bible = _make_mock_visual_bible(book_dir)
 
-    layer_imgs = [_make_obsidian_opaque_plate(240, 180)]
+    layer_imgs = [_make_chalk_opaque_plate(240, 180)]
     layer_imgs.append(
-        _make_rgba_cutout_plate(240, 180, accent_rgb=(131, 193, 103), box=(30, 40, 110, 140))
+        _make_rgba_cutout_plate(240, 180, accent_rgb=(141, 212, 160), box=(30, 40, 110, 140))
     )
     if n_layers == 3:
         layer_imgs.append(
-            _make_rgba_cutout_plate(240, 180, accent_rgb=(252, 98, 85), box=(130, 40, 210, 140))
+            _make_rgba_cutout_plate(240, 180, accent_rgb=(250, 169, 155), box=(130, 40, 210, 140))
         )
 
     client = ScriptedMockClient(
@@ -621,7 +651,7 @@ def test_render_genmedia_asset_multilayer_extraction_and_batch_billing(
         asset_id="duplex_cutaway",
         producer="editorial_plate",
         spec={
-            "prompt": "Isometric obsidian duplex architectural cutaway",
+            "prompt": "Warm chalkboard campus architectural cutaway",
             "layers": n_layers,
             "image_size": "2K",
             "aspect_ratio": "4:3",
@@ -682,7 +712,7 @@ def test_gate_b5_ocr_failure_triggers_surgical_retry_with_previous_interaction_i
     out_dir = book_dir / "ch01" / "assets"
     bible = _make_mock_visual_bible(book_dir)
 
-    plate = _make_obsidian_opaque_plate(200, 150)
+    plate = _make_chalk_opaque_plate(200, 150)
     client = ScriptedMockClient(
         interaction_results=[
             _make_interaction_from_images([plate], interaction_id="ix_attempt_0"),
@@ -709,7 +739,7 @@ def test_gate_b5_ocr_failure_triggers_surgical_retry_with_previous_interaction_i
     raw_out = genmedia_assets.render_genmedia_asset(
         asset_id="team_drift",
         producer="editorial_plate",
-        spec={"prompt": "Minimalist obsidian workflow diagram"},
+        spec={"prompt": "Minimalist chalk workflow diagram"},
         out_dir=out_dir,
         visual_bible=bible,
         book_dir=book_dir,
@@ -731,7 +761,7 @@ def test_gate_b5_numpy_telemetry_catches_white_bg_and_short_circuits_vlm(tmp_pat
     bible = _make_mock_visual_bible(book_dir)
 
     white_plate = Image.new("RGBA", (200, 150), (250, 250, 250, 255))
-    good_plate = _make_obsidian_opaque_plate(200, 150)
+    good_plate = _make_chalk_opaque_plate(200, 150)
 
     client = ScriptedMockClient(
         interaction_results=[
@@ -741,9 +771,9 @@ def test_gate_b5_numpy_telemetry_catches_white_bg_and_short_circuits_vlm(tmp_pat
     )
 
     raw_out = genmedia_assets.render_genmedia_asset(
-        asset_id="obsidian_prism",
+        asset_id="chalk_prism",
         producer="editorial_plate",
-        spec={"prompt": "Dark obsidian optical prism"},
+        spec={"prompt": "Matte chalkboard seminar scale"},
         out_dir=out_dir,
         visual_bible=bible,
         book_dir=book_dir,
@@ -755,13 +785,15 @@ def test_gate_b5_numpy_telemetry_catches_white_bg_and_short_circuits_vlm(tmp_pat
     # VLM was SHORT-CIRCUITED on attempt 0 -> only 2 VLM calls total (for attempt 1)!
     assert len(client.vlm_calls) == 2
     assert raw_out["billing"]["genmedia_vlm_qa_calls"] == 2
-    # Retry prompt received the dark-obsidian critique
-    assert "obsidian" in client.interaction_calls[1]["input"][0]["text"].lower()
-    assert "CRITICAL FIX REQUIRED" in client.interaction_calls[1]["input"][0]["text"]
+    # Retry prompt received the warm_chalkboard matte slate critique
+    retry_prompt = client.interaction_calls[1]["input"][0]["text"]
+    assert "warm chalkboard" in retry_prompt.lower()
+    assert "#19231f" in retry_prompt.lower()
+    assert "CRITICAL FIX REQUIRED" in retry_prompt
 
 
 def test_gate_b5_numpy_catches_solid_opaque_and_empty_rgba_bugs() -> None:
-    solid_rgba = Image.new("RGBA", (120, 120), (13, 17, 23, 255))
+    solid_rgba = Image.new("RGBA", (120, 120), (25, 35, 31, 255))
     _, tel_solid = genmedia_assets.postprocess_genmedia_plate(solid_rgba, transparent_rgba=True)
     ok_solid, failed_solid, _ = genmedia_assets.evaluate_baker_telemetry(
         tel_solid, transparent_rgba=True
@@ -784,7 +816,7 @@ def test_gate_b5_exhaustion_writes_clean_fallback_without_raising(tmp_path: Path
     out_dir = ws_dir / "04_scenes" / "scene_01_intro" / "assets"
     bible = _make_mock_visual_bible(book_dir)
 
-    plate = _make_obsidian_opaque_plate(200, 150)
+    plate = _make_chalk_opaque_plate(200, 150)
     client = ScriptedMockClient(
         interaction_results=[
             _make_interaction_from_images([plate], interaction_id=f"ix_{i}") for i in range(3)
@@ -796,7 +828,7 @@ def test_gate_b5_exhaustion_writes_clean_fallback_without_raising(tmp_path: Path
             "ocr": {"has_text": False, "detected_tokens": []},
             "cohesion": {
                 "cohesion_score": 3.2,
-                "bas_obsidian_palette_match": False,
+                "bas_theme_palette_match": False,
                 "critique": "Too glossy and bright.",
             },
         }
@@ -886,7 +918,7 @@ def test_multilayer_under_delivery_retries_and_succeeds(tmp_path: Path) -> None:
     out_dir = book_dir / "ch01" / "assets"
     bible = _make_mock_visual_bible(book_dir)
 
-    l0 = _make_obsidian_opaque_plate(200, 150)
+    l0 = _make_chalk_opaque_plate(200, 150)
     l1 = _make_rgba_cutout_plate(200, 150, box=(40, 30, 160, 120))
 
     client = ScriptedMockClient(
@@ -901,7 +933,7 @@ def test_multilayer_under_delivery_retries_and_succeeds(tmp_path: Path) -> None:
     raw_out = genmedia_assets.render_genmedia_asset(
         asset_id="prism_split",
         producer="editorial_plate",
-        spec={"prompt": "Split obsidian prism", "layers": 2},
+        spec={"prompt": "Split warm chalkboard scale", "layers": 2},
         out_dir=out_dir,
         visual_bible=bible,
         book_dir=book_dir,
@@ -923,7 +955,7 @@ def test_safety_filter_rewrite_and_skip_vlm_qa_and_secret_redaction(
     bible = _make_mock_visual_bible(book_dir)
 
     # 1) Safety filter triggers 1 clinical geometric rewrite inside attempt 0 + skip_vlm_qa=True
-    plate = _make_obsidian_opaque_plate(200, 150)
+    plate = _make_chalk_opaque_plate(200, 150)
     client_safety = ScriptedMockClient(
         interaction_results=[
             RuntimeError("Blocked by safety content_filter"),
@@ -982,7 +1014,7 @@ def test_render_genmedia_asset_custom_1920x1080_and_2k_billing(tmp_path: Path) -
     out_dir = book_dir / "ch01" / "assets"
     bible = _make_mock_visual_bible(book_dir)
 
-    plate = _make_obsidian_opaque_plate(320, 180)
+    plate = _make_chalk_opaque_plate(320, 180)
     client = ScriptedMockClient(
         interaction_results=[_make_interaction_from_images([plate], interaction_id="ix_custom")],
     )
@@ -990,7 +1022,7 @@ def test_render_genmedia_asset_custom_1920x1080_and_2k_billing(tmp_path: Path) -
     raw_out = genmedia_assets.render_genmedia_asset(
         asset_id="hero_16x9",
         producer="editorial_plate",
-        spec={"prompt": "Widescreen dark obsidian diorama", "custom_size": "1920x1080"},
+        spec={"prompt": "Widescreen warm chalkboard diorama", "custom_size": "1920x1080"},
         out_dir=out_dir,
         visual_bible=bible,
         book_dir=book_dir,
@@ -1019,7 +1051,7 @@ def test_transport_retry_429_succeeds_while_400_fails_fast(tmp_path: Path) -> No
         status_code = 429
 
     sleeps: list[float] = []
-    plate = _make_obsidian_opaque_plate(200, 150)
+    plate = _make_chalk_opaque_plate(200, 150)
     client = ScriptedMockClient(
         interaction_results=[
             _Http429("Rate limited"),
@@ -1029,7 +1061,7 @@ def test_transport_retry_429_succeeds_while_400_fails_fast(tmp_path: Path) -> No
     raw_out = genmedia_assets.render_genmedia_asset(
         asset_id="retry_429",
         producer="editorial_plate",
-        spec={"prompt": "Obsidian calibration dial"},
+        spec={"prompt": "Chalkboard calibration dial"},
         out_dir=out_dir,
         visual_bible=bible,
         book_dir=book_dir,

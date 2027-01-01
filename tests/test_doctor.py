@@ -641,7 +641,7 @@ def test_bundled_v4_assets_passes_on_real_repo() -> None:
     res = doctor.check_bundled_v4_assets(plugin_root=REPO_ROOT)
     assert res.status == "pass", res.detail
     assert res.id == "bundled_v4_assets"
-    assert "4 obsidian 1920x1080 backdrops" in res.detail
+    assert "12 themed 1920x1080 backdrops (3 themes x 4 moods)" in res.detail
     assert "96 Lucide ISC icons" in res.detail
     assert "8 48kHz mono 16-bit SFX WAVs" in res.detail
     assert "2 motion templates (__ctlSetTime)" in res.detail
@@ -652,15 +652,15 @@ def test_bundled_v4_assets_detects_corrupted_and_wrong_dimension_png(tmp_path: P
     assert doctor.check_bundled_v4_assets(plugin_root=tmp_path).status == "pass"
 
     bg_dir = tmp_path / "assets" / "backgrounds"
-    _write_minimal_png_header(bg_dir / "obsidian_curiosity.png", 640, 360)
-    (bg_dir / "obsidian_build.png").write_bytes(b"not-a-valid-png-header")
-    (bg_dir / "obsidian_resolution.png").unlink()
+    _write_minimal_png_header(bg_dir / "warm_chalkboard_curiosity.png", 640, 360)
+    (bg_dir / "warm_chalkboard_build.png").write_bytes(b"not-a-valid-png-header")
+    (bg_dir / "warm_chalkboard_resolution.png").unlink()
 
     res = doctor.check_bundled_v4_assets(plugin_root=tmp_path)
     assert res.status == "fail"
-    assert "obsidian_curiosity.png: 640x360 != 1920x1080" in res.detail
-    assert "obsidian_build.png: invalid PNG/IHDR header" in res.detail
-    assert "missing backdrop obsidian_resolution.png" in res.detail
+    assert "warm_chalkboard_curiosity.png: 640x360 != 1920x1080" in res.detail
+    assert "warm_chalkboard_build.png: invalid PNG/IHDR header" in res.detail
+    assert "missing backdrop warm_chalkboard_resolution.png" in res.detail
 
 
 def test_bundled_v4_assets_detects_missing_and_invalid_wav(tmp_path: Path) -> None:
@@ -777,11 +777,18 @@ def _populate_valid_v5_webscene_assets(root: Path, *, include_templates: bool = 
     assets_dir.mkdir(parents=True, exist_ok=True)
 
     tokens = {
-        "schema_version": "1.0",
-        "surfaces": {"obsidian_void": "#06090F", "card_bg": "#0D1117", "dark_ink": "#010101"},
-        "palette": {"BLUE": "#58C4DD", "WHITE": "#FFFFFF"},
+        "schema_version": "2.0",
+        "theme_id": "warm_chalkboard",
+        "polarity": "dark_matte",
+        "surfaces": {
+            "canvas_bg": "#19231F",
+            "card_bg": "#202D28",
+            "dark_ink": "#010101",
+        },
+        "palette": {"BLUE": "#93D2EC", "WHITE": "#FFFFFF"},
         "typography": {
-            "serif": "CMU Serif",
+            "display": "Source Serif 4",
+            "serif": "Source Serif 4",
             "sans": "Inter",
             "mono": "JetBrainsMonoNL",
             "min_body_px_1080p": 24,
@@ -876,7 +883,7 @@ def test_bundled_v5_webscene_assets_passes_on_real_repo() -> None:
     res = doctor.check_bundled_v5_webscene_assets(plugin_root=REPO_ROOT)
     assert res.status == "pass", res.detail
     assert res.id == "bundled_v5_webscene_assets"
-    assert "ctl_tokens.json" in res.detail
+    assert "ctl_tokens.json v2.0" in res.detail
     assert "MIT/ISC vendor files" in res.detail
     assert "web_lecture_kit.js" in res.detail
     assert f"{len(doctor.REQUIRED_V5_WEBSCENE_TEMPLATES)} web_scenes templates" in res.detail
@@ -910,7 +917,7 @@ def test_bundled_v5_webscene_assets_detects_bad_tokens_and_disallowed_license(
     assets_dir = tmp_path / "skills" / "chapter-to-lecture" / "assets"
 
     tokens = json.loads((assets_dir / "ctl_tokens.json").read_text(encoding="utf-8"))
-    tokens["surfaces"]["obsidian_void"] = "#FFFFFF"
+    tokens["surfaces"]["canvas_bg"] = "#FFFFFF"
     tokens["safe_zones_1080p"]["caption_safe_y_px"] = 999
     (assets_dir / "ctl_tokens.json").write_text(json.dumps(tokens), encoding="utf-8")
 
@@ -921,7 +928,7 @@ def test_bundled_v5_webscene_assets_detects_bad_tokens_and_disallowed_license(
 
     res = doctor.check_bundled_v5_webscene_assets(plugin_root=tmp_path)
     assert res.status == "fail"
-    assert "obsidian_void != '#06090F'" in res.detail
+    assert "surfaces.canvas_bg='#FFFFFF' != '#19231F'" in res.detail
     assert "caption_safe_y_px=999 != 925" in res.detail
     assert "AGPL-3.0" in res.detail
 
@@ -1054,3 +1061,60 @@ def test_bundled_v5_webscene_assets_verifies_phase2_templates(tmp_path: Path) ->
     assert fail_res.status == "fail"
     assert "missing web_scenes template world_map_flyin.html" in fail_res.detail
     assert "missing web_scenes template normal_relight_stage.html" in fail_res.detail
+
+
+def test_bundled_fonts_rejects_fvar_variable_font(tmp_path: Path) -> None:
+    """Pure-stdlib SFNT check in check_bundled_fonts rejects any variable .ttf carrying fvar."""
+    fonts_dir = tmp_path / "assets" / "fonts"
+    fonts_dir.mkdir(parents=True)
+
+    def _sfnt(tags: tuple[bytes, ...]) -> bytes:
+        hdr = struct.pack(">IHHHH", 0x00010000, len(tags), 0, 0, 0)
+        recs = bytearray()
+        off = 12 + len(tags) * 16
+        for tag in tags:
+            recs.extend(struct.pack(">4sIII", tag, 0, off, 4))
+            off += 4
+        return hdr + bytes(recs) + b"\x00\x00\x00\x00" * len(tags)
+
+    static_bytes = _sfnt((b"head", b"glyf"))
+    for fname in doctor.REQUIRED_FONTS:
+        (fonts_dir / fname).write_bytes(static_bytes)
+    for ofl in doctor.REQUIRED_OFL_FILES:
+        (fonts_dir / ofl).write_text("SIL OPEN FONT LICENSE Version 1.1\n", encoding="utf-8")
+
+    ok_res = doctor.check_bundled_fonts(plugin_root=tmp_path)
+    assert ok_res.status == "pass", ok_res.detail
+    assert "25 static .ttf fonts" in ok_res.detail
+
+    # Overwrite one bundled font with a synthetic variable font (`fvar` table)
+    (fonts_dir / "Inter-Black.ttf").write_bytes(_sfnt((b"head", b"fvar", b"glyf")))
+    fail_res = doctor.check_bundled_fonts(plugin_root=tmp_path)
+    assert fail_res.status == "fail"
+    assert "fvar" in fail_res.detail
+    assert "Inter-Black.ttf" in fail_res.detail
+
+
+def test_bundled_v6_themes_passes_and_detects_corrupt_manifest(tmp_path: Path) -> None:
+    """check_bundled_v6_themes validates all 3 bundled JSONs, photometry, bloom=False, and v2.0 sync."""
+    ok_res = doctor.check_bundled_v6_themes(plugin_root=REPO_ROOT)
+    assert ok_res.status == "pass", ok_res.detail
+    assert ok_res.id == "bundled_v6_themes"
+
+    # Copy valid themes + ctl_tokens.json into tmp_path, then corrupt bloom & add legacy manifest
+    src_assets = REPO_ROOT / "skills" / "chapter-to-lecture" / "assets"
+    dst_assets = tmp_path / "skills" / "chapter-to-lecture" / "assets"
+    (dst_assets / "themes").mkdir(parents=True)
+    for tf in (src_assets / "themes").glob("*.json"):
+        (dst_assets / "themes" / tf.name).write_bytes(tf.read_bytes())
+    (dst_assets / "ctl_tokens.json").write_bytes((src_assets / "ctl_tokens.json").read_bytes())
+    assert doctor.check_bundled_v6_themes(plugin_root=tmp_path).status == "pass"
+
+    chalk_path = dst_assets / "themes" / "warm_chalkboard.json"
+    chalk = json.loads(chalk_path.read_text(encoding="utf-8"))
+    chalk["postprod"]["enable_bloom"] = True
+    chalk_path.write_text(json.dumps(chalk), encoding="utf-8")
+
+    bad_res = doctor.check_bundled_v6_themes(plugin_root=tmp_path)
+    assert bad_res.status == "fail"
+    assert "enable_bloom" in bad_res.detail

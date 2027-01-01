@@ -1,4 +1,4 @@
-"""Offline integration tests for V5 Phase 2 Wave 3-A pipeline wiring.
+"""Offline integration tests for V5 Phase 2 Wave 3-A pipeline wiring (V6 3-Theme calibrated).
 
 Covers (100% offline, zero GEMINI_API_KEY, zero scipy):
   1. ``render_assets.py``:
@@ -8,13 +8,13 @@ Covers (100% offline, zero GEMINI_API_KEY, zero scipy):
      - ``omni_video`` producer dispatch (offline fallback + mocked live with ``strip_audio=False``
        extracting ``<asset_id>_ambient.wav`` while keeping slot MP4 silent ``-an``) & frame SHA caching.
      - ``normal_relight`` producer & ``render_normal_relight_clip()`` (30fps H.264 bt709 MP4,
-       ``ambient >= 0.78``, ``peak <= 0.86``) + hard ``abs(depth_parallax_px) <= 6`` rejection across specs.
+       ``ambient >= 0.84``, ``peak <= 0.90``) + hard ``abs(depth_parallax_px) <= 6`` rejection across specs.
   2. ``render_scene.py``:
      - ``experiment_refs.json`` unlink pre-render + N4 cache hit + auto-invalidation when disk
-       experiment artifact changes + bit-identical V1-V5.1 N4 hash when Phase 2 features inactive.
+       experiment artifact changes + deterministic V6 N4 hash when Phase 2 features inactive.
      - Real FFmpeg Step-4 ``book_unifier.cube`` 3D LUT (``lut3d`` black-floor lift ``[4,10,13]`` ->
-       obsidian ``[6,9,15]`` & ``<= 0.86`` peak luma) + graceful ``lutrgb`` fallback when ``lut3d``
-       absent + BT.709 stream parity & ``has_audio == False``.
+       ``warm_chalkboard`` ``#19231F`` ``[25,35,31]`` & ``<= 0.90`` peak luma) + graceful ``lutrgb``
+       fallback when ``lut3d`` absent + BT.709 stream parity & ``has_audio == False``.
   3. ``assemble.py``:
      - ``sfx_events.json`` ``ambient_clips[]`` 24-bit WAV mixing in silent pockets with multi-scene
        global offset + forced suppression & warning on ``> 0.05s`` spoken-narration overlap +
@@ -42,6 +42,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import assemble
+import ctl_tokens
 import genmedia_assets
 import render_assets as ra
 import render_scene as rs
@@ -511,7 +512,7 @@ def test_omni_video_dispatch_fallback_strip_audio_and_frame_hash(tmp_path: Path)
             "last_frame_asset": "plate_b",
             "duration_s": 3.0,
             "resolution": "720p",
-            "prompt": "Smooth obsidian isometric morph.",
+            "prompt": "Smooth warm chalkboard campus morph.",
         },
     }
 
@@ -577,7 +578,7 @@ def test_omni_video_dispatch_fallback_strip_audio_and_frame_hash(tmp_path: Path)
             "duration_s": 3.0,
             "resolution": "720p",
             "strip_audio": False,
-            "prompt": "Subtle dolly push across dark obsidian hall.",
+            "prompt": "Subtle studio dolly push across warm chalkboard hall.",
         },
     }
     rec_live, man_live, cached_live = ra.compile_asset(
@@ -603,14 +604,14 @@ def test_omni_video_dispatch_fallback_strip_audio_and_frame_hash(tmp_path: Path)
 
 
 def test_normal_relight_clip_and_depth_parallax_hard_guard(tmp_path: Path) -> None:
-    """Verify normal_relight MP4 rendering (bt709, ambient>=0.78, peak<=0.86) and >6px hard ban."""
+    """Verify normal_relight MP4 rendering (bt709, ambient>=0.84, peak<=0.90) and >6px hard ban."""
     ws = tmp_path / "ws_relight"
     assets_dir = ws / "04_scenes" / "scene_03_relight" / "assets"
     assets_dir.mkdir(parents=True)
 
-    # Create dark obsidian + bright highlight base plate + smooth normal map
-    base_arr = np.full((90, 160, 3), (18, 28, 42), dtype=np.uint8)
-    base_arr[20:70, 50:110] = (240, 245, 250)  # bright region to test <=0.86 peak cap
+    # Create matte green-slate (#19231F) + bright highlight base plate + smooth normal map
+    base_arr = np.full((90, 160, 3), (25, 35, 31), dtype=np.uint8)
+    base_arr[20:70, 50:110] = (245, 245, 245)  # bright region to test <=0.90 peak cap
     base_p = assets_dir / "hero_plate.png"
     Image.fromarray(base_arr, mode="RGB").save(base_p)
     norm_p = _write_normal_map_png(assets_dir / "hero_plate_normals.png", size=(160, 90))
@@ -650,8 +651,8 @@ def test_normal_relight_clip_and_depth_parallax_hard_guard(tmp_path: Path) -> No
             "base_plate_asset": "hero_plate",
             "duration_s": 0.6,
             "fps": 30,
-            "ambient": 0.40,  # deliberately below 0.78 -> must clamp >= 0.78!
-            "peak_luma_cap": 0.95,  # deliberately above 0.86 -> must clamp <= 0.86!
+            "ambient": 0.40,  # deliberately below 0.84 -> must clamp >= 0.84!
+            "peak_luma_cap": 0.96,  # deliberately above 0.90 -> must clamp <= 0.90!
             "depth_parallax_px": 4.0,
         },
     }
@@ -671,12 +672,12 @@ def test_normal_relight_clip_and_depth_parallax_hard_guard(tmp_path: Path) -> No
     assert abs(stream.fps - 30.0) < 0.1
     assert stream.frame_count == 18
 
-    # Check rendered keyframe obeys ambient >= 0.78 (no dark crush) AND peak luma <= 0.86!
+    # Check rendered keyframe obeys ambient >= 0.84 (no dark crush) AND peak luma <= 0.90!
     kf_rgb = np.asarray(Image.open(kf_path).convert("RGB"), dtype=np.float32) / 255.0
     luma = 0.2126 * kf_rgb[..., 0] + 0.7152 * kf_rgb[..., 1] + 0.0722 * kf_rgb[..., 2]
-    assert float(luma.max()) <= 0.865
-    # Corner dark pixel started at (18, 28, 42); with ambient >= 0.78, R >= 18*0.78 ~= 14
-    assert float(kf_rgb[5, 5, 0] * 255.0) >= 13.0
+    assert float(luma.max()) <= 0.905
+    # Corner dark pixel started at (25, 35, 31); with ambient >= 0.84, R >= 25*0.84 = 21.0
+    assert float(kf_rgb[5, 5, 0] * 255.0) >= 20.0
 
     # Cache hit on identical second compile, cache miss when normal map changes
     _rec2, _man2, cached2 = ra.compile_asset(relight_spec, assets_dir=assets_dir, workspace_dir=ws)
@@ -695,7 +696,7 @@ def test_normal_relight_clip_and_depth_parallax_hard_guard(tmp_path: Path) -> No
 def test_render_scene_experiment_refs_n4_invalidation_and_legacy_hash_parity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify experiment_refs.json unlinking, cache hit, disk-change invalidation & legacy parity."""
+    """Verify experiment_refs.json unlinking, cache hit, disk-change invalidation & V6 N4 parity."""
     ws = tmp_path / "ws_n4"
     scene_id = "scene_01_exp"
     scene_dir = ws / "04_scenes" / scene_id
@@ -730,7 +731,7 @@ def test_render_scene_experiment_refs_n4_invalidation_and_legacy_hash_parity(
     )
 
     art1 = _create_frozen_experiment(ws, "ch4_sim", kappa_val=0.71)
-    sample_png = _write_solid_png(tmp_path / "raw_frame.png", (10, 14, 22), size=(320, 180))
+    sample_png = _write_solid_png(tmp_path / "raw_frame.png", (25, 35, 31), size=(320, 180))
 
     render_calls: list[dict[str, Any]] = []
     emit_exp_refs = {"active": False, "art": art1}
@@ -775,7 +776,7 @@ def test_render_scene_experiment_refs_n4_invalidation_and_legacy_hash_parity(
     real_subprocess_run = subprocess.run
     monkeypatch.setattr(rs.subprocess, "run", _fake_subprocess_run)
 
-    # 1. Legacy scene WITHOUT experiment_refs.json -> bit-identical legacy N4 hash!
+    # 1. Scene WITHOUT experiment_refs.json -> exact V6 warm_chalkboard N4 hash!
     r_leg = rs.render_single_scene(
         str(ws), scene_id, quality="draft", skip_qa_sheet=True, ensure_assets=False
     )
@@ -792,12 +793,13 @@ def test_render_scene_experiment_refs_n4_invalidation_and_legacy_hash_parity(
         fps=15,
         resolution=(854, 480),
         math_engine="typst",
-        saturation_boost=1.30,
+        saturation_boost=1.04,
         quality="draft_480p15",
         enable_ambient_canvas=True,
         enable_bloom=False,
-        scene_edge_fade_s=(0.30, 0.30),
+        scene_edge_fade_s=(0.25, 0.25),
         video_overlays_sha256=None,
+        theme_sha256=ctl_tokens.theme_sha256("warm_chalkboard"),
     )
     assert r_leg["render_meta"]["render_input_hash"] == expected_legacy_hash
 
@@ -840,7 +842,7 @@ def test_render_scene_experiment_refs_n4_invalidation_and_legacy_hash_parity(
 def test_step4_book_lut3d_real_ffmpeg_and_lutrgb_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Real FFmpeg Step-4 test: lut3d lifts [4,10,13] -> obsidian, caps luma <=0.86, lutrgb fallback."""
+    """Real FFmpeg Step-4 test: lut3d lifts [4,10,13] -> #19231F [25,35,31], caps luma <=0.90, lutrgb fallback."""
     book_dir = tmp_path / "book_root"
     ws = book_dir / "ch04"
     scene_dir = ws / "04_scenes" / "scene_01_lut"
@@ -851,8 +853,8 @@ def test_step4_book_lut3d_real_ffmpeg_and_lutrgb_fallback(
     genmedia_assets.compile_book_unifier_cube(cube_path)
     assert rs.resolve_book_unifier_cube(ws) == cube_path
 
-    # Build synthetic raw Manim MP4 (obsidian) and overlay MP4 (left [4,10,13], right [255,255,255])
-    raw_img = _write_solid_png(tmp_path / "raw_canvas.png", (6, 9, 15), size=(160, 90))
+    # Build synthetic raw Manim MP4 (matte green-slate #19231F) and overlay MP4 (left [4,10,13], right [255,255,255])
+    raw_img = _write_solid_png(tmp_path / "raw_canvas.png", (25, 35, 31), size=(160, 90))
     raw_mp4 = _make_bt709_mp4_from_image(raw_img, tmp_path / "raw.mp4", duration_s=1.0, fps=30)
 
     ov_arr = np.zeros((90, 160, 3), dtype=np.uint8)
@@ -890,12 +892,12 @@ def test_step4_book_lut3d_real_ffmpeg_and_lutrgb_fallback(
     final_profile["height"] = 90
     final_profile["ffmpeg_preset"] = "ultrafast"
 
-    # 1. Verify build_step4_filtergraph places lut3d right after fps=30 and before setpts/format=rgba
+    # 1. Verify build_step4_filtergraph places lut3d right after fps=30 and before setpts/format=rgba (bloom OFF)
     raw_spec = rs.probe_video_stream(raw_mp4)
     _, fc_lut3d = rs.build_step4_filtergraph(
         raw_spec=raw_spec,
         profile=final_profile,
-        saturation=1.30,
+        saturation=1.04,
         enable_bloom=False,
         edge_fade_in_s=0.0,
         edge_fade_out_s=0.0,
@@ -905,6 +907,8 @@ def test_step4_book_lut3d_real_ffmpeg_and_lutrgb_fallback(
     )
     assert "fps=30,lut3d=file='" in fc_lut3d
     assert ":interp=tetrahedral,setpts=" in fc_lut3d
+    assert "gblur" not in fc_lut3d
+    assert "eq=saturation=1.04" in fc_lut3d
     assert "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv" in fc_lut3d
 
     # Non-LUT overlay (apply_book_lut=False) must NOT receive lut3d
@@ -912,7 +916,7 @@ def test_step4_book_lut3d_real_ffmpeg_and_lutrgb_fallback(
     _, fc_nolut = rs.build_step4_filtergraph(
         raw_spec=raw_spec,
         profile=final_profile,
-        saturation=1.30,
+        saturation=1.04,
         enable_bloom=False,
         edge_fade_in_s=0.0,
         edge_fade_out_s=0.0,
@@ -929,7 +933,7 @@ def test_step4_book_lut3d_real_ffmpeg_and_lutrgb_fallback(
         raw_mp4,
         out_lut3d,
         profile=final_profile,
-        saturation=1.30,
+        saturation=1.04,
         enable_bloom=False,
         edge_fade_in_s=0.0,
         edge_fade_out_s=0.0,
@@ -963,11 +967,11 @@ def test_step4_book_lut3d_real_ffmpeg_and_lutrgb_fallback(
     left_rgb = arr3d[45, 40].astype(int)
     right_rgb = arr3d[45, 120].astype(float)
     right_luma = (0.2126 * right_rgb[0] + 0.7152 * right_rgb[1] + 0.0722 * right_rgb[2]) / 255.0
-    # [4, 10, 13] lifted toward obsidian [6, 9, 15] within H.264 4:2:0 tolerance (<= 2 RGB)
-    assert abs(int(left_rgb[0]) - 6) <= 2, f"R floor drift: {left_rgb}"
-    assert abs(int(left_rgb[1]) - 9) <= 2, f"G floor drift: {left_rgb}"
-    assert abs(int(left_rgb[2]) - 15) <= 2, f"B floor drift: {left_rgb}"
-    assert right_luma <= 0.86, f"lut3d peak luma {right_luma:.4f} exceeded 0.86"
+    # [4, 10, 13] lifted toward warm_chalkboard #19231F [25, 35, 31] within H.264 4:2:0 tolerance (<= 3 RGB)
+    assert abs(int(left_rgb[0]) - 25) <= 3, f"R floor drift: {left_rgb}"
+    assert abs(int(left_rgb[1]) - 35) <= 3, f"G floor drift: {left_rgb}"
+    assert abs(int(left_rgb[2]) - 31) <= 3, f"B floor drift: {left_rgb}"
+    assert right_luma <= 0.905, f"lut3d peak luma {right_luma:.4f} exceeded 0.90"
 
     # 3. Simulate missing lut3d filter -> non-fatal warning + clean lutrgb fallback!
     monkeypatch.setattr(rs, "ffmpeg_has_filter", lambda name, **kw: name != "lut3d")
@@ -977,7 +981,7 @@ def test_step4_book_lut3d_real_ffmpeg_and_lutrgb_fallback(
         raw_mp4,
         out_fb,
         profile=final_profile,
-        saturation=1.30,
+        saturation=1.04,
         enable_bloom=False,
         edge_fade_in_s=0.0,
         edge_fade_out_s=0.0,
@@ -1012,10 +1016,10 @@ def test_step4_book_lut3d_real_ffmpeg_and_lutrgb_fallback(
     fb_left = arr_fb[45, 40].astype(int)
     fb_right = arr_fb[45, 120].astype(float)
     fb_luma = (0.2126 * fb_right[0] + 0.7152 * fb_right[1] + 0.0722 * fb_right[2]) / 255.0
-    assert abs(int(fb_left[0]) - 6) <= 2, f"lutrgb R floor drift: {fb_left}"
-    assert abs(int(fb_left[1]) - 9) <= 2, f"lutrgb G floor drift: {fb_left}"
-    assert abs(int(fb_left[2]) - 15) <= 2, f"lutrgb B floor drift: {fb_left}"
-    assert fb_luma <= 0.865, f"lutrgb peak luma {fb_luma:.4f} exceeded 0.86"
+    assert abs(int(fb_left[0]) - 25) <= 3, f"lutrgb R floor drift: {fb_left}"
+    assert abs(int(fb_left[1]) - 35) <= 3, f"lutrgb G floor drift: {fb_left}"
+    assert abs(int(fb_left[2]) - 31) <= 3, f"lutrgb B floor drift: {fb_left}"
+    assert fb_luma <= 0.908, f"lutrgb peak luma {fb_luma:.4f} exceeded 0.90"
 
 
 # ---------------------------------------------------------------------------
@@ -1289,7 +1293,7 @@ def test_assemble_legacy_input_hash_parity_without_ambient_clips(tmp_path: Path)
     tl = _make_two_scene_timeline_for_ambient(ws, fps=30)
 
     # Create stub scene MP4s & final output MP4 + project.json
-    sample_png = _write_solid_png(tmp_path / "stub.png", (6, 9, 15), size=(64, 64))
+    sample_png = _write_solid_png(tmp_path / "stub.png", (25, 35, 31), size=(64, 64))
     for sc in tl.scenes:
         _make_bt709_mp4_from_image(sample_png, sc.video_probe.path, duration_s=0.2, fps=30)
     out_mp4 = _make_bt709_mp4_from_image(
@@ -1416,7 +1420,7 @@ def test_render_scene_book_lut_sha256_n4_cache_reactivity(
     scene_dir.mkdir(parents=True)
 
     cube_path = book_dir / "visual_bible" / "book_unifier.cube"
-    genmedia_assets.compile_book_unifier_cube(cube_path, black_floor_rgb=(6, 9, 15))
+    genmedia_assets.compile_book_unifier_cube(cube_path, black_floor_rgb=(25, 35, 31))
 
     _write_scene_audio_manifest(
         ws,
@@ -1445,7 +1449,7 @@ def test_render_scene_book_lut_sha256_n4_cache_reactivity(
         encoding="utf-8",
     )
 
-    sample_png = _write_solid_png(tmp_path / "lut_raw.png", (6, 9, 15), size=(160, 90))
+    sample_png = _write_solid_png(tmp_path / "lut_raw.png", (25, 35, 31), size=(160, 90))
     ov_mp4 = _make_bt709_mp4_from_image(
         sample_png, scene_dir / "assets" / "omni_ov.mp4", duration_s=0.5, fps=30
     )
@@ -1522,8 +1526,8 @@ def test_render_scene_book_lut_sha256_n4_cache_reactivity(
     assert res2["ok"] is True and res2["cached"] is True
     assert len(calls) == 1
 
-    # Re-compiling book_unifier.cube with a different black floor invalidates cached scene!
-    genmedia_assets.compile_book_unifier_cube(cube_path, black_floor_rgb=(9, 12, 19))
+    # Re-compiling book_unifier.cube with a different slate floor invalidates cached scene!
+    genmedia_assets.compile_book_unifier_cube(cube_path, black_floor_rgb=(30, 40, 36))
     res3 = rs.render_single_scene(
         str(ws), scene_id, quality="final", skip_qa_sheet=True, ensure_assets=False
     )

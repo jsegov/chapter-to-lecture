@@ -154,14 +154,14 @@ def make_book_memory_dict() -> dict[str, Any]:
         },
         "global_symbol_color_ledger": {
             "P_o": {
-                "hex": "#83C167",
+                "hex": "#8DD4A0",
                 "color_name": "GREEN",
                 "meaning": "Observed agreement",
                 "spoken_as": "P observed",
                 "first_chapter": "ch02_agreement",
             },
             "\\kappa": {
-                "hex": "#FFFF00",
+                "hex": "#F2CF6D",
                 "color_name": "YELLOW",
                 "meaning": "Chance-corrected agreement",
                 "spoken_as": "kappa",
@@ -406,13 +406,13 @@ def make_storyboard_dict() -> dict[str, Any]:
         },
         "symbol_palette": {
             "P_o": {
-                "hex": "#83C167",
+                "hex": "#8DD4A0",
                 "color_name": "GREEN",
                 "meaning": "Observed agreement",
                 "spoken_as": "P observed",
             },
             "P_e": {
-                "hex": "#58C4DD",
+                "hex": "#93D2EC",
                 "color_name": "BLUE",
                 "meaning": "Chance agreement",
                 "spoken_as": "P expected",
@@ -670,27 +670,31 @@ ALL_MODEL_CASES = [
 # ---------------------------------------------------------------------------
 
 
-def test_canonical_3b1b_palette_locked_tokens() -> None:
-    expected = {
-        "BLACK": "#000000",
+def test_canonical_theme_palette_locked_tokens() -> None:
+    chalk = schemas.canonical_theme_palette("warm_chalkboard")
+    expected_subset = {
+        "CANVAS_BG": "#19231F",
         "DARK_INK": "#010101",
-        "CARD_BG": "#0D1117",
-        "CARD_BG_ELEVATED": "#161B22",
-        "CARD_BORDER": "#30363D",
-        "BLUE": "#58C4DD",
-        "YELLOW": "#FFFF00",
-        "TEAL": "#5CD0B3",
-        "GREEN": "#83C167",
-        "RED": "#FC6255",
-        "ORANGE": "#FF862F",
-        "PURPLE": "#9A72AC",
+        "CARD_BG": "#202D28",
+        "CARD_BG_ELEVATED": "#25342E",
+        "CARD_BORDER": "#465C52",
+        "BLUE": "#93D2EC",
+        "YELLOW": "#F2CF6D",
+        "TEAL": "#7AD8C5",
+        "GREEN": "#8DD4A0",
+        "RED": "#FAA99B",
+        "ORANGE": "#F5B878",
+        "PURPLE": "#CBB3EB",
         "WHITE": "#FFFFFF",
-        "GREY_B": "#BBBBBB",
-        "GREY_D": "#444444",
+        "GREY_B": "#BCC2B7",
+        "GREY_D": "#465C52",
     }
-    assert schemas.CANONICAL_3B1B_PALETTE == expected
-    assert "GREY_LIGHT" not in schemas.CANONICAL_3B1B_PALETTE
-    assert "GREY_DIM" not in schemas.CANONICAL_3B1B_PALETTE
+    for key, val in expected_subset.items():
+        assert chalk[key] == val, f"warm_chalkboard[{key}]={chalk.get(key)!r} != {val!r}"
+    assert "GREY_LIGHT" not in chalk
+    assert "GREY_DIM" not in chalk
+    assert schemas.canonical_theme_palette("engineering_vellum")["CANVAS_BG"] == "#F3EFE6"
+    assert schemas.canonical_theme_palette("editorial_broadsheet")["CANVAS_BG"] == "#F6F3EC"
     assert set(schemas.STYLE_CUE_TO_GEMINI_STYLE) == {"exposition", "puzzle", "wonder", "recap"}
 
 

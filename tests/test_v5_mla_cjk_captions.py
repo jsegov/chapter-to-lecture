@@ -116,7 +116,7 @@ def _make_parity_mp4(
         "-f",
         "lavfi",
         "-i",
-        f"color=c=0x0B111C:s={prof['width']}x{prof['height']}:r={fps}:d={duration_s + 0.5:.4f}",
+        f"color=c=0x19231F:s={prof['width']}x{prof['height']}:r={fps}:d={duration_s + 0.5:.4f}",
         "-vf",
         "setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
         "-frames:v",
@@ -294,13 +294,13 @@ def _build_three_beat_workspace(
         is_vertical_slice=True,
         symbol_palette={
             "kappa": schemas.SymbolPaletteEntry(
-                hex="#58C4DD",
+                hex="#93D2EC",
                 color_name="BLUE",
                 meaning="chance-corrected inter-rater agreement",
                 spoken_as="Cohen's kappa",
             ),
             "P_e": schemas.SymbolPaletteEntry(
-                hex="#FC6255",
+                hex="#FAA99B",
                 color_name="RED",
                 meaning="expected chance agreement baseline",
                 spoken_as="P sub e",
@@ -321,7 +321,7 @@ def _build_three_beat_workspace(
                 new_technical_terms=["Cohen's kappa", "chance agreement"],
                 active_palette_keys=["BLUE", "GREEN", "RED"],
                 source_grounding=schemas.SourceGrounding(blocks=["blk_001"], source_pages=[1]),
-                canvas_entry_state="clean obsidian stage",
+                canvas_entry_state="clean warm chalkboard stage",
                 canvas_exit_state="agreement matrix visible",
                 audio_manifest_ref=f"03_audio/{sid}_audio_manifest.json",
                 beats=sb_beats,
@@ -353,7 +353,7 @@ def _build_three_beat_workspace(
         render_input_hash=schemas.canonical_sha256({"sid": sid, "tier": tier_name}),
         mp4_sha256=schemas.file_sha256(clip_path),
         color_graded=True,
-        saturation=1.30,
+        saturation=1.04,
         stream_spec=schemas.StreamSpec(
             codec="h264",
             profile=probe.profile or "High",
@@ -1134,7 +1134,7 @@ def test_descriptive_audio_voice_lock_gap_margin_word_cap_and_music_duck(
     def fake_script_ad(found_gaps: Any) -> dict[str, str]:
         return {
             g.gap_id: (
-                "Split obsidian duplex glows with two emerald passes one coral fail and animated matrix"
+                "Split chalkboard duplex shows two sage passes one coral fail and animated matrix"
             )
             for g in found_gaps
         }
@@ -1476,6 +1476,7 @@ def test_dub_lecture_preserves_existing_vlm_qa_thumbnail_report(tmp_path: Path) 
     ja_png.write_bytes(b"\x89PNG\r\n\x1a\nfake-ja")
 
     plan = thumbnails.ThumbnailPlan(
+        theme_id="warm_chalkboard",
         book_id="evals_book",
         chapter_id="ch04_test",
         lesson_title="Test Lecture",
@@ -1483,12 +1484,16 @@ def test_dub_lecture_preserves_existing_vlm_qa_thumbnail_report(tmp_path: Path) 
             thumbnails.ThumbnailConceptSpec(
                 concept_id="A",
                 slug="skew_trap",
+                layout_archetype="big_number_poster",
                 hook_archetype="paradox_metric",
                 paired_title="Why Raw Percentages Mislead AI Eval Teams",
                 headline_primary="90.5%",
-                headline_secondary="κ = 0.25",
+                headline_secondary="= PURE LUCK",
                 cited_beat_id="s01_b01",
-                nb3_prompt="30-degree isometric dark-obsidian calibration grid on dark obsidian plinth with glowing cyan slab",
+                nb3_prompt=(
+                    "Oversized hand-drawn chalk calibration grid on matte heritage green-slate "
+                    "blackboard with butter-ochre and soft-coral broad-side pastel fills on right."
+                ),
             )
         ],
     )
@@ -1496,6 +1501,8 @@ def test_dub_lecture_preserves_existing_vlm_qa_thumbnail_report(tmp_path: Path) 
 
     report = thumbnails.ThumbnailPackagingReport(
         workspace=ws.as_posix(),
+        theme_id="warm_chalkboard",
+        dpr=thumbnails.THUMB_DEFAULT_DPR,
         book_id="evals_book",
         chapter_id="ch04_test",
         duration_label="5:50",
@@ -1505,10 +1512,12 @@ def test_dub_lecture_preserves_existing_vlm_qa_thumbnail_report(tmp_path: Path) 
             thumbnails.ThumbnailCandidateReport(
                 concept_id="A",
                 slug="skew_trap",
+                layout_archetype="big_number_poster",
                 hook_archetype="paradox_metric",
+                theme_id="warm_chalkboard",
                 paired_title="Why Raw Percentages Mislead AI Eval Teams",
                 headline_primary="90.5%",
-                headline_secondary="κ = 0.25",
+                headline_secondary="= PURE LUCK",
                 cited_beat_id="s01_b01",
                 ground_truth_claim=thumbnails.GroundTruthClaim(
                     cited_beat_id="s01_b01",
@@ -1520,6 +1529,8 @@ def test_dub_lecture_preserves_existing_vlm_qa_thumbnail_report(tmp_path: Path) 
                 hero_source="nb3_standard",
                 factual_math_check="PASS",
                 visual_cohesion_score=4.5,
+                cold_viewer_curiosity_score=0.84,
+                educational_trust_prestige_score=0.79,
                 passed=True,
                 localized_outputs={
                     "es-419": {
@@ -1543,6 +1554,7 @@ def test_dub_lecture_preserves_existing_vlm_qa_thumbnail_report(tmp_path: Path) 
     reloaded = thumbnails.ThumbnailPackagingReport.model_validate_json(
         report_path.read_text(encoding="utf-8")
     )
+    assert reloaded.theme_id == "warm_chalkboard"
     assert reloaded.vlm_qa_skipped is False
     assert reloaded.candidates[0].factual_math_check == "PASS"
     assert set(reloaded.candidates[0].localized_outputs.keys()) == {"es-419", "ja-JP"}

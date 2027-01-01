@@ -63,26 +63,26 @@ def _ffprobe_json(mp4_path: Path) -> dict[str, Any]:
     return json.loads(res.stdout)
 
 
-def _make_obsidian_png_bytes(
+def _make_chalk_png_bytes(
     width: int = 256, height: int = 192, *, transparent: bool = False
 ) -> bytes:
-    """Create a synthetic dark-obsidian PNG that cleanly passes NumPy Baker Telemetry."""
+    """Create a synthetic warm_chalkboard PNG that cleanly passes NumPy Baker Telemetry."""
     arr = np.zeros((height, width, 4), dtype=np.uint8)
     if transparent:
-        # Clean centered obsidian prism with cyan rim on transparent alpha
+        # Clean centered matte slate chalk prism with sky-blue chalk rim on transparent alpha
         arr[..., 3] = 0
-        arr[32 : height - 32, 48 : width - 48, 0] = 16
-        arr[32 : height - 32, 48 : width - 48, 1] = 24
-        arr[32 : height - 32, 48 : width - 48, 2] = 36
+        arr[32 : height - 32, 48 : width - 48, 0] = 37
+        arr[32 : height - 32, 48 : width - 48, 1] = 52
+        arr[32 : height - 32, 48 : width - 48, 2] = 46
         arr[32 : height - 32, 48 : width - 48, 3] = 255
-        arr[32:38, 48 : width - 48, :3] = (88, 196, 221)
+        arr[32:38, 48 : width - 48, :3] = (147, 210, 236)
     else:
-        arr[..., 0] = 6
-        arr[..., 1] = 9
-        arr[..., 2] = 15
+        arr[..., 0] = 25
+        arr[..., 1] = 35
+        arr[..., 2] = 31
         arr[..., 3] = 255
-        arr[40:140, 60:196, :3] = (20, 32, 46)
-        arr[40:46, 60:196, :3] = (88, 196, 221)
+        arr[40:140, 60:196, :3] = (37, 52, 46)
+        arr[40:46, 60:196, :3] = (147, 210, 236)
     buf = io.BytesIO()
     Image.fromarray(arr, mode="RGBA").save(buf, format="PNG")
     return buf.getvalue()
@@ -92,16 +92,16 @@ def _make_fake_book_visual_bible(book_dir: Path) -> tuple[BookVisualBible, Path]
     vb_dir = book_dir / "visual_bible"
     vb_dir.mkdir(parents=True, exist_ok=True)
     plate_specs = [
-        ("ref_world_isometric", "Isometric obsidian world", False, (128, 72)),
-        ("ref_metaphor_object", "Isolated frosted prism", True, (96, 96)),
-        ("ref_human_silhouette", "Geometric silhouettes", True, (96, 72)),
-        ("ref_backdrop_texture", "Obsidian backdrop", False, (128, 72)),
+        ("ref_world_campus", "Warm chalkboard university campus", False, (128, 72)),
+        ("ref_metaphor_object", "Isolated chalk seminar balance scale", True, (96, 96)),
+        ("ref_human_cast", "Diverse editorial chalk human cast", True, (96, 72)),
+        ("ref_backdrop_texture", "Matte green-slate blackboard backdrop", False, (128, 72)),
     ]
     plates: dict[schemas.VisualBiblePlateId, ReferencePlateRecord] = {}
     for pid, role, is_rgba, (pw, ph) in plate_specs:
         p = vb_dir / f"{pid}.png"
         Image.new(
-            "RGBA" if is_rgba else "RGB", (pw, ph), (10, 14, 22, 255) if is_rgba else (10, 14, 22)
+            "RGBA" if is_rgba else "RGB", (pw, ph), (25, 35, 31, 255) if is_rgba else (25, 35, 31)
         ).save(p, format="PNG")
         plates[pid] = ReferencePlateRecord(  # type: ignore[index]
             plate_id=pid,  # type: ignore[arg-type]
@@ -113,11 +113,11 @@ def _make_fake_book_visual_bible(book_dir: Path) -> tuple[BookVisualBible, Path]
             height_px=ph,
         )
     sheet = vb_dir / "style_contact_sheet.png"
-    Image.new("RGB", (256, 144), (6, 9, 15)).save(sheet, format="PNG")
-    palette = dict(schemas.OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE)
+    Image.new("RGB", (256, 144), (25, 35, 31)).save(sheet, format="PNG")
+    palette = schemas.default_visual_bible_palette("warm_chalkboard")
     style_lock = schemas.VisualBibleStyleLock()
     vb_sha = compute_visual_bible_sha256(
-        aesthetic_preset="obsidian_isometric_minimal",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=plates,
@@ -125,6 +125,7 @@ def _make_fake_book_visual_bible(book_dir: Path) -> tuple[BookVisualBible, Path]
     now = datetime(2027, 1, 1, 0, 0, 0, tzinfo=UTC)
     bible = BookVisualBible(
         book_id="test_book",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=plates,
@@ -277,15 +278,15 @@ def test_v5_path_resolvers_and_cache_hash_sync_zero_v4_drift() -> None:
         {
             "asset_id": "legacy_plate",
             "producer": "editorial_plate",
-            "spec": {"prompt": "Obsidian prism", "layers": 1},
+            "spec": {"prompt": "Warm chalkboard prism", "layers": 1},
         },
     ]
     for sp in legacy_specs:
-        h1 = ra.expected_asset_spec_hash(sp, visual_bible_sha256="", saturation_boost=1.30)
+        h1 = ra.expected_asset_spec_hash(sp, visual_bible_sha256="", saturation_boost=1.04)
         h2 = ra.expected_asset_spec_hash(
             sp,
             visual_bible_sha256="",
-            saturation_boost=1.30,
+            saturation_boost=1.04,
             tokens_sha256="sha256:" + "c" * 64,
             vendor_sha256="sha256:" + "d" * 64,
         )
@@ -363,7 +364,7 @@ def test_virtual_route_serves_local_esm_aborts_external_and_blocks_traversal(
                     fontTtf: await check('https://ctl.local/fonts/Inter-Regular.ttf'),
                     kitJs: await check('https://ctl.local/vendor/ctl/web_lecture_kit.js'),
                     iconsJson: await check('https://ctl.local/icons/lucide_paths.json'),
-                    bgPng: await check('https://ctl.local/backgrounds/obsidian_curiosity.png'),
+                    bgPng: await check('https://ctl.local/backgrounds/warm_chalkboard_curiosity.png'),
                     sceneLocal: await check('https://ctl.local/scene/local_data.json'),
                     wsExp: await check('https://ctl.local/workspace/experiments/exp_a.json'),
                     extHttps: await check('https://example.com/blocked.js'),
@@ -377,7 +378,7 @@ def test_virtual_route_serves_local_esm_aborts_external_and_blocks_traversal(
         assert probe["tokensJson"]["status"] == 200
         assert "application/json" in probe["tokensJson"]["ct"]
         assert probe["tokensCss"]["status"] == 200
-        assert "--ctl-bg-void" in probe["tokensCss"]["body"]
+        assert "--ctl-bg-canvas" in probe["tokensCss"]["body"]
         assert probe["fontTtf"]["status"] == 200 and probe["fontTtf"]["len"] > 1000
         assert probe["kitJs"]["status"] == 200 and "javascript" in probe["kitJs"]["ct"]
         assert probe["iconsJson"]["status"] == 200
@@ -525,9 +526,9 @@ def test_seam_b_payload_sfx_offsets_and_widget_contract(tmp_path: Path) -> None:
                 "value_start": 0.32,
                 "value_end": 0.81,
                 "bands": [
-                    {"label": "Drift", "min": 0.0, "max": 0.4, "color": "#FC6255"},
-                    {"label": "Borderline", "min": 0.4, "max": 0.7, "color": "#F0AC5F"},
-                    {"label": "Aligned", "min": 0.7, "max": 1.0, "color": "#83C167"},
+                    {"label": "Drift", "min": 0.0, "max": 0.4, "color": "#FAA99B"},
+                    {"label": "Borderline", "min": 0.4, "max": 0.7, "color": "#F2CF6D"},
+                    {"label": "Aligned", "min": 0.7, "max": 1.0, "color": "#8DD4A0"},
                 ],
                 "bars": [0.18, 0.42, 0.88, 0.74, 0.25],
             }
@@ -759,7 +760,8 @@ def test_all_six_tier_a_web_scene_templates_static_hygiene_and_smoke_renders(
         "trace_stream_panel.html",
         "act_stinger_v2.html",
     )
-    allowed_hexes = ctl_tokens.all_token_hex_colors()
+    allowed_hexes = ctl_tokens.all_token_hex_colors(include_all_themes=True)
+    assert len(allowed_hexes) >= 30
     ext_url_re = re.compile(r"""https?://[^\s'"`<>)]+""", re.IGNORECASE)
     hex_re = re.compile(r"#[0-9A-Fa-f]{6}\b")
 
@@ -799,18 +801,20 @@ def test_all_six_tier_a_web_scene_templates_static_hygiene_and_smoke_renders(
                 f"{fname} contains banned wall-clock construct {banned_anim}"
             )
 
-        # WCTL004: defines __ctlSetTime (and base links tokens.css + #scene-root)
+        # WCTL004: defines __ctlSetTime (and base links tokens.css + #scene-root + --ctl-bg-canvas)
         assert "__ctlSetTime" in src, f"{fname} must define window.__ctlSetTime"
         if fname == "_base_web_scene.html":
             assert "#scene-root" in src
             assert "https://ctl.local/tokens.css" in src
-            assert "--ctl-bg-void" in src
+            assert "--ctl-bg-canvas" in src
         else:
             assert "_base_web_scene.html" in src
 
-        # WCTL005: only canonical ctl_tokens.json hex colors
-        for hx in hex_re.findall(src):
-            assert hx.upper() in allowed_hexes, f"{fname} uses off-palette hex {hx}"
+        # WCTL005: 100% tokenized across all 3 V6 themes (zero hardcoded raw #RRGGBB literals)
+        raw_hexes = hex_re.findall(src)
+        assert raw_hexes == [], (
+            f"{fname} contains hardcoded raw hexes instead of CSS vars: {raw_hexes}"
+        )
 
         # WCTL008: zero alpha:true WebGLRenderer or UnrealBloomPass
         assert "UnrealBloomPass" not in src
@@ -893,7 +897,7 @@ def test_all_six_tier_a_web_scene_templates_static_hygiene_and_smoke_renders(
             {
                 "act_label": "ACT 2 · MECHANISM",
                 "title": "Measure Agreement Beyond Chance",
-                "subtitle": "Full-bleed obsidian opener without double bezel",
+                "subtitle": "Full-bleed warm chalkboard opener without double bezel",
                 "duration_s": 1.0,
             },
         ),
@@ -999,7 +1003,7 @@ def test_stateless_generate_content_batch_routing_matrix_and_retry_fallback(
             chapter_title="Batch Routing Test",
             created_at=now,
             updated_at=now,
-            config=ProjectConfig(visual_tier="editorial_standard", saturation_boost=1.30),
+            config=ProjectConfig(visual_tier="editorial_standard", saturation_boost=1.04),
             scenes={
                 "scene_01_a": SceneManifestEntry(
                     scene_id="scene_01_a",
@@ -1036,7 +1040,7 @@ def test_stateless_generate_content_batch_routing_matrix_and_retry_fallback(
                                 "width_px": 1280,
                                 "dpr": 2,
                                 "expected_anchors": ["subject_bounds"],
-                                "spec": {"prompt": "Obsidian calibration gate", "layers": 1},
+                                "spec": {"prompt": "Warm chalkboard calibration gate", "layers": 1},
                             },
                             {
                                 "asset_id": "plate_multi",
@@ -1057,7 +1061,7 @@ def test_stateless_generate_content_batch_routing_matrix_and_retry_fallback(
                                 "width_px": 512,
                                 "dpr": 2,
                                 "expected_anchors": ["subject_bounds"],
-                                "spec": {"prompt": "Glowing prism icon", "layers": 1},
+                                "spec": {"prompt": "Chalk balance scale icon", "layers": 1},
                             },
                             {
                                 "asset_id": "plate_chained",
@@ -1112,8 +1116,8 @@ def test_stateless_generate_content_batch_routing_matrix_and_retry_fallback(
             cost_source="usage_metadata",
         )
         return {
-            "plate_single_1": ([_make_obsidian_png_bytes(transparent=False)], tel_2k),
-            "icon_single_2": ([_make_obsidian_png_bytes(transparent=True)], tel_1k),
+            "plate_single_1": ([_make_chalk_png_bytes(transparent=False)], tel_2k),
+            "icon_single_2": ([_make_chalk_png_bytes(transparent=True)], tel_1k),
         }
 
     def _fake_render_standard(**kwargs: Any) -> dict[str, Any]:
@@ -1122,9 +1126,7 @@ def test_stateless_generate_content_batch_routing_matrix_and_retry_fallback(
         out_dir = Path(kwargs["out_dir"])
         aid = str(kwargs["asset_id"])
         sh = str(kwargs["spec_hash_short"])
-        Image.open(io.BytesIO(_make_obsidian_png_bytes(transparent=False))).save(
-            out_png, format="PNG"
-        )
+        Image.open(io.BytesIO(_make_chalk_png_bytes(transparent=False))).save(out_png, format="PNG")
         v_qa = out_dir / f"{aid}_{sh}.qa.json"
         s_qa = out_dir / f"{aid}.qa.json"
         v_qa.write_text(json.dumps({"passed": True, "service_tier": "standard"}), encoding="utf-8")

@@ -45,11 +45,11 @@ SAMPLE_TS = datetime(2027, 1, 1, 2, 0, 0, tzinfo=UTC)
 
 def _make_reference_plates() -> dict[str, dict[str, Any]]:
     return {
-        "ref_world_isometric": {
-            "plate_id": "ref_world_isometric",
-            "path": "visual_bible/ref_world_isometric.png",
+        "ref_world_campus": {
+            "plate_id": "ref_world_campus",
+            "path": "visual_bible/ref_world_campus.png",
             "sha256": SHA_1,
-            "role": "Isometric world anchor",
+            "role": "Warm Chalkboard campus world anchor",
             "transparent_rgba": False,
             "width_px": 2048,
             "height_px": 1152,
@@ -63,11 +63,11 @@ def _make_reference_plates() -> dict[str, dict[str, Any]]:
             "width_px": 2048,
             "height_px": 2048,
         },
-        "ref_human_silhouette": {
-            "plate_id": "ref_human_silhouette",
-            "path": "visual_bible/ref_human_silhouette.png",
+        "ref_human_cast": {
+            "plate_id": "ref_human_cast",
+            "path": "visual_bible/ref_human_cast.png",
             "sha256": SHA_3,
-            "role": "Geometric silhouette RGBA anchor",
+            "role": "Diverse editorial human cast RGBA anchor",
             "transparent_rgba": True,
             "width_px": 2048,
             "height_px": 1536,
@@ -76,7 +76,7 @@ def _make_reference_plates() -> dict[str, dict[str, Any]]:
             "plate_id": "ref_backdrop_texture",
             "path": "visual_bible/ref_backdrop_texture.png",
             "sha256": SHA_4,
-            "role": "Deterministic obsidian backdrop",
+            "role": "Deterministic warm chalkboard backdrop",
             "transparent_rgba": False,
             "width_px": 1920,
             "height_px": 1080,
@@ -87,9 +87,9 @@ def _make_reference_plates() -> dict[str, dict[str, Any]]:
 def _make_visual_bible_dict() -> dict[str, Any]:
     plates = _make_reference_plates()
     style_lock = schemas.VisualBibleStyleLock()
-    palette = dict(schemas.OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE)
+    palette = schemas.default_visual_bible_palette("warm_chalkboard")
     digest = schemas.compute_visual_bible_sha256(
-        aesthetic_preset="obsidian_isometric_minimal",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=plates,
@@ -98,7 +98,7 @@ def _make_visual_bible_dict() -> dict[str, Any]:
     return {
         "schema_version": "1.0",
         "book_id": "evals_for_ai_engineers",
-        "aesthetic_preset": "obsidian_isometric_minimal",
+        "aesthetic_preset": "warm_chalkboard",
         "palette_hex": palette,
         "style_lock": style_lock.model_dump(mode="json"),
         "reference_plates": plates,
@@ -442,7 +442,7 @@ def test_story_world_models_preserve_4_plate_visual_bible_compat_and_hash() -> N
         stage_tag="STAGE 2B · ALIGNMENT PLAZA",
         center_norm=(0.48, 0.52),
         zoom_scale=2.42,
-        accent_hex="#58C4DD",
+        accent_hex="#93D2EC",
         status="active",
         skyway_waypoints=[(0.22, 0.40), (0.48, 0.52), (0.74, 0.46)],
         chapter_id="ch04_eval",  # Internal slug linkage is allowed!
@@ -451,7 +451,7 @@ def test_story_world_models_preserve_4_plate_visual_bible_compat_and_hash() -> N
         pose="curious",
         path="visual_bible/poses/pose_1_curious.png",
         sha256=SHA_5,
-        rim_hex="#58C4DD",
+        rim_hex="#93D2EC",
         width_px=768,
         height_px=768,
         opaque_fraction=0.31,
@@ -464,7 +464,7 @@ def test_story_world_models_preserve_4_plate_visual_bible_compat_and_hash() -> N
         world_map_4k_sha256=SHA_6,
         world_map_preview_path="visual_bible/ref_world_map_preview_1080p.png",
         world_map_dimensions=(5440, 3060),
-        silhouette_sheet_path="visual_bible/silhouette_poses_rgba.png",
+        silhouette_sheet_path="visual_bible/cast_poses_rgba.png",
         silhouette_sheet_sha256=SHA_7,
         silhouette_poses={"curious": pose_curious},
         districts=[district],
@@ -518,14 +518,14 @@ def test_story_world_models_preserve_4_plate_visual_bible_compat_and_hash() -> N
             districts={"alignment_plaza": district},
             recurring_case_props={"real_estate_duplex": prop},
             diegetic_motif_grammar={
-                "cyan": schemas.DiegeticMotifEntry(
-                    color_name="cyan",
-                    hex="#58C4DD",
+                "primary": schemas.DiegeticMotifEntry(
+                    color_name="primary",
+                    hex="#93D2EC",
                     conceptual_meaning="Calibrated alignment criterion",
-                    diegetic_material="Frosted optical glass",
+                    diegetic_material="Dry Hagoromo chalk sky-blue strokes",
                 )
             },
-            motif_colors={"cyan": "#58C4DD", "emerald": "#83C167"},
+            motif_colors={"primary": "#93D2EC", "positive": "#8DD4A0"},
         ),
     )
     assert bm.world_bible is not None
@@ -685,7 +685,7 @@ def test_phase2_hash_legacy_parity_and_additive_reactivity() -> None:
                 "fps": 30,
                 "resolution": [1920, 1080],
                 "math_engine": "typst",
-                "saturation_boost": 1.3,
+                "saturation_boost": 1.0,
                 "quality": "final_1080p30",
             },
         }

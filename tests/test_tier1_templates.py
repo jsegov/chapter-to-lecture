@@ -51,7 +51,7 @@ def test_icon_global_renders_inline_svg_markup_and_custom_params() -> None:
     assert '<svg class="ctl-icon"' in text
     assert 'width="24"' in text
     assert 'height="24"' in text
-    assert 'stroke="#58C4DD"' in text
+    assert 'stroke="currentColor"' in text
     assert 'stroke-width="2"' in text
     assert 'viewBox="0 0 24 24"' in text
     assert "<path " in text
@@ -59,7 +59,7 @@ def test_icon_global_renders_inline_svg_markup_and_custom_params() -> None:
 
     # Custom color, size, stroke_width, and alias normalization
     svg_custom = ra.render_lucide_svg_icon(
-        "check_circle", color="#83C167", size=32, stroke_width=2.5
+        "check_circle", color="#8DD4A0", size=32, stroke_width=2.5
     )
     assert isinstance(svg_custom, Markup)
     root = ET.fromstring(str(svg_custom))
@@ -67,7 +67,7 @@ def test_icon_global_renders_inline_svg_markup_and_custom_params() -> None:
     assert root.attrib["data-icon"] == "check-circle-2"
     assert root.attrib["width"] == "32"
     assert root.attrib["height"] == "32"
-    assert root.attrib["stroke"] == "#83C167"
+    assert root.attrib["stroke"] == "#8DD4A0"
     assert root.attrib["stroke-width"] == "2.5"
 
 
@@ -88,7 +88,7 @@ def test_icon_global_all_96_bundled_icons_produce_valid_svg_xml() -> None:
         assert required_icon in icons
 
     for name in sorted(icons):
-        markup = ra.render_lucide_svg_icon(name, color="#F0AC5F", size=20, stroke_width=1.8)
+        markup = ra.render_lucide_svg_icon(name, color="#F2CF6D", size=20, stroke_width=1.8)
         assert isinstance(markup, Markup)
         root = ET.fromstring(str(markup))
         assert root.tag == "svg"
@@ -113,8 +113,8 @@ def test_icon_global_in_base_card_jinja_environment(tmp_path: Path) -> None:
             '{% extends "_base_card.html" %}'
             "{% block content %}"
             '<div data-anchor="hdr" style="display:flex;align-items:center;gap:10px;">'
-            '{{ icon("git-compare", color="#58C4DD", size=24) }}'
-            '{{ render_icon("monitor", color="#83C167", size=18) }}'
+            '{{ icon("git-compare", color="#93D2EC", size=24) }}'
+            '{{ render_icon("monitor", color="#8DD4A0", size=18) }}'
             "<span>Icon Card</span>"
             "</div>"
             "{% endblock %}"
@@ -160,29 +160,32 @@ def test_icon_global_in_base_card_jinja_environment(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Matplotlib `ctl_dark_viridis` Colormap & `masked_hatch` Tests
+# 2. Matplotlib `ctl_warm_chalkboard_seq` / `ctl_theme_seq` Colormap & `masked_hatch` Tests
 # ---------------------------------------------------------------------------
 
 
-def test_ctl_dark_viridis_registration_is_idempotent_and_dark_slate() -> None:
-    ra._register_ctl_colormaps()
-    ra._register_ctl_colormaps()  # Must be idempotent
-    assert "ctl_dark_viridis" in matplotlib.colormaps
+def test_ctl_theme_seq_registration_is_idempotent_and_chalk_slate() -> None:
+    cmap_name = ra._register_theme_colormap("warm_chalkboard")
+    cmap_name_again = ra._register_theme_colormap("warm_chalkboard")  # Must be idempotent
+    assert cmap_name == "ctl_warm_chalkboard_seq"
+    assert cmap_name_again == "ctl_warm_chalkboard_seq"
+    assert "ctl_warm_chalkboard_seq" in matplotlib.colormaps
+    assert "ctl_theme_seq" in matplotlib.colormaps
 
-    cmap = matplotlib.colormaps["ctl_dark_viridis"]
+    cmap = matplotlib.colormaps["ctl_warm_chalkboard_seq"]
     lo = cmap(0.0)
     hi = cmap(1.0)
-    # Low stop is obsidian dark-slate #141923 -> (20, 25, 35) / 255
-    assert abs(lo[0] * 255.0 - 20.0) <= 2.0
-    assert abs(lo[1] * 255.0 - 25.0) <= 2.0
-    assert abs(lo[2] * 255.0 - 35.0) <= 2.0
-    # High stop is canonical YELLOW_C #FFFF00 -> (255, 255, 0) / 255
-    assert hi[0] * 255.0 >= 250.0
-    assert hi[1] * 255.0 >= 250.0
-    assert hi[2] * 255.0 <= 5.0
+    # Low stop is warm_chalkboard matte heritage slate #19231F -> (25, 35, 31) / 255
+    assert abs(lo[0] * 255.0 - 25.0) <= 2.0
+    assert abs(lo[1] * 255.0 - 35.0) <= 2.0
+    assert abs(lo[2] * 255.0 - 31.0) <= 2.0
+    # High stop is butter-ochre chalk #F2CF6D -> (242, 207, 109) / 255
+    assert abs(hi[0] * 255.0 - 242.0) <= 3.0
+    assert abs(hi[1] * 255.0 - 207.0) <= 3.0
+    assert abs(hi[2] * 255.0 - 109.0) <= 3.0
 
 
-def test_matplotlib_heatmap_defaults_to_ctl_dark_viridis_and_supports_masked_hatch(
+def test_matplotlib_heatmap_defaults_to_ctl_theme_seq_and_supports_masked_hatch(
     tmp_path: Path,
 ) -> None:
     assets_dir = tmp_path / "04_scenes" / "scene_06_mpl" / "assets"
@@ -237,13 +240,17 @@ def test_matplotlib_heatmap_defaults_to_ctl_dark_viridis_and_supports_masked_hat
         assert im_hatch.mode == "RGBA"
         w, h = im_hatch.size
 
-        # cell_0_2 has value 1.0 -> default ctl_dark_viridis peak yellow (#FFFF00)
+        # cell_0_2 has value 1.0 -> default ctl_warm_chalkboard_seq butter-ochre peak (#F2CF6D)
         box_peak = man_hatch.anchors["cell_0_2"]
         peak_px = im_hatch.getpixel(
             (int((box_peak.x + box_peak.w / 2.0) * w), int((box_peak.y + box_peak.h / 2.0) * h))
         )
-        assert peak_px[0] > 230 and peak_px[1] > 230 and peak_px[2] < 40, (
-            f"Expected ctl_dark_viridis yellow peak at cell_0_2, got {peak_px}"
+        assert (
+            abs(peak_px[0] - 242) <= 10
+            and abs(peak_px[1] - 207) <= 10
+            and abs(peak_px[2] - 109) <= 10
+        ), (
+            f"Expected ctl_warm_chalkboard_seq butter-ochre peak (#F2CF6D) at cell_0_2, got {peak_px}"
         )
 
         # cell_0_0 is masked: hatched version must paint visible diagonal slate hatching inside cell_0_0
@@ -258,7 +265,7 @@ def test_matplotlib_heatmap_defaults_to_ctl_dark_viridis_and_supports_masked_hat
         assert float(np.abs(crop_hatch - crop_base).mean()) > 1.0, (
             "Expected masked_hatch=True to render visible hatching over masked cell_0_0"
         )
-        # Hatched cell has both obsidian fill (#0F141D) and slate diagonal stroke (#3A4350)
+        # Hatched cell has both matte slate fill and diagonal chalk-border stroke
         assert float(crop_hatch[..., :3].std()) > 3.0
 
 
@@ -273,16 +280,16 @@ def _make_fake_book_visual_bible(
     vb_dir = book_dir / "visual_bible"
     vb_dir.mkdir(parents=True, exist_ok=True)
     plate_specs = [
-        ("ref_world_isometric", "Isometric obsidian world", False, (128, 72)),
-        ("ref_metaphor_object", "Isolated frosted prism", True, (96, 96)),
-        ("ref_human_silhouette", "Geometric silhouettes", True, (96, 72)),
-        ("ref_backdrop_texture", "Obsidian backdrop", False, (128, 72)),
+        ("ref_world_campus", "Warm chalkboard scholarly campus", False, (128, 72)),
+        ("ref_metaphor_object", "Isolated seminar balance scale", True, (96, 96)),
+        ("ref_human_cast", "Expressive chalk human cast", True, (96, 72)),
+        ("ref_backdrop_texture", "Matte heritage slate backdrop", False, (128, 72)),
     ]
     plates: dict[schemas.VisualBiblePlateId, ReferencePlateRecord] = {}
     for pid, role, is_rgba, (pw, ph) in plate_specs:
         p = vb_dir / f"{pid}.png"
         Image.new(
-            "RGBA" if is_rgba else "RGB", (pw, ph), (10, 14, 22, 255) if is_rgba else (10, 14, 22)
+            "RGBA" if is_rgba else "RGB", (pw, ph), (25, 35, 31, 255) if is_rgba else (25, 35, 31)
         ).save(p, format="PNG")
         plates[pid] = ReferencePlateRecord(  # type: ignore[index]
             plate_id=pid,  # type: ignore[arg-type]
@@ -295,15 +302,15 @@ def _make_fake_book_visual_bible(
         )
 
     sheet = vb_dir / "style_contact_sheet.png"
-    Image.new("RGB", (256, 144), (6, 9, 15)).save(sheet, format="PNG")
+    Image.new("RGB", (256, 144), (25, 35, 31)).save(sheet, format="PNG")
 
-    palette = dict(schemas.OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE)
+    palette = schemas.default_visual_bible_palette("warm_chalkboard")
     if palette_override is not None:
-        palette["cyan"] = palette_override
+        palette["primary"] = palette_override
 
     style_lock = schemas.VisualBibleStyleLock()
     vb_sha = compute_visual_bible_sha256(
-        aesthetic_preset="obsidian_isometric_minimal",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=plates,
@@ -311,6 +318,7 @@ def _make_fake_book_visual_bible(
     now = datetime(2026, 12, 31, 0, 0, 0, tzinfo=UTC)
     bible = BookVisualBible(
         book_id="test_book",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=plates,
@@ -326,13 +334,13 @@ def _make_chapter_project(
     *,
     scene_id: str,
     visual_tier: str = "editorial_standard",
-    saturation_boost: float = 1.30,
+    saturation_boost: float = 1.04,
 ) -> Path:
     now = datetime(2026, 12, 31, 0, 0, 0, tzinfo=UTC)
     manifest = ProjectManifest(
         book_id="test_book",
-        chapter_id="ch04_v4",
-        chapter_title="V4 Test Chapter",
+        chapter_id="ch04_v6",
+        chapter_title="V6 Test Chapter",
         created_at=now,
         updated_at=now,
         config=ProjectConfig(
@@ -359,9 +367,9 @@ def _make_chapter_project(
 
 def test_expected_asset_spec_hash_shared_determinism_and_invalidation(tmp_path: Path) -> None:
     book_dir = tmp_path / "book_evals"
-    ws = book_dir / "ch04_v4"
+    ws = book_dir / "ch04_v6"
     ws.mkdir(parents=True)
-    _make_chapter_project(ws, scene_id="scene_01_intro", saturation_boost=1.30)
+    _make_chapter_project(ws, scene_id="scene_01_intro", saturation_boost=1.04)
     bible1, _ = _make_fake_book_visual_bible(book_dir)
 
     plate_dict = {
@@ -370,7 +378,7 @@ def test_expected_asset_spec_hash_shared_determinism_and_invalidation(tmp_path: 
         "width_px": 1440,
         "dpr": 2,
         "expected_anchors": ["subject_bounds"],
-        "spec": {"prompt": "Obsidian duplex cutaway", "layers": 1},
+        "spec": {"prompt": "Warm chalkboard duplex cutaway", "layers": 1},
     }
     plate_model = AssetSpec.model_validate(plate_dict)
 
@@ -384,7 +392,7 @@ def test_expected_asset_spec_hash_shared_determinism_and_invalidation(tmp_path: 
     h1_explicit = ra.expected_asset_spec_hash(
         plate_dict,
         visual_bible_sha256=bible1.visual_bible_sha256,
-        saturation_boost=1.30,
+        saturation_boost=1.04,
     )
     assert h1_explicit == h1_dict
 
@@ -392,12 +400,12 @@ def test_expected_asset_spec_hash_shared_determinism_and_invalidation(tmp_path: 
     h_sat_changed = ra.expected_asset_spec_hash(
         plate_dict,
         visual_bible_sha256=bible1.visual_bible_sha256,
-        saturation_boost=1.40,
+        saturation_boost=1.14,
     )
     assert h_sat_changed != h1_dict
 
     # Changing visual_bible.json invalidates editorial_plate hash
-    bible2, _ = _make_fake_book_visual_bible(book_dir, palette_override="#44B8D4")
+    bible2, _ = _make_fake_book_visual_bible(book_dir, palette_override="#7AC4E0")
     assert bible2.visual_bible_sha256 != bible1.visual_bible_sha256
     h_bible_changed = ra.expected_asset_spec_hash(plate_dict, workspace=ws)
     assert h_bible_changed != h1_dict
@@ -416,14 +424,14 @@ def test_expected_asset_spec_hash_shared_determinism_and_invalidation(tmp_path: 
         "spec": {"title": "Act 1", "duration_s": 1.0},
     }
     assert ra.expected_asset_spec_hash(
-        card_spec, visual_bible_sha256=bible1.visual_bible_sha256, saturation_boost=1.30
+        card_spec, visual_bible_sha256=bible1.visual_bible_sha256, saturation_boost=1.04
     ) == ra.expected_asset_spec_hash(
-        card_spec, visual_bible_sha256=bible2.visual_bible_sha256, saturation_boost=1.45
+        card_spec, visual_bible_sha256=bible2.visual_bible_sha256, saturation_boost=1.18
     )
     assert ra.expected_asset_spec_hash(
-        motion_spec, visual_bible_sha256=bible1.visual_bible_sha256, saturation_boost=1.30
+        motion_spec, visual_bible_sha256=bible1.visual_bible_sha256, saturation_boost=1.04
     ) == ra.expected_asset_spec_hash(
-        motion_spec, visual_bible_sha256=bible2.visual_bible_sha256, saturation_boost=1.45
+        motion_spec, visual_bible_sha256=bible2.visual_bible_sha256, saturation_boost=1.18
     )
 
     # Modifying lucide_paths.json invalidates html_card & html_motion hashes
@@ -471,7 +479,7 @@ def test_genmedia_no_genmedia_and_deterministic_pro_fallback_offline(
                                 "dpr": 2,
                                 "expected_anchors": ["subject_bounds", "layer_0", "layer_1"],
                                 "spec": {
-                                    "prompt": "Isometric obsidian duplex",
+                                    "prompt": "Warm chalkboard duplex cutaway",
                                     "layers": 2,
                                     "fallback_card": {
                                         "icon": "home",
@@ -481,16 +489,16 @@ def test_genmedia_no_genmedia_and_deterministic_pro_fallback_offline(
                                 },
                             },
                             {
-                                "asset_id": "prism_emblem",
+                                "asset_id": "balance_emblem",
                                 "producer": "icon_emblem",
                                 "width_px": 800,
                                 "dpr": 2,
                                 "expected_anchors": ["subject_bounds"],
                                 "spec": {
-                                    "prompt": "Obsidian prism emblem",
+                                    "prompt": "Chalk seminar balance emblem",
                                     "fallback_card": {
                                         "icon": "sparkles",
-                                        "title": "Prism",
+                                        "title": "Balance",
                                     },
                                 },
                             },
@@ -507,7 +515,7 @@ def test_genmedia_no_genmedia_and_deterministic_pro_fallback_offline(
     assert exit_code == 0
 
     assets_dir = ws / "04_scenes" / scene_id / "assets"
-    for aid in ("duplex_cutaway", "prism_emblem"):
+    for aid in ("duplex_cutaway", "balance_emblem"):
         png_p = assets_dir / f"{aid}.png"
         anc_p = assets_dir / f"{aid}.anchors.json"
         qa_p = assets_dir / f"{aid}.qa.json"
@@ -527,7 +535,7 @@ def test_genmedia_no_genmedia_and_deterministic_pro_fallback_offline(
     # Project manifest records fallback_used=True & 0 API cost
     proj = load_project_manifest(ws / "project.json")
     assert proj.scenes[scene_id].assets["duplex_cutaway"].fallback_used is True
-    assert proj.scenes[scene_id].assets["prism_emblem"].fallback_used is True
+    assert proj.scenes[scene_id].assets["balance_emblem"].fallback_used is True
     assert proj.telemetry.genmedia_images_generated == 0
     assert proj.telemetry.estimated_api_cost_usd == 0.0
 
@@ -552,7 +560,7 @@ def test_genmedia_dispatch_mocked_multilayer_telemetry_and_offline_cache_hit(
     ws.mkdir(parents=True)
     scene_id = "scene_01_intro"
     _make_chapter_project(
-        ws, scene_id=scene_id, visual_tier="editorial_standard", saturation_boost=1.35
+        ws, scene_id=scene_id, visual_tier="editorial_standard", saturation_boost=1.12
     )
     bible, _ = _make_fake_book_visual_bible(book_dir)
 
@@ -563,7 +571,7 @@ def test_genmedia_dispatch_mocked_multilayer_telemetry_and_offline_cache_hit(
         "dpr": 2,
         "expected_anchors": ["subject_bounds", "layer_0", "layer_1"],
         "spec": {
-            "prompt": "Isometric obsidian duplex cutaway",
+            "prompt": "Warm chalkboard duplex cutaway",
             "layers": 2,
             "aspect_ratio": "4:3",
             "image_size": "2K",
@@ -592,13 +600,13 @@ def test_genmedia_dispatch_mocked_multilayer_telemetry_and_offline_cache_hit(
         ws_dir = Path(kwargs["workspace_dir"])
 
         # Write composite + 2 versioned layers + stable symlinks + .qa.json
-        Image.new("RGBA", (320, 240), (12, 18, 28, 255)).save(out_png, format="PNG")
+        Image.new("RGBA", (320, 240), (25, 35, 31, 255)).save(out_png, format="PNG")
         layers_map: dict[str, str] = {}
         layer_paths: list[str] = []
         for idx in (0, 1):
             v_layer = out_dir / f"{aid}_{sh}_layer_{idx}.png"
             s_layer = out_dir / f"{aid}_layer_{idx}.png"
-            Image.new("RGBA", (320, 240), (12, 18, 28, 255 if idx == 0 else 180)).save(
+            Image.new("RGBA", (320, 240), (25, 35, 31, 255 if idx == 0 else 180)).save(
                 v_layer, format="PNG"
             )
             ra._atomic_link_or_copy(v_layer, s_layer)
@@ -642,7 +650,7 @@ def test_genmedia_dispatch_mocked_multilayer_telemetry_and_offline_cache_hit(
 
     monkeypatch.setattr(ga, "render_genmedia_asset", _fake_render_genmedia_asset)
 
-    # First run: dispatches with batch=True, skip_vlm_qa=True, visual_bible, saturation_boost=1.35
+    # First run: dispatches with batch=True, skip_vlm_qa=True, visual_bible, saturation_boost=1.12
     summary1 = ra.render_workspace_assets(
         ws,
         scenes_arg=scene_id,
@@ -654,7 +662,7 @@ def test_genmedia_dispatch_mocked_multilayer_telemetry_and_offline_cache_hit(
     assert call_kw["batch"] is True
     assert call_kw["skip_vlm_qa"] is True
     assert call_kw["no_genmedia"] is False
-    assert call_kw["saturation_boost"] == pytest.approx(1.35)
+    assert call_kw["saturation_boost"] == pytest.approx(1.12)
     assert call_kw["visual_bible"].visual_bible_sha256 == bible.visual_bible_sha256
 
     assert summary1["scenes"][scene_id]["assets"][0]["cached"] is False

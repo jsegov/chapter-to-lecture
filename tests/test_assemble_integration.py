@@ -437,7 +437,7 @@ def _build_two_scene_workspace(
                 "render_input_hash": SAMPLE_SHA,
                 "mp4_sha256": schemas.file_sha256(mp4_path),
                 "color_graded": graded,
-                "saturation": 1.30 if graded else 1.0,
+                "saturation": 1.04 if graded else 1.0,
                 "stream_spec": {
                     "codec": "h264",
                     "profile": "High",
@@ -979,7 +979,7 @@ def test_assemble_four_beat_shared_chunk_varied_holds_and_captions(tmp_path: Pat
                 "render_input_hash": SAMPLE_SHA,
                 "mp4_sha256": schemas.file_sha256(mp4_path),
                 "color_graded": True,
-                "saturation": 1.30,
+                "saturation": 1.04,
                 "stream_spec": {
                     "codec": "h264",
                     "profile": "High",
@@ -1086,22 +1086,22 @@ def _sample_frame_rgb_chroma(mp4_path: Path, timestamp_s: float) -> float:
 
 
 def test_parity_fallback_mixed_grading_avoids_double_saturation(tmp_path: Path) -> None:
-    """Mixed graded/ungraded fallback must grade ONLY ungraded clips (no 1.69x boost)."""
+    """Mixed graded/ungraded fallback must grade ONLY ungraded clips using active theme saturation."""
     ws = _build_two_scene_workspace(tmp_path, overrun_s=0.0, scene2_color_graded=False)
     s1_id = "scene_01_trace23_hook"
     s2_id = "scene_02_kappa_trap"
 
-    # Re-render both scenes with the same saturated mid-blue color (0x3060A0) so any
-    # saturation boost is directly measurable in output RGB chroma.
+    # Re-render both scenes with high-chroma blue (0x1050D8) so the subtle V6 1.04x
+    # saturation boost is directly measurable above bt709 yuv420p quantization.
     s1_mp4 = _make_canonical_scene_mp4(
         ws / "04_scenes" / s1_id / "final_1080p30.mp4",
         duration_s=5.0,
-        color="0x3060A0",
+        color="0x1050D8",
     )
     s2_mp4 = _make_canonical_scene_mp4(
         ws / "04_scenes" / s2_id / "final_1080p30.mp4",
         duration_s=5.0,
-        color="0x3060A0",
+        color="0x1050D8",
     )
     in_s1_chroma = _sample_frame_rgb_chroma(s1_mp4, 1.0)
     in_s2_chroma = _sample_frame_rgb_chroma(s2_mp4, 1.0)
@@ -1112,21 +1112,27 @@ def test_parity_fallback_mixed_grading_avoids_double_saturation(tmp_path: Path) 
     )
     tl = assemble.build_reconciled_timeline(ws, sb, quality="final")
 
-    # Filtergraph contract: Scene 1 (graded) omits eq=saturation=1.30; Scene 2 (ungraded) applies it
-    fg_mixed = assemble.build_fallback_video_filtergraph(tl)
+    # Filtergraph contract: Scene 1 (graded) omits eq=saturation=1.04; Scene 2 (ungraded) applies it
+    fg_mixed = assemble.build_fallback_video_filtergraph(tl, workspace=ws)
     seg0, seg1, _concat = fg_mixed.split(";")
-    assert "eq=saturation=1.30" not in seg0
-    assert "eq=saturation=1.30" in seg1
+    assert "eq=saturation=1.04" not in seg0
+    assert "eq=saturation=1.04" in seg1
+
+    # Light-paper themes apply postprod.saturation_boost == 1.02
+    fg_vellum = assemble.build_fallback_video_filtergraph(tl, theme="engineering_vellum")
+    v_seg0, v_seg1, _v_concat = fg_vellum.split(";")
+    assert "eq=saturation=1.02" not in v_seg0
+    assert "eq=saturation=1.02" in v_seg1
 
     # Also verify all-ungraded and none-ungraded filtergraph cases
     assert tl.scenes[0].render_meta is not None and tl.scenes[1].render_meta is not None
     tl.scenes[0].render_meta.color_graded = False
-    fg_all_ungraded = assemble.build_fallback_video_filtergraph(tl)
-    assert fg_all_ungraded.count("eq=saturation=1.30") == 2
+    fg_all_ungraded = assemble.build_fallback_video_filtergraph(tl, workspace=ws)
+    assert fg_all_ungraded.count("eq=saturation=1.04") == 2
     tl.scenes[0].render_meta.color_graded = True
     tl.scenes[1].render_meta.color_graded = True
-    fg_none_ungraded = assemble.build_fallback_video_filtergraph(tl)
-    assert "eq=saturation=1.30" not in fg_none_ungraded
+    fg_none_ungraded = assemble.build_fallback_video_filtergraph(tl, workspace=ws)
+    assert "eq=saturation=1.04" not in fg_none_ungraded
     tl.scenes[1].render_meta.color_graded = False
 
     rc = assemble.main(["--workspace", str(ws), "--quality", "final", "--no-music"])
@@ -1136,13 +1142,13 @@ def test_parity_fallback_mixed_grading_avoids_double_saturation(tmp_path: Path) 
     out_s1_chroma = _sample_frame_rgb_chroma(out_mp4, 1.5)
     out_s2_chroma = _sample_frame_rgb_chroma(out_mp4, 7.0)
 
-    # Scene 1 (already graded) must keep original chroma (NO 1.30x double-saturation)
-    assert abs(out_s1_chroma - in_s1_chroma) <= 6.0, (
+    # Scene 1 (already graded) must keep original chroma (NO double-saturation)
+    assert abs(out_s1_chroma - in_s1_chroma) <= 4.0, (
         f"Already-graded Scene 1 was double-saturated: input chroma={in_s1_chroma}, "
         f"output chroma={out_s1_chroma}"
     )
-    # Scene 2 (ungraded) MUST receive the 1.30x saturation boost
-    assert out_s2_chroma > out_s1_chroma + 18.0, (
+    # Scene 2 (ungraded) MUST receive the active warm_chalkboard 1.04x saturation boost
+    assert out_s2_chroma > out_s1_chroma + 3.0, (
         f"Ungraded Scene 2 was not graded relative to Scene 1: s1={out_s1_chroma}, s2={out_s2_chroma}"
     )
 

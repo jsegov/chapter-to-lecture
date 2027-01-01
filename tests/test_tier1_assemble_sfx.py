@@ -544,7 +544,7 @@ def _build_real_two_scene_workspace(
                 "render_input_hash": SAMPLE_SHA,
                 "mp4_sha256": schemas.file_sha256(mp4_path),
                 "color_graded": True,
-                "saturation": 1.30,
+                "saturation": 1.04,
                 "stream_spec": {
                     "codec": "h264",
                     "profile": "High",

@@ -61,13 +61,13 @@ def _encode_png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def _make_obsidian_opaque_plate(width: int = 200, height: int = 150) -> Image.Image:
+def _make_chalk_opaque_plate(width: int = 200, height: int = 150) -> Image.Image:
     arr = np.zeros((height, width, 4), dtype=np.uint8)
-    arr[..., :3] = (6, 9, 15)
+    arr[..., :3] = (25, 35, 31)
     arr[..., 3] = 255
-    arr[40:115, 45:155, :3] = (22, 27, 34)
-    arr[55:75, 60:105, :3] = (88, 196, 221)
-    arr[85:100, 110:145, :3] = (131, 193, 103)
+    arr[40:115, 45:155, :3] = (37, 52, 46)
+    arr[55:75, 60:105, :3] = (147, 210, 236)
+    arr[85:100, 110:145, :3] = (141, 212, 160)
     return Image.fromarray(arr, mode="RGBA")
 
 
@@ -75,12 +75,12 @@ def _make_rgba_cutout_plate(
     width: int = 200,
     height: int = 150,
     *,
-    accent_rgb: tuple[int, int, int] = (88, 196, 221),
+    accent_rgb: tuple[int, int, int] = (147, 210, 236),
     box: tuple[int, int, int, int] = (50, 35, 150, 115),
 ) -> Image.Image:
     arr = np.zeros((height, width, 4), dtype=np.uint8)
     x0, y0, x1, y1 = box
-    arr[y0:y1, x0:x1, :3] = (22, 27, 34)
+    arr[y0:y1, x0:x1, :3] = (37, 52, 46)
     arr[y0:y1, x0:x1, 3] = 255
     ix0, iy0 = x0 + (x1 - x0) // 4, y0 + (y1 - y0) // 4
     ix1, iy1 = x1 - (x1 - x0) // 4, y1 - (y1 - y0) // 4
@@ -92,15 +92,15 @@ def _make_mock_visual_bible(book_dir: Path) -> schemas.BookVisualBible:
     vb_dir = book_dir / "visual_bible"
     vb_dir.mkdir(parents=True, exist_ok=True)
     plate_defs: list[tuple[schemas.VisualBiblePlateId, bool, Image.Image, str]] = [
-        ("ref_world_isometric", False, _make_obsidian_opaque_plate(128, 72), "World anchor"),
+        ("ref_world_campus", False, _make_chalk_opaque_plate(128, 72), "World campus anchor"),
         ("ref_metaphor_object", True, _make_rgba_cutout_plate(96, 96, box=(20, 20, 76, 76)), "Obj"),
         (
-            "ref_human_silhouette",
+            "ref_human_cast",
             True,
-            _make_rgba_cutout_plate(96, 72, accent_rgb=(131, 193, 103), box=(24, 16, 72, 56)),
-            "Human silhouettes anchor",
+            _make_rgba_cutout_plate(96, 72, accent_rgb=(141, 212, 160), box=(24, 16, 72, 56)),
+            "Human cast anchor",
         ),
-        ("ref_backdrop_texture", False, _make_obsidian_opaque_plate(128, 72), "Backdrop anchor"),
+        ("ref_backdrop_texture", False, _make_chalk_opaque_plate(128, 72), "Backdrop anchor"),
     ]
     records: dict[schemas.VisualBiblePlateId, schemas.ReferencePlateRecord] = {}
     for pid, is_rgba, im, role in plate_defs:
@@ -116,19 +116,20 @@ def _make_mock_visual_bible(book_dir: Path) -> schemas.BookVisualBible:
             height_px=im.height,
         )
     sheet_path = vb_dir / "style_contact_sheet.png"
-    _make_obsidian_opaque_plate(192, 108).save(sheet_path, format="PNG")
+    _make_chalk_opaque_plate(192, 108).save(sheet_path, format="PNG")
 
     style_lock = schemas.VisualBibleStyleLock()
-    palette = dict(schemas.OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE)
+    palette = schemas.default_visual_bible_palette("warm_chalkboard")
     bible_sha = schemas.compute_visual_bible_sha256(
-        aesthetic_preset="obsidian_isometric_minimal",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=records,
         model_id="gemini-nano-banana-3",
     )
     return schemas.BookVisualBible(
-        book_id="test_book_v5",
+        book_id="test_book_v6",
+        aesthetic_preset="warm_chalkboard",
         palette_hex=palette,
         style_lock=style_lock,
         reference_plates=records,
@@ -249,11 +250,13 @@ def test_nb3_default_medium_thinking_and_explicit_levels() -> None:
     assert genmedia_assets.VLM_QA_MODEL == "gemini-helium"
     assert genmedia_assets.DECISION_QA_MODEL == "gemini-decision-2"
 
-    kw_default = genmedia_assets.build_nb3_request_kwargs(prompt="Obsidian tower")
+    kw_default = genmedia_assets.build_nb3_request_kwargs(prompt="Chalkboard campus tower")
     assert kw_default["generation_config"]["thinking_level"] == "medium"
 
     for lvl in ("minimal", "medium", "high"):
-        kw = genmedia_assets.build_nb3_request_kwargs(prompt="Obsidian tower", thinking_level=lvl)
+        kw = genmedia_assets.build_nb3_request_kwargs(
+            prompt="Chalkboard campus tower", thinking_level=lvl
+        )
         assert kw["generation_config"]["thinking_level"] == lvl
 
     with pytest.raises(ValueError, match="thinking_level"):
@@ -293,11 +296,11 @@ def test_nb3_layers_1_to_6_unlocked_and_0_7_rejected(tmp_path: Path) -> None:
             genmedia_assets.build_nb3_request_kwargs(prompt="Bad", layers=bad)  # type: ignore[arg-type]
 
     # End-to-end 6-layer render produces layer_0..layer_5 files & anchors
-    book_dir = tmp_path / "lectures" / "test_book_v5"
+    book_dir = tmp_path / "lectures" / "test_book_v6"
     out_dir = book_dir / "ch01" / "assets"
     bible = _make_mock_visual_bible(book_dir)
 
-    six_layers = [_make_obsidian_opaque_plate(180, 120)] + [
+    six_layers = [_make_chalk_opaque_plate(180, 120)] + [
         _make_rgba_cutout_plate(180, 120, box=(20 + i * 15, 25, 70 + i * 15, 95)) for i in range(5)
     ]
     client = Full2027MockClient(
@@ -312,7 +315,7 @@ def test_nb3_layers_1_to_6_unlocked_and_0_7_rejected(tmp_path: Path) -> None:
     raw_out = genmedia_assets.render_genmedia_asset(
         asset_id="parallax_six",
         producer="editorial_plate",
-        spec={"prompt": "Six-layer obsidian parallax diorama", "layers": 6},
+        spec={"prompt": "Six-layer warm chalkboard parallax diorama", "layers": 6},
         out_dir=out_dir,
         visual_bible=bible,
         book_dir=book_dir,
@@ -354,7 +357,7 @@ def test_nb3_service_tier_flex_banned_and_batch_fallback_warns(
 
 
 def test_build_nb3_generate_content_request_standard_and_custom_size() -> None:
-    ref_blobs = [_encode_png(_make_obsidian_opaque_plate(16, 16)) for _ in range(18)]
+    ref_blobs = [_encode_png(_make_chalk_opaque_plate(16, 16)) for _ in range(18)]
 
     req_std = genmedia_assets.build_nb3_generate_content_request(
         prompt="Minimal prism cutout",
@@ -389,7 +392,7 @@ def test_build_nb3_generate_content_request_standard_and_custom_size() -> None:
 
 
 def test_submit_and_poll_nb3_batch_job_50pct_off_with_usage_metadata() -> None:
-    plate_a = _encode_png(_make_obsidian_opaque_plate(64, 48))
+    plate_a = _encode_png(_make_chalk_opaque_plate(64, 48))
     plate_b = _encode_png(_make_rgba_cutout_plate(64, 64, box=(12, 12, 52, 52)))
 
     # Reject non-generateContent / Interactions payloads
@@ -782,11 +785,11 @@ def test_make_v1beta_client_missing_key_and_transport_retry() -> None:
 
 
 def test_gate_b5_decision_auto_pass_fast_path_zero_helium_calls(tmp_path: Path) -> None:
-    book_dir = tmp_path / "lectures" / "test_book_v5"
+    book_dir = tmp_path / "lectures" / "test_book_v6"
     out_dir = book_dir / "ch01" / "assets"
     bible = _make_mock_visual_bible(book_dir)
 
-    plate = _make_obsidian_opaque_plate(200, 150)
+    plate = _make_chalk_opaque_plate(200, 150)
     nb3_usage = SimpleNamespace(
         total_input_tokens=1500,
         total_cached_tokens=0,
@@ -806,7 +809,7 @@ def test_gate_b5_decision_auto_pass_fast_path_zero_helium_calls(tmp_path: Path) 
     raw_out = genmedia_assets.render_genmedia_asset(
         asset_id="fast_pass_plate",
         producer="editorial_plate",
-        spec={"prompt": "Minimal obsidian calibration hub"},
+        spec={"prompt": "Minimal warm chalkboard calibration hub"},
         out_dir=out_dir,
         visual_bible=bible,
         book_dir=book_dir,
@@ -820,7 +823,7 @@ def test_gate_b5_decision_auto_pass_fast_path_zero_helium_calls(tmp_path: Path) 
     assert client.decision_calls[0]["model"] == "gemini-decision-2"
     assert set(client.decision_calls[0]["questions"].keys()) == {
         "has_visible_text",
-        "bas_obsidian_palette_match",
+        "bas_theme_palette_match",
         "bas_accent_restraint",
         "bas_no_uncanny_faces",
         "dsg_subject_matches_prompt",
@@ -852,10 +855,10 @@ def test_gate_b5_decision_auto_pass_fast_path_zero_helium_calls(tmp_path: Path) 
 def test_gate_b5_decision_escalates_selectively_to_helium_on_ocr_and_low_conf(
     tmp_path: Path,
 ) -> None:
-    book_dir = tmp_path / "lectures" / "test_book_v5"
+    book_dir = tmp_path / "lectures" / "test_book_v6"
     out_dir = book_dir / "ch01" / "assets"
     bible = _make_mock_visual_bible(book_dir)
-    plate = _make_obsidian_opaque_plate(200, 150)
+    plate = _make_chalk_opaque_plate(200, 150)
 
     # Case A: Decision flags visible text (noul=0.72) while cohesion passes -> ONLY Helium OCR called!
     # Then surgical retry chains previous_interaction_id and passes Decision fast path on attempt 1!
@@ -892,7 +895,7 @@ def test_gate_b5_decision_escalates_selectively_to_helium_on_ocr_and_low_conf(
     raw_ocr = genmedia_assets.render_genmedia_asset(
         asset_id="ocr_escalate",
         producer="editorial_plate",
-        spec={"prompt": "Minimal obsidian workflow"},
+        spec={"prompt": "Minimal warm chalkboard workflow"},
         out_dir=out_dir,
         visual_bible=bible,
         book_dir=book_dir,
@@ -919,7 +922,7 @@ def test_gate_b5_decision_escalates_selectively_to_helium_on_ocr_and_low_conf(
         decision_results=[
             SimpleNamespace(
                 answers=_passing_decision_answers(
-                    binary_overrides={"bas_obsidian_palette_match": (0.80, 0.55)}
+                    binary_overrides={"bas_theme_palette_match": (0.80, 0.55)}
                 ),
                 usage=SimpleNamespace(total_input_tokens=3000, total_output_tokens=0),
             )
@@ -928,7 +931,7 @@ def test_gate_b5_decision_escalates_selectively_to_helium_on_ocr_and_low_conf(
             SimpleNamespace(
                 parsed=genmedia_assets.CohesionAuditResult(
                     cohesion_score=3.4,
-                    bas_obsidian_palette_match=False,
+                    bas_theme_palette_match=False,
                     critique="Background slightly too bright.",
                 ),
                 usage_metadata=SimpleNamespace(
@@ -944,20 +947,20 @@ def test_gate_b5_decision_escalates_selectively_to_helium_on_ocr_and_low_conf(
         baked_img=baked,
         telemetry=tel,
         transparent_rgba=False,
-        subject_prompt="Obsidian prism",
+        subject_prompt="Chalkboard seminar scale",
         client=client_low_conf,
     )
     assert res_low.passed is False
     assert res_low.decision_qa_calls == 1
     assert res_low.helium_qa_calls == 1  # ONLY cohesion escalated; OCR trusted from Decision 2!
     assert res_low.vlm_qa_calls == 2
-    assert "bas_obsidian_palette_match" in res_low.failed_checks
+    assert "bas_theme_palette_match" in res_low.failed_checks
     assert "cohesion_score_low" in res_low.failed_checks
     assert client_low_conf.helium_calls[0]["model"] == "gemini-helium"
 
 
 # ---------------------------------------------------------------------------
-# 5. Visual Bible V5: Default Medium Thinking, `--thinking-level` CLI & Usage
+# 5. Visual Bible V6: Default Medium Thinking, `--thinking-level` CLI & Usage
 # ---------------------------------------------------------------------------
 
 
@@ -965,7 +968,7 @@ def test_visual_bible_thinking_level_cli_flag_and_usage_telemetry(tmp_path: Path
     assert visual_bible.DEFAULT_NB3_THINKING_LEVEL == "medium"
     assert visual_bible.NB3_THINKING_OVERHEAD_USD == pytest.approx(0.018)
 
-    book_dir = tmp_path / "lectures" / "v5_hero_book"
+    book_dir = tmp_path / "lectures" / "v6_hero_book"
     env = dict(os.environ)
     env.pop("GEMINI_API_KEY", None)
 
@@ -1007,7 +1010,7 @@ def test_visual_bible_thinking_level_cli_flag_and_usage_telemetry(tmp_path: Path
         output_tokens_by_modality=[SimpleNamespace(modality="image", tokens=1680)],
     )
     plates_out = [
-        _make_obsidian_opaque_plate(320, 180),
+        _make_chalk_opaque_plate(320, 180),
         _make_rgba_cutout_plate(256, 256, box=(48, 48, 208, 208)),
         _make_rgba_cutout_plate(280, 210, box=(50, 40, 230, 170)),
     ]

@@ -1,4 +1,4 @@
-"""TeX-free tests for V4 CinemaKit v2, SafeIcon (96 Lucide icons), Obsidian Canvas, EditorialFrame, video slots & SFX."""
+"""TeX-free tests for V4/V6 CinemaKit v2, SafeIcon (96 Lucide icons), Themed Ambient Canvas, EditorialFrame, video slots & SFX."""
 
 from __future__ import annotations
 
@@ -49,9 +49,11 @@ def _isolate_manim_and_strip_tex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.delenv("CTL_SCENE_MOOD", raising=False)
     monkeypatch.delenv("CTL_RENDER_QUALITY", raising=False)
     monkeypatch.delenv("CTL_SCENE_DIR", raising=False)
+    monkeypatch.delenv("CTL_THEME", raising=False)
     assert shutil.which("latex") is None
     assert shutil.which("pdflatex") is None
     yield
+    lk.apply_theme("warm_chalkboard")
     config.media_dir = old_media
 
 
@@ -62,11 +64,11 @@ def _make_scene_workspace(tmp_path: Path, scene_id: str = "scene_01_cinema_demo"
 
 
 # ---------------------------------------------------------------------------
-# 1. Obsidian Ambient Canvas & _ctl_is_backdrop Exemptions
+# 1. Themed Ambient Canvas & _ctl_is_backdrop Exemptions
 # ---------------------------------------------------------------------------
 
 
-def test_obsidian_ambient_canvas_wiring_and_mood_precedence(
+def test_themed_ambient_canvas_wiring_and_mood_precedence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scene_dir = _make_scene_workspace(tmp_path, "scene_02_build_demo")
@@ -84,22 +86,22 @@ def test_obsidian_ambient_canvas_wiring_and_mood_precedence(
     )
     monkeypatch.setenv("CTL_SCENE_DIR", str(scene_dir))
 
-    # 1. Storyboard fallback mood -> obsidian_derivation.png (0 extra mobjects, 0 image slots)
+    # 1. Storyboard fallback mood -> warm_chalkboard_derivation.png (0 extra mobjects, 0 image slots)
     with tempconfig({"pixel_width": 320, "pixel_height": 180}):
         sc = lk.LectureScene()
         sc.setup()
         assert sc._ambient_backdrop_path is not None
-        assert sc._ambient_backdrop_path.name == "obsidian_derivation.png"
+        assert sc._ambient_backdrop_path.name == "warm_chalkboard_derivation.png"
         assert sc.camera.background_image == str(sc._ambient_backdrop_path)
         assert sc.camera.background.shape[:2] == (180, 320)
-        assert sc.verify_frame("empty_obsidian") == []
+        assert sc.verify_frame("empty_chalkboard") == []
 
     # 2. CTL_SCENE_MOOD overrides storyboard
     monkeypatch.setenv("CTL_SCENE_MOOD", "resolution")
     sc2 = lk.LectureScene()
     sc2.setup()
     assert sc2._ambient_backdrop_path is not None
-    assert sc2._ambient_backdrop_path.name == "obsidian_resolution.png"
+    assert sc2._ambient_backdrop_path.name == "warm_chalkboard_resolution.png"
 
     # 3. Class attribute ambient_mood overrides CTL_SCENE_MOOD
     class _BuildScene(lk.LectureScene):
@@ -108,9 +110,18 @@ def test_obsidian_ambient_canvas_wiring_and_mood_precedence(
     sc3 = _BuildScene()
     sc3.setup()
     assert sc3._ambient_backdrop_path is not None
-    assert sc3._ambient_backdrop_path.name == "obsidian_build.png"
+    assert sc3._ambient_backdrop_path.name == "warm_chalkboard_build.png"
 
-    # 4. CTL_AMBIENT_CANVAS=0 falls back cleanly to #000000
+    # 3b. Light-theme override loads engineering_vellum_build.png
+    monkeypatch.setenv("CTL_THEME", "engineering_vellum")
+    sc_vellum = _BuildScene()
+    sc_vellum.setup()
+    assert sc_vellum._ambient_backdrop_path is not None
+    assert sc_vellum._ambient_backdrop_path.name == "engineering_vellum_build.png"
+    monkeypatch.delenv("CTL_THEME", raising=False)
+    lk.apply_theme("warm_chalkboard")
+
+    # 4. CTL_AMBIENT_CANVAS=0 falls back cleanly to solid canvas_bg
     monkeypatch.setenv("CTL_AMBIENT_CANVAS", "0")
     sc4 = _BuildScene()
     sc4.setup()

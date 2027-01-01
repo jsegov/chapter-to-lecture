@@ -28,14 +28,16 @@ if str(SCRIPTS_DIR) not in sys.path:
 import schemas
 import tts_align
 
+_CHALK_PALETTE = schemas.canonical_theme_palette()
+
 _SEMANTIC_CYCLE: tuple[tuple[str, str], ...] = (
-    ("BLUE", schemas.CANONICAL_3B1B_PALETTE["BLUE"]),
-    ("YELLOW", schemas.CANONICAL_3B1B_PALETTE["YELLOW"]),
-    ("TEAL", schemas.CANONICAL_3B1B_PALETTE["TEAL"]),
-    ("GREEN", schemas.CANONICAL_3B1B_PALETTE["GREEN"]),
-    ("RED", schemas.CANONICAL_3B1B_PALETTE["RED"]),
-    ("ORANGE", schemas.CANONICAL_3B1B_PALETTE["ORANGE"]),
-    ("PURPLE", schemas.CANONICAL_3B1B_PALETTE["PURPLE"]),
+    ("BLUE", _CHALK_PALETTE["BLUE"]),
+    ("YELLOW", _CHALK_PALETTE["YELLOW"]),
+    ("TEAL", _CHALK_PALETTE["TEAL"]),
+    ("GREEN", _CHALK_PALETTE["GREEN"]),
+    ("RED", _CHALK_PALETTE["RED"]),
+    ("ORANGE", _CHALK_PALETTE["ORANGE"]),
+    ("PURPLE", _CHALK_PALETTE["PURPLE"]),
 )
 
 
@@ -53,7 +55,7 @@ def _merge_chapter_symbols(
         prior = memory.global_symbol_color_ledger.get(sym)
         if prior is None:
             color_name = spec["color_name"]
-            hex_val = schemas.CANONICAL_3B1B_PALETTE[color_name]
+            hex_val = _CHALK_PALETTE[color_name]
             memory.global_symbol_color_ledger[sym] = schemas.SymbolLedgerEntry(
                 hex=hex_val,
                 color_name=color_name,  # type: ignore[arg-type]
@@ -123,28 +125,28 @@ def _make_ch4_book_memory() -> schemas.BookMemory:
         ),
         global_symbol_color_ledger={
             "P_o": schemas.SymbolLedgerEntry(
-                hex="#83C167",
+                hex="#8DD4A0",
                 color_name="GREEN",
                 meaning="Observed annotator agreement",
                 spoken_as="P sub oh",
                 first_chapter="ch04_collaborative_eval",
             ),
             "P_e": schemas.SymbolLedgerEntry(
-                hex="#FC6255",
+                hex="#FAA99B",
                 color_name="RED",
                 meaning="Expected chance agreement",
                 spoken_as="P sub e",
                 first_chapter="ch04_collaborative_eval",
             ),
             "\\kappa": schemas.SymbolLedgerEntry(
-                hex="#FFFF00",
+                hex="#F2CF6D",
                 color_name="YELLOW",
                 meaning="Cohen's kappa agreement score",
                 spoken_as="kappa",
                 first_chapter="ch04_collaborative_eval",
             ),
             "k": schemas.SymbolLedgerEntry(
-                hex="#58C4DD",
+                hex="#93D2EC",
                 color_name="BLUE",
                 meaning="Number of annotation categories",
                 spoken_as="k",
@@ -214,9 +216,9 @@ def test_symbol_ledger_inheritance_and_collision_detection(tmp_path: Path) -> No
     )
 
     # Inherited symbols keep Ch 4's locked hex colors
-    assert ch5_palette["\\kappa"].hex == "#FFFF00"
+    assert ch5_palette["\\kappa"].hex == "#F2CF6D"
     assert ch5_palette["\\kappa"].color_name == "YELLOW"
-    assert ch5_palette["P_o"].hex == "#83C167"
+    assert ch5_palette["P_o"].hex == "#8DD4A0"
     assert ch5_palette["P_o"].color_name == "GREEN"
 
     # Rebound symbol `k` triggers an explicit NotationCollision with distinct hex
@@ -225,7 +227,7 @@ def test_symbol_ledger_inheritance_and_collision_detection(tmp_path: Path) -> No
     assert collision.symbol == "k"
     assert collision.prior_chapter == "ch04_collaborative_eval"
     assert collision.new_chapter == "ch05_llm_as_judge"
-    assert collision.assigned_hex != "#58C4DD"
+    assert collision.assigned_hex != "#93D2EC"
     assert ch5_palette["k"].hex == collision.assigned_hex
     assert "ch04_collaborative_eval" in collision.disambiguation_note
 

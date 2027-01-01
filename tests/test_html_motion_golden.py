@@ -98,7 +98,7 @@ def test_html_motion_act_stinger_golden_and_cache_hit(
             "title": "Why 85% Agreement Can Still Mislead",
             "subtitle": "Collaborative evals begin when teams measure alignment honestly.",
             "icon": "sparkles",
-            "accent_hex": "#58C4DD",
+            "accent_hex": "#93D2EC",
             "duration_s": 1.0,
             "keyframe_t_s": 0.55,
         },
@@ -202,7 +202,7 @@ def test_html_motion_animated_code_diff_golden_code_and_rubric(
                 "def passes(listing):\n"
                 "    return listing.beds >= 3 and listing.kind == 'single_family'"
             ),
-            "accent_hex": "#83C167",
+            "accent_hex": "#8DD4A0",
             "duration_s": 1.0,
             "width_px": 1200,
             "height_px": 720,

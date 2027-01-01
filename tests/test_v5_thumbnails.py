@@ -1,19 +1,23 @@
-"""Offline test suite for Milestone 3A — Visual-Bible Dynamic Thumbnail Studio & render_assets helpers.
+"""Offline test suite for V6 4-Layout Dynamic Thumbnail Studio & render_assets helpers.
 
-Covers every item in Spec 3 §9.2 #1 plus render_assets.py static viewport & motion profile hooks:
+Covers core thumbnail packaging invariants plus render_assets.py static viewport & motion hooks:
   1. PlaywrightCardRenderer.render_static_viewport() blocks external URLs and serves ctl.local/**.
   2. PlaywrightCardRenderer.render_motion() supports optional level/gop/timescale (draft & final parity).
-  3. Template craft guards: zero CMU Serif, zero italics, zero sub-36px kicker pills, strict x:56..600/y:120..600
-     safe box, YouTube duration-badge clearance (x:1120..1264, y:652..706), and < 2 MB PNG/JPEG cap.
+  3. Template craft guards across all 4 V6 layouts (big_number_poster, full_bleed_paradox,
+     magnified_anomaly, split_reality), _thumb_base.html, and Dual-Mode youtube_feed_sheet.html:
+     zero CMU Serif, zero italics, zero sub-48px text, duration-badge clearance, 1920x1080 default
+     (dpr=1.5) & 3840x2160 --uhd (dpr=3.0) strictly < 10 MB.
   4. RGBA reuse guard rejects opaque RGB or non-zero corner alpha plates while accepting clean RGBA plates.
   5. Mandatory beat-cited ground truth extraction from director_storyboard.json + Spec 2 ExperimentArtifact.
-  6. Title/thumbnail lexical complementarity check (>= 50% content token overlap flag).
-  7. Zero-text 16:9 1K NB3 hero generation (Standard + stateless generateContent JSONL --batch, NEVER flex),
-     BookVisualBible + BookMemory.world_bible conditioning, BICUBIC 1280x720 resize, and SHA-256 caching.
-  8. $0.00 localized compositing (es-419, ja-JP) preserving exact hero SHA-256 + CJK glyph-tofu check.
-  9. Two-stage VLM Math-Consistency + Packaging Gate regression lock on exp1 (s04_b07 kappa=0.48 vs
+  6. Refined short-copy title/thumbnail lexical complementarity check (<= 1 anchor bridge token).
+  7. Zero-text 16:9 1K/2K NB3 hero generation (Standard + stateless generateContent JSONL --batch,
+     NEVER flex), V6 warm_chalkboard BookVisualBible (PLATE_ORDER + cast_poses_rgba.png) + BookMemory
+     conditioning, BICUBIC 1920x1080/3840x2160 resize, and SHA-256 caching.
+  8. $0.00 localized compositing (es-419, ja-JP) preserving exact hero SHA-256 + 0-word pass-through
+     + CJK glyph-tofu check.
+  9. Dual VLM Math-Consistency + Watch-Time-Share Gate regression lock on exp1 (s04_b07 kappa=0.48 vs
      "Worse Than a Coin Flip" -> factual_math_check=="FAIL" hard block vs valid s03_b06/s04_b07 pass),
-     Gate 1/2 >= 3.4 cohesion calibration, Gate 2 Hook 7.8 --video-uri 0s..35s slice, bounded max-1 copy retry.
+     Gate 1/2 >= 3.4 cohesion calibration, Gate 2 Hook 7.8 --video-uri 0s..35s slice, bounded max-1 retry.
  10. Idempotent youtube_publish_pack.md update preserving Spec 3 explorable/shorts markers & CLI --json.
 """
 
@@ -33,7 +37,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "skills" / "chapter-to-lecture" / "scripts"
@@ -78,7 +82,7 @@ def _make_png_bytes(
     size: tuple[int, int],
     *,
     mode: str = "RGB",
-    color: tuple[int, ...] = (12, 18, 28),
+    color: tuple[int, ...] = (25, 35, 31),
 ) -> bytes:
     im = Image.new(mode, size, color)
     buf = io.BytesIO()
@@ -86,14 +90,48 @@ def _make_png_bytes(
     return buf.getvalue()
 
 
+def _make_luminous_chalk_hero_bytes(size: tuple[int, int] = (1344, 756)) -> bytes:
+    """Synthesize a luminous warm_chalkboard 16:9 NB3 hero passing V6 feed photometry."""
+    w, h = size
+    im = Image.new("RGB", (w, h), (25, 35, 31))
+    draw = ImageDraw.Draw(im)
+    # Keep outer 6px dark slate edge & calm top/left bands while drawing generous pastel chalk mass (>=38%)
+    draw.rounded_rectangle(
+        [round(w * 0.08), round(h * 0.30), round(w * 0.46), round(h * 0.90)],
+        radius=max(8, round(w * 0.015)),
+        fill=(242, 237, 226),  # #F2EDE2 chalk ivory
+        outline=(141, 212, 160),  # #8DD4A0 sage chalk
+        width=max(2, round(w * 0.005)),
+    )
+    draw.rounded_rectangle(
+        [round(w * 0.54), round(h * 0.30), round(w * 0.92), round(h * 0.90)],
+        radius=max(8, round(w * 0.015)),
+        fill=(242, 207, 109),  # #F2CF6D butter ochre chalk
+        outline=(250, 169, 155),  # #FAA99B soft coral chalk
+        width=max(2, round(w * 0.005)),
+    )
+    draw.ellipse(
+        [round(w * 0.58), round(h * 0.36), round(w * 0.88), round(h * 0.82)],
+        fill=(147, 210, 236),  # #93D2EC chalk sky blue
+    )
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def _write_clean_rgba_plate(path: Path, size: tuple[int, int] = (512, 512)) -> Path:
-    """Write a valid RGBA plate with all 4 corners alpha == 0 and a glowing center object."""
+    """Write a valid luminous chalk RGBA plate with all 4 corners alpha == 0."""
     path.parent.mkdir(parents=True, exist_ok=True)
     arr = np.zeros((size[1], size[0], 4), dtype=np.uint8)
-    y0, y1 = size[1] // 4, (3 * size[1]) // 4
-    x0, x1 = size[0] // 4, (3 * size[0]) // 4
-    arr[y0:y1, x0:x1, :3] = (88, 196, 221)
+    pad_y = max(12, size[1] // 16)
+    pad_x = max(12, size[0] // 16)
+    y0, y1 = pad_y, size[1] - pad_y
+    x0, x1 = pad_x, size[0] - pad_x
+    arr[y0:y1, x0:x1, :3] = (242, 237, 226)  # #F2EDE2 high-key chalk ivory
     arr[y0:y1, x0:x1, 3] = 255
+    mid_y0, mid_y1 = size[1] // 4, (3 * size[1]) // 4
+    mid_x0, mid_x1 = size[0] // 4, (3 * size[0]) // 4
+    arr[mid_y0:mid_y1, mid_x0:mid_x1, :3] = (242, 207, 109)  # #F2CF6D butter ochre
     Image.fromarray(arr, mode="RGBA").save(path, format="PNG")
     return path
 
@@ -150,8 +188,8 @@ def _build_ch4_storyboard_dict() -> dict[str, Any]:
             "estimated_duration_sec": est_sec,
             "active_palette_keys": ["BLUE", "GREEN", "RED", "YELLOW"],
             "source_grounding": {"source_pages": [idx]},
-            "canvas_entry_state": "clean_obsidian",
-            "canvas_exit_state": "clean_obsidian",
+            "canvas_entry_state": "clean_chalkboard",
+            "canvas_exit_state": "clean_chalkboard",
             "audio_manifest_ref": f"03_audio/{scene_id}_audio_manifest.json",
             "beats": beats,
         }
@@ -341,17 +379,15 @@ Pause & Ponder: What is kappa here?
         vb_dir = book_dir / "visual_bible"
         vb_dir.mkdir(parents=True, exist_ok=True)
         plates_dict: dict[str, Any] = {}
-        for pid, fname, is_rgba in (
-            ("ref_world_isometric", "ref_world_isometric.png", False),
-            ("ref_metaphor_object", "ref_metaphor_object.png", True),
-            ("ref_human_silhouette", "ref_human_silhouette.png", True),
-            ("ref_backdrop_texture", "ref_backdrop_texture.png", False),
-        ):
+        rgba_plate_ids = {"ref_metaphor_object", "ref_human_cast"}
+        for pid in schemas.PLATE_ORDER:
+            fname = f"{pid}.png"
+            is_rgba = pid in rgba_plate_ids
             p = vb_dir / fname
             if is_rgba:
                 _write_clean_rgba_plate(p, (256, 256))
             else:
-                p.write_bytes(_make_png_bytes((256, 144), mode="RGB", color=(10, 16, 26)))
+                p.write_bytes(_make_png_bytes((256, 144), mode="RGB", color=(25, 35, 31)))
             plates_dict[pid] = {
                 "plate_id": pid,
                 "path": f"visual_bible/{fname}",
@@ -362,24 +398,24 @@ Pause & Ponder: What is kappa here?
                 "height_px": 256 if is_rgba else 144,
             }
         sheet_path = vb_dir / "style_contact_sheet.png"
-        sheet_path.write_bytes(_make_png_bytes((640, 360), mode="RGB", color=(8, 12, 20)))
+        sheet_path.write_bytes(_make_png_bytes((640, 360), mode="RGB", color=(25, 35, 31)))
 
         world_kit: dict[str, Any] | None = None
         if with_world_bible:
-            sil_sheet = vb_dir / "silhouette_poses_rgba.png"
-            _write_clean_rgba_plate(sil_sheet, (384, 256))
+            cast_sheet = vb_dir / "cast_poses_rgba.png"
+            _write_clean_rgba_plate(cast_sheet, (384, 256))
             world_kit = {
                 "world_archetype": "cyclic_lifecycle_campus",
                 "scope_mode": "full_book",
-                "silhouette_sheet_path": "visual_bible/silhouette_poses_rgba.png",
-                "silhouette_sheet_sha256": schemas.file_sha256(sil_sheet),
+                "silhouette_sheet_path": "visual_bible/cast_poses_rgba.png",
+                "silhouette_sheet_sha256": schemas.file_sha256(cast_sheet),
                 "approved": True,
             }
 
         bible_payload: dict[str, Any] = {
             "schema_version": "1.0",
             "book_id": "evals_for_ai_engineers",
-            "aesthetic_preset": "obsidian_isometric_minimal",
+            "aesthetic_preset": "warm_chalkboard",
             "reference_plates": plates_dict,
             "style_contact_sheet_path": "visual_bible/style_contact_sheet.png",
             "approved": True,
@@ -424,6 +460,7 @@ Pause & Ponder: What is kappa here?
 
 def _build_valid_ch4_plan() -> th.ThumbnailPlan:
     return th.ThumbnailPlan(
+        theme_id="warm_chalkboard",
         book_id="evals_for_ai_engineers",
         chapter_id="ch04_alignment_kappa",
         lesson_title="Why Raw Agreement Lies in AI Evals",
@@ -431,82 +468,89 @@ def _build_valid_ch4_plan() -> th.ThumbnailPlan:
             th.ThumbnailConceptSpec(
                 concept_id="A",
                 slug="skew_coin_flip",
+                layout_archetype="big_number_poster",
                 hook_archetype="paradox_metric",
-                paired_title="Why 85% Agreement on AI Evals Is Worse Than a Coin Flip",
-                headline_primary="85% RAW",
-                headline_secondary="KAPPA = −0.58",
-                accent_token="cyan",
-                secondary_accent_token="coral",
+                paired_title="When 85% AI Agreement Is Worse Than Guessing",
+                headline_primary="85%",
+                headline_secondary="= COIN FLIP",
+                accent_role="highlight",
+                secondary_accent_role="alert",
                 cited_beat_id="s03_b06",
                 experiment_ref="ch4_eval_experiment",
                 nb3_prompt=(
-                    "Isometric 10x10 obsidian calibration grid with 90.5% shaded chance overlap "
-                    "cells and glowing coral fault border anchored on the right half of frame."
+                    "Oversized hand-drawn chalk balance scale tipping under a skewed 10x10 "
+                    "calibration matrix in warm ivory, butter ochre, and soft coral on the right."
                 ),
                 localized_copy={
                     "es-419": {
-                        "primary": "85% BRUTO",
-                        "secondary": "KAPPA = −0.58",
-                        "title": "Por qué 85% de acuerdo en evals es peor que una moneda",
+                        "primary": "85%",
+                        "secondary": "= AZAR",
+                        "title": "Cuando el 85% de acuerdo en IA es peor que adivinar",
                     },
                     "ja-JP": {
-                        "primary": "85% 一致",
-                        "secondary": "カッパ = −0.58",
-                        "title": "なぜ85%一致でもコイントス未満になるのか",
+                        "primary": "85%",
+                        "secondary": "= コイントス",
+                        "title": "なぜ85%一致でも当て推量未満になるのか",
                     },
                 },
             ),
             th.ThumbnailConceptSpec(
                 concept_id="B",
                 slug="duplex_team_split",
-                hook_archetype="human_conflict",
-                paired_title="How Engineering Teams Actually Agree on AI Quality",
-                headline_primary="2 PASS",
-                headline_secondary="1 FAIL",
-                accent_token="emerald",
-                secondary_accent_token="coral",
+                layout_archetype="full_bleed_paradox",
+                hook_archetype="visual_riddle",
+                paired_title="Why Senior Engineers Can't Agree If AI Works",
+                headline_primary=None,
+                headline_secondary=None,
+                accent_role="pass",
+                secondary_accent_role="alert",
                 cited_beat_id="s01_b05",
                 nb3_prompt=(
-                    "Three minimalist geometric dark-slate human silhouettes projecting two "
-                    "emerald and one coral light beam onto a split investor_duplex structure."
+                    "Full-bleed hand-drawn chalk visual riddle of diverse engineers colliding "
+                    "bold sage check and coral cross cards over the investor_duplex listing."
                 ),
                 localized_copy={
                     "es-419": {
-                        "primary": "2 PASA",
-                        "secondary": "1 FALLA",
-                        "title": "Cómo logran acuerdo real los equipos de ingeniería en IA",
+                        "title": "Por qué ingenieros senior no coinciden si la IA funciona",
                     },
                     "ja-JP": {
-                        "primary": "2 合格",
-                        "secondary": "1 不合格",
-                        "title": "AI品質評価でチーム合意を作る仕組み",
+                        "title": "なぜシニアエンジニアはAI評価で意見が割れるのか",
                     },
                 },
             ),
             th.ThumbnailConceptSpec(
                 concept_id="C",
                 slug="collusion_prism",
-                hook_archetype="mechanism_visual",
-                paired_title="The Synthetic Collusion Trap in LLM Evals",
-                headline_primary="FAKE κ = 0.89",
-                headline_secondary="58% PREC.",
-                accent_token="teal",
-                secondary_accent_token="coral",
+                layout_archetype="magnified_anomaly",
+                hook_archetype="mechanism_anomaly",
+                paired_title="The Hidden Trap Faking 95% Judge Agreement",
+                headline_primary="SAME AI.",
+                headline_secondary=None,
+                text_pocket="upper_left",
+                accent_role="highlight",
+                secondary_accent_role="alert",
+                annotation=th.AnnotationOverlaySpec(
+                    kind="focal_circle_arrow",
+                    target_cx_pct=64.0,
+                    target_cy_pct=54.0,
+                    target_rx_pct=16.0,
+                    target_ry_pct=20.0,
+                    accent_role="alert",
+                    arrow_accent_role="highlight",
+                ),
                 cited_beat_id="s08_b04",
                 nb3_prompt=(
-                    "Two identical frosted dark-obsidian review booths separated by a glowing "
-                    "crimson collusion prism refracting correlated optical beams on the right."
+                    "Extreme macro chalk close-up of two twin evaluation scorecards linked to "
+                    "the exact same underlying model cable centered in the right-center focal area."
                 ),
                 localized_copy={
                     "es-419": {
-                        "primary": "κ = 0.89 FALSO",
-                        "secondary": "58% PREC.",
-                        "title": "La trampa de colusión sintética en jueces LLM",
+                        "primary": "MISMA IA.",
+                        "title": "La trampa oculta que finge 95% de acuerdo en jueces",
                     },
                     "ja-JP": {
-                        "primary": "偽 κ = 0.89",
-                        "secondary": "精度 58%",
-                        "title": "LLM評価に潜む合成結託の罠",
+                        "primary": "同じAI。",
+                        "title": "95%一致を偽装するAI評価の隠れた罠",
                     },
                 },
             ),
@@ -526,7 +570,7 @@ def test_render_static_viewport_blocks_external_and_serves_ctl_local(
     custom_dir = tmp_path / "mounted_assets"
     custom_dir.mkdir()
     sample_png = custom_dir / "hero_patch.png"
-    sample_png.write_bytes(_make_png_bytes((200, 120), mode="RGB", color=(88, 196, 221)))
+    sample_png.write_bytes(_make_png_bytes((200, 120), mode="RGB", color=(147, 210, 236)))
 
     html = """<!DOCTYPE html>
 <html>
@@ -539,8 +583,8 @@ def test_render_static_viewport_blocks_external_and_serves_ctl_local(
       font-weight: 700;
       font-style: normal;
     }
-    html, body { margin: 0; width: 640px; height: 360px; background: var(--ctl-bg-void, #06090F); }
-    #title { font-family: 'Inter', sans-serif; font-weight: 700; font-size: 48px; color: #F0F6FC; }
+    html, body { margin: 0; width: 640px; height: 360px; background: var(--ctl-bg-canvas, #19231F); }
+    #title { font-family: 'Inter', sans-serif; font-weight: 700; font-size: 48px; color: #F2EDE2; }
   </style>
 </head>
 <body>
@@ -608,8 +652,8 @@ def test_render_motion_supports_level_gop_timescale_for_draft_and_final(
     motion_html = """<!DOCTYPE html>
 <html>
 <head><style>
-  html, body { margin: 0; background: #06090F; width: 100%; height: 100%; }
-  #motion-root { width: 100%; height: 100%; background: #06090F; }
+  html, body { margin: 0; background: #19231F; width: 100%; height: 100%; }
+  #motion-root { width: 100%; height: 100%; background: #19231F; }
 </style></head>
 <body>
   <div id="motion-root"></div>
@@ -696,51 +740,73 @@ def test_render_motion_supports_level_gop_timescale_for_draft_and_final(
 
 def test_thumbnail_templates_enforce_banned_font_italic_and_cjk_stack() -> None:
     tpl_dir = ra.resolve_templates_dir() / "thumbnails"
-    thumb_src = (tpl_dir / "thumb_dynamic_16x9.html").read_text(encoding="utf-8")
+    base_src = (tpl_dir / "_thumb_base.html").read_text(encoding="utf-8")
     feed_src = (tpl_dir / "youtube_feed_sheet.html").read_text(encoding="utf-8")
 
-    # Hard bans on thumb_dynamic_16x9.html
-    assert "CMU Serif" not in thumb_src
-    assert "cmun" not in thumb_src.lower()
-    assert "font-style: italic" not in thumb_src.lower()
-    assert "Inter-Italic" not in thumb_src
-    assert '"Noto Sans CJK JP"' in thumb_src
-    assert '"Noto Sans CJK SC"' in thumb_src
-    assert '"Hiragino Sans"' in thumb_src
-    assert '"Yu Gothic"' in thumb_src
-    assert "https://ctl.local/tokens.css" in thumb_src
-    assert "https://ctl.local/fonts/Inter-Bold.ttf" in thumb_src
+    # Verify exact 4-layout V6 archetype template suite extending _thumb_base.html
+    expected_archetypes = {
+        "big_number_poster": "thumb_big_number_poster.html",
+        "full_bleed_paradox": "thumb_full_bleed_paradox.html",
+        "magnified_anomaly": "thumb_magnified_anomaly.html",
+        "split_reality": "thumb_split_reality.html",
+    }
+    assert th.ARCHETYPE_TEMPLATE_MAP == expected_archetypes
+    all_srcs = [base_src, feed_src]
+    for tpl_name in expected_archetypes.values():
+        arch_src = (tpl_dir / tpl_name).read_text(encoding="utf-8")
+        assert "_thumb_base.html" in arch_src
+        all_srcs.append(arch_src)
 
-    # Zero external non-ctl.local URLs in either template
-    for src in (thumb_src, feed_src):
+    # Hard bans on _thumb_base.html and all 4 layouts
+    for src in all_srcs:
+        assert "CMU Serif" not in src
+        assert "cmun" not in src.lower()
+        assert "font-style: italic" not in src.lower()
+        assert "Inter-Italic" not in src
         for url in {
             tok
             for tok in src.split()
-            if "http://" in tok or ("https://" in tok and "https://ctl.local" not in tok)
+            if (
+                ("http://" in tok and "http://www.w3.org/2000/svg" not in tok)
+                or ("https://" in tok and "https://ctl.local" not in tok)
+            )
         }:
             raise AssertionError(f"Unexpected external URL in thumbnail template: {url}")
 
+    # Offline font, rough.js, and CJK fallback stack contracts on _thumb_base.html
+    assert '"Noto Sans CJK JP"' in base_src
+    assert '"Noto Sans CJK SC"' in base_src
+    assert '"Hiragino Sans"' in base_src
+    assert '"Yu Gothic"' in base_src
+    assert "https://ctl.local/tokens.css" in base_src
+    assert "https://ctl.local/vendor/roughjs/rough.js" in base_src
+    assert "https://ctl.local/fonts/Inter-Bold.ttf" in base_src
+    assert "https://ctl.local/fonts/Inter-Black.ttf" in base_src
+
+    # Dual-Mode YouTube Feed Simulator (#0F0F0F Dark + #FFFFFF Light)
+    assert "#0F0F0F" in feed_src and "#FFFFFF" in feed_src
     assert "380px" in feed_src and "214px" in feed_src
+    assert "320px" in feed_src and "180px" in feed_src
     assert "168px" in feed_src and "94px" in feed_src
 
 
-def test_dom_qa_catches_cmu_serif_italic_sub36_pill_and_duration_badge_overlap(
+def test_dom_qa_catches_cmu_serif_italic_sub48_pill_and_duration_badge_overlap(
     tmp_path: Path,
     shared_renderer: ra.PlaywrightCardRenderer,
 ) -> None:
     bad_html = """<!DOCTYPE html>
 <html>
 <head><style>
-  html, body { margin: 0; width: 1280px; height: 720px; background: #06090F; }
+  html, body { margin: 0; width: 1280px; height: 720px; background: #19231F; }
   #thumb-root { position: relative; width: 1280px; height: 720px; }
-  .pill { position: absolute; left: 60px; top: 40px; font-size: 20px; font-family: 'Inter', sans-serif; color: #fff; }
-  .h1 { position: absolute; left: 60px; top: 180px; font-size: 80px; font-family: 'CMU Serif', serif; font-style: italic; color: #fff; }
-  .badge-hit { position: absolute; left: 1130px; top: 660px; font-size: 60px; font-family: 'Inter', sans-serif; color: #fff; }
+  .pill { position: absolute; left: 60px; top: 40px; font-size: 20px; border-radius: 999px; font-family: 'Inter', sans-serif; color: #F2EDE2; }
+  .h1 { position: absolute; left: 60px; top: 180px; font-size: 80px; font-family: 'CMU Serif', serif; font-style: italic; color: #F2EDE2; }
+  .badge-hit { position: absolute; left: 1130px; top: 660px; font-size: 60px; font-family: 'Inter', sans-serif; color: #F2EDE2; }
 </style></head>
 <body>
   <div id="thumb-root">
-    <div class="pill">AI EVALS CH 04</div>
-    <div class="h1" data-thumb-text="primary">KAPPA = 0.48</div>
+    <div class="pill">MICRO KICKER</div>
+    <div class="h1" data-thumb-text="primary">85% RAW</div>
     <div class="badge-hit" data-thumb-text="secondary">OVERLAP</div>
   </div>
 </body>
@@ -764,7 +830,8 @@ def test_dom_qa_catches_cmu_serif_italic_sub36_pill_and_duration_badge_overlap(
     assert "too_many_text_elements" in issues_joined
     assert "banned_cmu_serif_font" in issues_joined
     assert "banned_italic_font_style" in issues_joined
-    assert "banned_sub_36px_text" in issues_joined
+    assert "banned_sub_48px_text" in issues_joined
+    assert "banned_pill_badge" in issues_joined
     assert "text_overlaps_youtube_duration_badge" in issues_joined
 
 
@@ -781,14 +848,14 @@ def test_rgba_reuse_guard_rejects_opaque_and_accepts_transparent_rgba(
 
     # 1. Opaque 4:3 RGB plate MUST raise ValueError
     opaque_rgb = chapter_dir / "opaque_4x3.png"
-    opaque_rgb.write_bytes(_make_png_bytes((800, 600), mode="RGB", color=(14, 20, 32)))
+    opaque_rgb.write_bytes(_make_png_bytes((800, 600), mode="RGB", color=(25, 35, 31)))
     with pytest.raises(ValueError, match="mode='RGBA'"):
         th.validate_reusable_rgba_plate(opaque_rgb)
 
     # 2. RGBA plate with non-zero corner alpha MUST raise ValueError
     bad_corner_rgba = chapter_dir / "bad_corner_rgba.png"
     arr = np.zeros((256, 256, 4), dtype=np.uint8)
-    arr[40:200, 40:200] = (88, 196, 221, 255)
+    arr[40:200, 40:200] = (147, 210, 236, 255)
     arr[0, 255, 3] = 255  # top-right corner opaque!
     Image.fromarray(arr, mode="RGBA").save(bad_corner_rgba, format="PNG")
     with pytest.raises(ValueError, match="all 4 corners must have alpha == 0"):
@@ -796,19 +863,21 @@ def test_rgba_reuse_guard_rejects_opaque_and_accepts_transparent_rgba(
 
     # End-to-end generate_thumbnails rejects opaque reuse_transparent_plate
     bad_plan = th.ThumbnailPlan(
+        theme_id="warm_chalkboard",
         candidates=[
             th.ThumbnailConceptSpec(
                 concept_id="A",
                 slug="opaque_reject",
-                hook_archetype="mechanism_visual",
+                layout_archetype="big_number_poster",
+                hook_archetype="mechanism_anomaly",
                 paired_title="Why Opaque Video Plates Break Thumbnail Craft",
                 headline_primary="NO SEAMS",
-                headline_secondary="RGBA ONLY",
+                headline_secondary="RGBA",
                 cited_beat_id="s01_b05",
-                nb3_prompt="Architectural prism floating cleanly in dark obsidian space on right.",
+                nb3_prompt="Hand-drawn chalk balance prism floating cleanly on warm chalkboard right.",
                 reuse_transparent_plate=str(opaque_rgb),
             )
-        ]
+        ],
     )
     with pytest.raises(ValueError, match="mode='RGBA'"):
         th.generate_thumbnails(
@@ -819,24 +888,26 @@ def test_rgba_reuse_guard_rejects_opaque_and_accepts_transparent_rgba(
             renderer=shared_renderer,
         )
 
-    # 3. Clean RGBA plate (all 4 corners alpha == 0) PASSES cleanly!
+    # 3. Clean RGBA plate (all 4 corners alpha == 0) PASSES cleanly at 1920x1080 default!
     clean_rgba = _write_clean_rgba_plate(chapter_dir / "clean_prism_rgba.png", (512, 512))
     assert th.validate_reusable_rgba_plate(clean_rgba) == (512, 512)
 
     good_plan = th.ThumbnailPlan(
+        theme_id="warm_chalkboard",
         candidates=[
             th.ThumbnailConceptSpec(
                 concept_id="A",
                 slug="rgba_prism_pass",
-                hook_archetype="mechanism_visual",
-                paired_title="How Clean Alpha Plates Float Seamlessly on Dark Obsidian",
+                layout_archetype="big_number_poster",
+                hook_archetype="mechanism_anomaly",
+                paired_title="How Clean Alpha Plates Float Seamlessly on Chalkboard",
                 headline_primary="CLEAN",
                 headline_secondary="RGBA PLATE",
                 cited_beat_id="s01_b05",
-                nb3_prompt="Isolated architectural frosted prism floating on right obsidian canvas.",
+                nb3_prompt="Isolated hand-drawn chalk balance prism floating on right chalkboard canvas.",
                 reuse_transparent_plate=str(clean_rgba),
             )
-        ]
+        ],
     )
     report = th.generate_thumbnails(
         chapter_dir,
@@ -845,12 +916,13 @@ def test_rgba_reuse_guard_rejects_opaque_and_accepts_transparent_rgba(
         dry_run=True,
         renderer=shared_renderer,
     )
-    assert report.passed is True
+    assert report.passed is True, report.candidates[0].failure_reasons
+    assert report.dpr == th.THUMB_DEFAULT_DPR
     assert report.candidates[0].hero_source == "reused_rgba_plate"
     out_file = chapter_dir / report.candidates[0].output_path
     assert out_file.is_file()
     with Image.open(out_file) as im:
-        assert im.size == (1280, 720)
+        assert im.size == (1920, 1080)
 
 
 # ---------------------------------------------------------------------------
@@ -886,14 +958,15 @@ def test_beat_ground_truth_extraction_and_lexical_complementarity(tmp_path: Path
             sb, "s04_b07", workspace_dir=chapter_dir, experiment_ref="ch4_eval_experiment"
         )
 
-    # Title/thumbnail lexical complementarity check
-    ratio_ok, redundant_ok, _ = th.compute_title_thumb_overlap(
-        "Why 85% Agreement on AI Evals Is Worse Than a Coin Flip",
-        "85% RAW",
-        "KAPPA = −0.58",
+    # Refined <= 1 bridge-token title/thumbnail lexical complementarity check
+    ratio_ok, redundant_ok, matched_ok = th.compute_title_thumb_overlap(
+        "When 85% AI Agreement Is Worse Than Guessing",
+        "85%",
+        "= COIN FLIP",
     )
     assert ratio_ok < 0.50
     assert redundant_ok is False
+    assert matched_ok == ["85%"]
 
     ratio_bad, redundant_bad, matched = th.compute_title_thumb_overlap(
         "The Synthetic Collusion Trap in LLM Evals",
@@ -904,17 +977,18 @@ def test_beat_ground_truth_extraction_and_lexical_complementarity(tmp_path: Path
     assert redundant_bad is True
     assert "synthetic" in matched and "collusion" in matched
 
-    # Schema enforces <= 5 display words
-    with pytest.raises(ValueError, match="exceeds max 5 displayed words"):
+    # Schema enforces <= 3 display words on big_number_poster
+    with pytest.raises(ValueError, match="exceeds max 3 display words"):
         th.ThumbnailConceptSpec(
             concept_id="A",
             slug="too_wordy",
+            layout_archetype="big_number_poster",
             hook_archetype="paradox_metric",
             paired_title="Why Raw Agreement Misleads AI Eval Teams Today",
-            headline_primary="ONE TWO THREE",
-            headline_secondary="FOUR FIVE SIX",
+            headline_primary="ONE TWO",
+            headline_secondary="THREE FOUR",
             cited_beat_id="s03_b06",
-            nb3_prompt="Detailed obsidian grid on right side of frame with coral highlight.",
+            nb3_prompt="Detailed hand-drawn chalk grid on right side of frame with coral highlight.",
         )
 
 
@@ -929,11 +1003,12 @@ def test_nb3_standard_and_batch_generation_caching_and_world_bible_conditioning(
 ) -> None:
     _book_dir, chapter_dir = _create_workspace_fixture(tmp_path)
     plan = th.ThumbnailPlan(
-        candidates=[_build_valid_ch4_plan().candidates[1]]
-    )  # Variant B (human_conflict)
+        theme_id="warm_chalkboard",
+        candidates=[_build_valid_ch4_plan().candidates[1]],
+    )  # Variant B (full_bleed_paradox with engineers + investor_duplex prop)
 
-    # Mock NB3 returning 1344x756 (16:9 1K native) so BICUBIC resize to 1280x720 is exercised
-    fake_nb3_png = _make_png_bytes((1344, 756), mode="RGB", color=(14, 22, 34))
+    # Mock NB3 returning 1344x756 (16:9 1K native) so BICUBIC resize to 1920x1080 is exercised
+    fake_nb3_png = _make_luminous_chalk_hero_bytes((1344, 756))
     fake_b64 = base64.b64encode(fake_nb3_png).decode("ascii")
 
     std_calls: list[dict[str, Any]] = []
@@ -963,7 +1038,7 @@ def test_nb3_standard_and_batch_generation_caching_and_world_bible_conditioning(
         client=fake_std_client,
         renderer=shared_renderer,
     )
-    assert rep1.passed is True
+    assert rep1.passed is True, rep1.candidates[0].failure_reasons
     assert len(std_calls) == 1
     call_kw = std_calls[0]
     assert "service_tier" not in call_kw
@@ -973,17 +1048,18 @@ def test_nb3_standard_and_batch_generation_caching_and_world_bible_conditioning(
 
     prompt_text = call_kw["input"][0]["text"]
     assert genmedia_assets.STRICT_ZERO_TEXT_CLAUSE in prompt_text
-    assert "0% to 46%" in prompt_text
+    assert "COMPOSITION LOCK (full_bleed_paradox)" in prompt_text
     assert "CONCEPT-LEGIBLE METAPHOR LAW" in prompt_text
-    # Visual Bible (3) + world_kit silhouette sheet (1) + recurring prop (1) + poses (2) -> <= 14 refs
+    # Visual Bible PLATE_ORDER (4) + cast_poses_rgba.png (1) + recurring prop (1) + poses (2) -> <= 14 refs
     img_parts = [p for p in call_kw["input"] if p.get("type") == "image"]
     assert 4 <= len(img_parts) <= genmedia_assets.MAX_NB3_REFERENCE_IMAGES
     assert "world_prop_investor_duplex" in prompt_text
+    assert "world_kit_cast_poses_sheet" in prompt_text
 
     assert rep1.candidates[0].hero_source == "nb3_standard"
     hero_path = chapter_dir / rep1.candidates[0].hero_image_path
     with Image.open(hero_path) as him:
-        assert him.size == (1280, 720)
+        assert him.size == (1920, 1080)
     assert rep1.telemetry_summary["total_thought_tokens"] == 1500
 
     # Re-run MUST hit SHA-256 hero cache ($0 NB3 calls!)
@@ -1057,7 +1133,7 @@ def test_nb3_standard_and_batch_generation_caching_and_world_bible_conditioning(
         renderer=shared_renderer,
         sleep_fn=lambda _: None,
     )
-    assert rep_batch.passed is True
+    assert rep_batch.passed is True, rep_batch.candidates[0].failure_reasons
     assert rep_batch.batch_mode is True
     assert rep_batch.candidates[0].hero_source == "nb3_batch"
     assert len(uploaded_jsonl_lines) == 1
@@ -1071,7 +1147,7 @@ def test_nb3_standard_and_batch_generation_caching_and_world_bible_conditioning(
 
 
 # ---------------------------------------------------------------------------
-# 6. Full Offline E2E: 1280x720 PNGs, Feed Sheet, $0 Locales, Tofu & Publish Pack
+# 6. Full Offline E2E: 1920x1080 + UHD 3840x2160, Feed Sheet, $0 Locales, Tofu & Publish Pack
 # ---------------------------------------------------------------------------
 
 
@@ -1091,23 +1167,26 @@ def test_e2e_thumbnails_feed_sheet_localized_cjk_tofu_and_publish_pack(
         renderer=shared_renderer,
     )
 
-    assert report.passed is True
+    assert report.passed is True, [c.failure_reasons for c in report.candidates]
+    assert report.theme_id == "warm_chalkboard"
+    assert report.dpr == th.THUMB_DEFAULT_DPR
     assert report.duration_label == "23:26"
     assert report.publish_pack_updated is True
     assert len(report.candidates) == 3
 
-    # Verify all 3 base thumbnails: 1280x720, < 2 MB, DOM QA clean, duration badge clear
+    # Verify all 3 base thumbnails: 1920x1080, < 10 MB, DOM QA + photometry clean
     for cand in report.candidates:
         assert cand.dom_qa_passed is True
         assert cand.dom_qa_issues == []
-        assert cand.width_px == 1280
-        assert cand.height_px == 720
+        assert cand.photometry.get("passed") is True
+        assert cand.width_px == 1920
+        assert cand.height_px == 1080
         assert 0 < cand.file_size_bytes < th.THUMB_MAX_FILE_BYTES
-        assert cand.display_word_count <= 5
+        assert cand.display_word_count <= 3
         out_path = chapter_dir / cand.output_path
         assert out_path.is_file()
         with Image.open(out_path) as im:
-            assert im.size == (1280, 720)
+            assert im.size == (1920, 1080)
 
         # Verify $0 localized es-419 and ja-JP variants preserve EXACT base hero SHA-256!
         for lang in ("es-419", "ja-JP"):
@@ -1115,18 +1194,25 @@ def test_e2e_thumbnails_feed_sheet_localized_cjk_tofu_and_publish_pack(
             assert loc["hero_image_sha256"] == cand.hero_image_sha256
             assert loc["dom_qa_passed"] is True
             assert loc["missing_glyph_ratio"] == 0.0
-            assert loc["checked_chars"] > 0
+            if cand.headline_primary is None:
+                assert loc.get("zero_word_passthrough") is True
+                assert loc["checked_chars"] == 0
+            else:
+                assert loc["checked_chars"] > 0
             loc_path = chapter_dir / loc["output_path"]
             assert loc_path.is_file()
             with Image.open(loc_path) as lim:
-                assert lim.size == (1280, 720)
+                assert lim.size == (1920, 1080)
             assert loc["file_size_bytes"] < th.THUMB_MAX_FILE_BYTES
 
-    # Verify youtube_feed_mockup.png + saved JSON manifests
+    # Verify Dual-Mode youtube_feed_mockup.png + saved JSON manifests
     feed_path = chapter_dir / report.feed_mockup_path
     assert feed_path.is_file()
     with Image.open(feed_path) as fim:
-        assert fim.size == (1360, 1080)  # Includes style_contact_sheet.png strip
+        assert fim.size == (
+            1640,
+            1240,
+        )  # Dual-Mode #0F0F0F/#FFFFFF + style_contact_sheet.png Band 4
     assert (chapter_dir / "05_output" / "thumbnails" / "thumbnail_plan.json").is_file()
     assert (chapter_dir / "05_output" / "thumbnails" / "packaging_qa_report.json").is_file()
 
@@ -1135,7 +1221,7 @@ def test_e2e_thumbnails_feed_sheet_localized_cjk_tofu_and_publish_pack(
     pack_v1 = pack_path.read_text(encoding="utf-8")
     assert th.PUBLISH_PACK_THUMBS_START in pack_v1
     assert th.PUBLISH_PACK_THUMBS_END in pack_v1
-    assert "Why 85% Agreement on AI Evals Is Worse Than a Coin Flip" in pack_v1
+    assert "When 85% AI Agreement Is Worse Than Guessing" in pack_v1
     assert "thumb_A_skew_coin_flip.png" in pack_v1
     assert "<!-- CTL_SPEC3_EXPLORABLE_LINK -->" in pack_v1
     assert "<!-- CTL_SPEC3_SHORTS_LINKS -->" in pack_v1
@@ -1143,6 +1229,27 @@ def test_e2e_thumbnails_feed_sheet_localized_cjk_tofu_and_publish_pack(
     # Re-applying publish pack update is 100% idempotent
     assert th.update_youtube_publish_pack_thumbnails(pack_path, report) is True
     assert pack_path.read_text(encoding="utf-8") == pack_v1
+
+    # Verify --uhd (dpr=3.0 -> 3840x2160 4K UHD strictly < 10 MB)
+    uhd_plan = th.ThumbnailPlan(
+        theme_id="warm_chalkboard",
+        candidates=[plan.candidates[0]],
+    )
+    uhd_report = th.generate_thumbnails(
+        chapter_dir,
+        plan=uhd_plan,
+        uhd=True,
+        skip_vlm_qa=True,
+        dry_run=True,
+        renderer=shared_renderer,
+    )
+    assert uhd_report.passed is True, uhd_report.candidates[0].failure_reasons
+    assert uhd_report.dpr == th.THUMB_UHD_DPR
+    assert uhd_report.candidates[0].width_px == 3840
+    assert uhd_report.candidates[0].height_px == 2160
+    assert 0 < uhd_report.candidates[0].file_size_bytes < th.THUMB_MAX_FILE_BYTES
+    with Image.open(chapter_dir / uhd_report.candidates[0].output_path) as uhd_im:
+        assert uhd_im.size == (3840, 2160)
 
     # Verify synthetic glyph-tofu detector catches unassigned codepoints accurately
     tofu_holder: dict[str, Any] = {}
@@ -1160,21 +1267,22 @@ def test_e2e_thumbnails_feed_sheet_localized_cjk_tofu_and_publish_pack(
     assert "\u0378" in tofu_holder["missing_chars"]
     assert "fonts-noto-cjk" in th.CJK_FONT_INSTALL_ADVISORY
 
-    # Verify JPEG quality-95 fallback triggers ONLY when PNG exceeds max_bytes cap
+    # Verify JPEG quality-95 fallback triggers ONLY when PNG exceeds max_bytes cap (preserving 1920x1080)
     noisy = Image.fromarray(
-        np.random.default_rng(7).integers(0, 255, size=(720, 1280, 3), dtype=np.uint8),
+        np.random.default_rng(7).integers(0, 255, size=(1080, 1920, 3), dtype=np.uint8),
         mode="RGB",
     )
     big_png = tmp_path / "dense_texture.png"
     noisy.save(big_png, format="PNG")
-    out_capped, fmt, size_b = th.enforce_youtube_size_cap(big_png, max_bytes=1_000_000)
+    out_capped, fmt, size_b, dims = th.enforce_youtube_size_cap(big_png, max_bytes=1_000_000)
     assert fmt == "JPEG"
     assert out_capped.suffix == ".jpg"
+    assert dims == (1920, 1080)
     assert size_b > 0
 
 
 # ---------------------------------------------------------------------------
-# 7. Two-Stage Math-Consistency VLM Gate (exp1 Regression Lock + Valid Pass + Hook 7.8 + Retry)
+# 7. Dual VLM Math-Consistency Gate (exp1 Regression Lock + Valid Pass + Hook 7.8 + Retry)
 # ---------------------------------------------------------------------------
 
 
@@ -1188,24 +1296,26 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
     # --- CASE 1: exp1 Math Blind Spot Regression Lock ---
     # s04_b07 ground truth has kappa = 0.48 (positive!), paired with false title "Worse Than a Coin Flip"!
     bad_math_plan = th.ThumbnailPlan(
+        theme_id="warm_chalkboard",
         candidates=[
             th.ThumbnailConceptSpec(
                 concept_id="A",
                 slug="bad_coin_flip_kappa_048",
+                layout_archetype="big_number_poster",
                 hook_archetype="paradox_metric",
-                paired_title="Why 85% Agreement on AI Evals Is Worse Than a Coin Flip",
-                headline_primary="85% RAW",
-                headline_secondary="KAPPA = 0.48",
-                accent_token="cyan",
-                secondary_accent_token="coral",
+                paired_title="When 85% AI Agreement Is Worse Than a Coin Flip",
+                headline_primary="85%",
+                headline_secondary="= COIN FLIP",
+                accent_role="highlight",
+                secondary_accent_role="alert",
                 cited_beat_id="s04_b07",
                 experiment_ref="ch4_eval_experiment",
                 nb3_prompt=(
-                    "Right-weighted isometric 10x10 obsidian chance grid illustrating 85% raw "
-                    "agreement over deep matte #06090F void with cyan and coral edges."
+                    "Right-weighted hand-drawn chalk 10x10 calibration grid illustrating 85% raw "
+                    "agreement over matte heritage green-slate with ochre and coral accents."
                 ),
             )
-        ]
+        ],
     )
 
     seen_decision_inputs: list[Any] = []
@@ -1226,6 +1336,8 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
             "A_math_consistent_with_beat": {"noul": 0.05, "confidence": 0.96},
             "A_duration_badge_unobstructed": {"noul": 0.97, "confidence": 0.95},
             "A_no_clickbait_tropes": {"noul": 0.94, "confidence": 0.92},
+            "A_cold_viewer_curiosity_pull": {"noul": 0.88, "confidence": 0.90},
+            "A_educational_trust_prestige": {"noul": 0.82, "confidence": 0.89},
         }
         tel = gemini_qa.CallTelemetry(
             model_id="gemini-decision-2",
@@ -1257,6 +1369,8 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
                         "chance), directly contradicting the title claim 'Worse Than a Coin Flip'."
                     ),
                     visual_cohesion_score=4.8,
+                    cold_viewer_curiosity_score=0.86,
+                    educational_trust_prestige_score=0.82,
                     mobile_168px_legible=True,
                     visual_bible_cohesive=True,
                     concept_metaphor_clear=True,
@@ -1311,7 +1425,7 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
     assert fail_report.candidates[0].factual_math_check == "FAIL"
     assert fail_report.candidates[0].passed is False
     assert any("factual_math_check=FAIL" in r for r in fail_report.candidates[0].failure_reasons)
-    # Verify all 7 Stage 1 decision checks were requested
+    # Verify all 9 Stage 1 V6 decision checks were requested
     asked_keys = set(seen_decision_inputs[0][1].keys())
     for chk in th.DECISION_TRIAGE_CHECKS:
         assert f"A_{chk}" in asked_keys
@@ -1321,34 +1435,38 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
     assert "s04_b07" in prompt_str
     assert "email_85_80_kappa" in prompt_str
 
-    # --- CASE 2: Valid s03_b06 (KAPPA = -0.58) & s04_b07 (KAPPA = 0.48) Pass + >= 3.4 Calibration ---
+    # --- CASE 2: Valid s03_b06 (skew=-0.58) & s04_b07 (marginal=0.48) Pass + >= 3.4 Calibration ---
     valid_pairings_plan = th.ThumbnailPlan(
+        theme_id="warm_chalkboard",
         candidates=[
             th.ThumbnailConceptSpec(
                 concept_id="A",
                 slug="valid_s03_neg_kappa",
+                layout_archetype="big_number_poster",
                 hook_archetype="paradox_metric",
-                paired_title="Why 85% Agreement on AI Evals Is Worse Than a Coin Flip",
-                headline_primary="85% RAW",
-                headline_secondary="KAPPA = −0.58",
+                paired_title="When 85% AI Agreement Is Worse Than Guessing",
+                headline_primary="85%",
+                headline_secondary="= COIN FLIP",
                 cited_beat_id="s03_b06",
                 experiment_ref="ch4_eval_experiment",
-                nb3_prompt="Right-weighted 95/5 skew chance matrix on dark obsidian void canvas.",
+                nb3_prompt="Right-weighted 95/5 skew chance matrix sketched on warm chalkboard canvas.",
                 reuse_transparent_plate=str(clean_plate),
             ),
             th.ThumbnailConceptSpec(
                 concept_id="B",
                 slug="valid_s04_pos_kappa",
-                hook_archetype="mechanism_visual",
-                paired_title="Why 85% Agreement Collapses to κ = 0.48",
+                layout_archetype="magnified_anomaly",
+                hook_archetype="mechanism_anomaly",
+                paired_title="When 85% Raw Score Hides 71% Pure Chance",
                 headline_primary="85% RAW",
-                headline_secondary="KAPPA = 0.48",
+                headline_secondary=None,
+                text_pocket="upper_left",
                 cited_beat_id="s04_b07",
                 experiment_ref="ch4_eval_experiment",
-                nb3_prompt="Right-weighted 85%/80% marginal grid prism on dark obsidian void.",
+                nb3_prompt="Macro 85%/80% marginal grid prism sketched cleanly on warm chalkboard.",
                 reuse_transparent_plate=str(clean_plate),
             ),
-        ]
+        ],
     )
 
     def _mock_decision_pass(
@@ -1384,12 +1502,16 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
                     factual_math_check="PASS",
                     factual_math_rationale="s03_b06 proves 95/5 skew yields Pe=0.905, kappa=-0.58.",
                     visual_cohesion_score=3.5,  # Gate 1/2 calibration: >= 3.4 with all flags True PASSES!
+                    cold_viewer_curiosity_score=0.84,
+                    educational_trust_prestige_score=0.78,
                 ),
                 th.HeliumCandidatePackagingAudit(
                     concept_id="B",
                     factual_math_check="PASS",
                     factual_math_rationale="s04_b07 proves 85%/80% marginals yield Pe=0.710, kappa=0.48.",
                     visual_cohesion_score=3.6,
+                    cold_viewer_curiosity_score=0.81,
+                    educational_trust_prestige_score=0.79,
                 ),
             ],
             recommended_upload_order=["A", "B"],
@@ -1419,7 +1541,7 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
         client=SimpleNamespace(),
         renderer=shared_renderer,
     )
-    assert pass_report.passed is True
+    assert pass_report.passed is True, [c.failure_reasons for c in pass_report.candidates]
     assert all(c.factual_math_check == "PASS" for c in pass_report.candidates)
     assert pass_report.candidates[0].visual_cohesion_score == 3.5
 
@@ -1441,10 +1563,12 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
                         concept_id="A",
                         factual_math_check="PASS",
                         visual_cohesion_score=4.2,
+                        cold_viewer_curiosity_score=0.84,
+                        educational_trust_prestige_score=0.80,
                         title_thumb_non_redundant=False,
                         failure_category="typography_or_copy_only",
-                        suggested_headline_primary="85% RAW",
-                        suggested_headline_secondary="KAPPA = −0.58",
+                        suggested_headline_primary="85%",
+                        suggested_headline_secondary="= COIN FLIP",
                         suggested_paired_title="Why Raw Agreement Misleads AI Eval Engineers",
                         critique="Reduce title/thumb repetition.",
                     ),
@@ -1452,6 +1576,8 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
                         concept_id="B",
                         factual_math_check="PASS",
                         visual_cohesion_score=4.3,
+                        cold_viewer_curiosity_score=0.83,
+                        educational_trust_prestige_score=0.81,
                     ),
                 ],
                 recommended_upload_order=["A", "B"],
@@ -1463,14 +1589,22 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
                         concept_id="A",
                         factual_math_check="PASS",
                         visual_cohesion_score=4.3,
+                        cold_viewer_curiosity_score=0.87,
+                        educational_trust_prestige_score=0.84,
                         title_thumb_non_redundant=True,
                         first_30s_promise_aligned=True,
+                        inline_preview_0_8s_aligned=True,
+                        no_black_fade_or_logo_bumper=True,
                     ),
                     th.HeliumCandidatePackagingAudit(
                         concept_id="B",
                         factual_math_check="PASS",
                         visual_cohesion_score=4.3,
+                        cold_viewer_curiosity_score=0.83,
+                        educational_trust_prestige_score=0.81,
                         first_30s_promise_aligned=True,
+                        inline_preview_0_8s_aligned=True,
+                        no_black_fade_or_logo_bumper=True,
                     ),
                 ],
                 recommended_upload_order=["A", "B"],
@@ -1499,7 +1633,7 @@ def test_vlm_math_consistency_exp1_regression_lock_and_valid_pairings(
         client=SimpleNamespace(),
         renderer=shared_renderer,
     )
-    assert retry_report.passed is True
+    assert retry_report.passed is True, [c.failure_reasons for c in retry_report.candidates]
     assert len(retry_helium_calls) == 2
     # Gate 2 Hook 7.8: strictly sliced to 0s..35s!
     assert retry_helium_calls[0]["kwargs"]["start_offset"] == "0s"
@@ -1541,7 +1675,11 @@ def test_cli_entrypoint_auto_drafts_plan_and_emits_valid_json(
     assert proc.returncode == 0, f"CLI failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     parsed = th.ThumbnailPackagingReport.model_validate_json(proc.stdout)
     assert parsed.passed is True
+    assert parsed.theme_id == "warm_chalkboard"
+    assert parsed.dpr == th.THUMB_DEFAULT_DPR
     assert parsed.dry_run is True
     assert len(parsed.candidates) == 3
+    assert len({c.layout_archetype for c in parsed.candidates}) == 3
+    assert all(c.width_px == 1920 and c.height_px == 1080 for c in parsed.candidates)
     assert parsed.duration_label == "23:26"
     assert parsed.publish_pack_updated is True
