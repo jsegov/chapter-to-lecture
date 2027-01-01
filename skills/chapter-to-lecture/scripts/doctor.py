@@ -109,6 +109,10 @@ REQUIRED_V5_WEBSCENE_TEMPLATES: tuple[str, ...] = (
     "terminal_notebook_replay.html",
     "trace_stream_panel.html",
     "act_stinger_v2.html",
+    "eval_harness_replay.html",
+    "sim_playground_canvas.html",
+    "world_map_flyin.html",
+    "normal_relight_stage.html",
 )
 ALLOWED_V5_VENDOR_LICENSES: frozenset[str] = frozenset({"MIT", "ISC"})
 MAX_V5_VENDOR_PACK_BYTES: int = 3 * 1024 * 1024
@@ -132,6 +136,7 @@ OPTIONAL_V4_FFMPEG_FILTERS: tuple[str, ...] = (
     "highpass",
     "equalizer",
 )
+OPTIONAL_V5_FFMPEG_FILTERS: tuple[str, ...] = ("lut3d",)
 
 EXPECTED_MANIM_VERSION = "0.22.1"
 MIN_D2_VERSION = (0, 12, 1)
@@ -411,6 +416,55 @@ def check_v4_postprod_filters(*, system: str) -> CheckResult:
         detail=(
             f"All {len(OPTIONAL_V4_FFMPEG_FILTERS)} optional V4 post-production filters verified "
             f"({', '.join(OPTIONAL_V4_FFMPEG_FILTERS)})"
+        ),
+        remediation=None,
+    )
+
+
+def check_v5_postprod_filters(*, system: str) -> CheckResult:
+    """Advisory (non-blocking) check for optional V5 Phase 2 FFmpeg filters (``lut3d``)."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return CheckResult(
+            id="v5_postprod_filters",
+            status="warn",
+            detail="ffmpeg not found; unable to verify optional V5 3D LUT filter (lut3d)",
+            remediation=_ffmpeg_remediation(system),
+        )
+
+    flt_proc = _run_cmd([ffmpeg_bin, "-hide_banner", "-filters"])
+    if not flt_proc or flt_proc.returncode != 0:
+        return CheckResult(
+            id="v5_postprod_filters",
+            status="warn",
+            detail="Failed to query ffmpeg filters for optional V5 3D LUT support (lut3d)",
+            remediation=_ffmpeg_remediation(system),
+        )
+
+    flt_out = flt_proc.stdout
+    missing_v5 = [
+        flt
+        for flt in OPTIONAL_V5_FFMPEG_FILTERS
+        if not re.search(rf"\b{re.escape(flt)}\b", flt_out)
+    ]
+    if missing_v5:
+        return CheckResult(
+            id="v5_postprod_filters",
+            status="warn",
+            detail=(
+                "Optional V5 FFmpeg 3D LUT filter unavailable "
+                "(Step-4 book_unifier.cube will fall back cleanly to lutrgb): "
+                f"{', '.join(missing_v5)}"
+            ),
+            remediation=_ffmpeg_remediation(system),
+        )
+
+    return CheckResult(
+        id="v5_postprod_filters",
+        status="pass",
+        detail=(
+            f"All {len(OPTIONAL_V5_FFMPEG_FILTERS)} optional V5 post-production filters verified "
+            f"({', '.join(OPTIONAL_V5_FFMPEG_FILTERS)})"
         ),
         remediation=None,
     )
@@ -1419,6 +1473,7 @@ def run_doctor(
 
     if mode == "full":
         checks.append(check_v4_postprod_filters(system=sys_name))
+        checks.append(check_v5_postprod_filters(system=sys_name))
         checks.append(check_bundled_v4_assets(plugin_root=resolved_root))
         checks.append(check_bundled_v5_webscene_assets(plugin_root=resolved_root))
         checks.append(check_python_runtime_smoke(plugin_root=resolved_root, venv_path=venv_path))

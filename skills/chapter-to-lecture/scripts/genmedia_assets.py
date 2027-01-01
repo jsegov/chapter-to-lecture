@@ -41,12 +41,14 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -71,9 +73,11 @@ logger = logging.getLogger(__name__)
 GENMEDIA_MODEL = gemini_qa.GEMINI_NB3_MODEL
 VLM_QA_MODEL = gemini_qa.GEMINI_CRITIC_MODEL
 DECISION_QA_MODEL = gemini_qa.GEMINI_DECISION_MODEL
+OMNI_VIDEO_MODEL = "gemini-omni-1.2-flash"
 GENMEDIA_TIMEOUT_MS = 300_000
 MAX_NB3_REFERENCE_IMAGES = 14
 MAX_NB3_LAYERS = 6
+NB3_STATEFUL_RETENTION_DAYS = 55
 
 DEFAULT_NB3_THINKING_LEVEL: Literal["minimal", "medium", "high"] = "medium"
 VALID_NB3_THINKING_LEVELS: frozenset[str] = frozenset({"minimal", "medium", "high"})
@@ -87,6 +91,46 @@ NB3_THINKING_ESTIMATE_USD: dict[str, float] = dict(gemini_qa.NB3_THINKING_ESTIMA
 NB3_THINKING_OVERHEAD_USD = 0.018
 DECISION_QA_CALL_COST_USD = gemini_qa.DECISION_FALLBACK_COST_USD
 VLM_QA_CALL_COST_USD = gemini_qa.CRITIC_FALLBACK_COST_USD
+
+# Milestone 2C `omni_video` (`gemini-omni-1.2-flash`) locked contracts
+VALID_OMNI_MODES: frozenset[str] = frozenset(
+    {"first_last_interp", "image_to_video", "ambient_loop"}
+)
+VALID_OMNI_RESOLUTIONS: frozenset[str] = frozenset({"720p", "1080p"})
+OMNI_RESOLUTION_DIMENSIONS: dict[str, tuple[int, int]] = {
+    "720p": (1280, 720),
+    "1080p": (1920, 1080),
+}
+OMNI_DURATION_BOUNDS_S: dict[str, tuple[float, float]] = {
+    "first_last_interp": (3.0, 10.0),
+    "image_to_video": (3.0, 15.0),
+    "ambient_loop": (3.0, 10.0),
+}
+OMNI_COST_PER_SEC_USD: dict[str, float] = {
+    "720p": 0.070,
+    "1080p": 0.104,
+}
+OMNI_FRAME0_MAE_MAX = 0.05
+OMNI_LASTFRAME_MAE_MAX = 0.05
+OMNI_DECISION_NOUL_MIN = 0.75
+OMNI_DECISION_CONF_MIN = 0.70
+OMNI_CONTINUITY_CLAUSE = (
+    "Single unbroken continuous camera shot, zero scene cuts, zero text, zero letters, "
+    "zero logos, preserve exact obsidian architecture and dark #06090F void background."
+)
+OMNI_DECISION_CHECKS: tuple[str, ...] = (
+    "single_continuous_shot_no_cuts",
+    "zero_hallucinated_text",
+    "architectural_continuity",
+    "obsidian_palette_cohesion",
+    "smooth_artifact_free_motion",
+)
+
+# Milestone 2C 3D surface normals & isometric warp guardrails
+NORMAL_RELIGHT_MIN_AMBIENT = 0.78
+MAX_ISOMETRIC_DEPTH_PARALLAX_PX = 6
+DEFAULT_LUT_SIZE = 33
+DEFAULT_LUT_BLACK_FLOOR_RGB: tuple[int, int, int] = (6, 9, 15)
 
 # Canonical 6 _C accent target hues in degrees [0, 360):
 # coral #FC6255, amber #FFFF00, emerald #83C167, teal #5CD0B3, cyan #58C4DD, purple #9A72AC
@@ -103,7 +147,17 @@ STRICT_ZERO_TEXT_CLAUSE = (
     "zero captions, zero logos, zero watermarks."
 )
 
-# Gate B.5 thresholds (locked to V4/V5 Tier 2 spec)
+SURFACE_NORMALS_PROMPT = (
+    "Generate an exact pixel-aligned camera-space 3D surface normal map for the attached "
+    "illustration at identical framing, geometry, and camera angle. Encode unit surface "
+    "normals (nx, ny, nz) into RGB channels strictly as R = (1 - nx) / 2, G = (1 + ny) / 2, "
+    "B = (1 + nz) / 2 (flat camera-facing surfaces = neutral lavender-blue RGB 128,128,255; "
+    "dark void background encoded as flat camera-facing normal RGB 128,128,255). "
+    "Smooth anti-aliased geometry. Output ONLY the image, zero text commentary. "
+    f"{STRICT_ZERO_TEXT_CLAUSE}"
+)
+
+# Gate B.5 thresholds (locked to V4/V5 Tier 2 spec + Gate 1 H6 calibration)
 GATE_B5_POST_GAMUT_MIN = 0.82
 GATE_B5_PRE_GAMUT_MIN = 0.65
 GATE_B5_PRE_LUMA_MAX = 0.62
@@ -113,11 +167,13 @@ GATE_B5_BLACK_FLOOR_MAX = 0.045
 GATE_B5_RGBA_OPAQUE_MIN = 0.02
 GATE_B5_RGBA_OPAQUE_MAX = 0.92
 GATE_B5_COHESION_MIN = 4.0
+GATE_B5_COHESION_ALL_FLAGS_MIN = 3.4  # Spec 2 §2.1 H6: accept >= 3.4 when 5/5 binary flags pass
 
-# Gate B.5 Stage 2 `gemini-decision-2` auto-accept fast-path thresholds (Spec 1 §2.3)
+# Gate B.5 Stage 2 `gemini-decision-2` auto-accept fast-path thresholds (Spec 1 §2.3 + Spec 2 §2.1 H6)
 DECISION_TEXT_NOUL_MAX = 0.20
 DECISION_TEXT_CONF_MIN = 0.80
 DECISION_BINARY_NOUL_MIN = 0.75
+DECISION_DSG_NOUL_MIN = 0.65  # Spec 2 §2.1 H6 calibration: dsg_subject_matches_prompt floor
 DECISION_BINARY_CONF_MIN = 0.70
 DECISION_COHESION_SCORE_MIN = GATE_B5_COHESION_MIN
 
@@ -128,6 +184,14 @@ _COHESION_BINARY_FLAGS: tuple[str, ...] = (
     "dsg_subject_matches_prompt",
     "gqm_clean_edges_no_artifacts",
 )
+
+DECISION_BINARY_NOUL_THRESHOLDS: dict[str, float] = {
+    "bas_obsidian_palette_match": DECISION_BINARY_NOUL_MIN,
+    "bas_accent_restraint": DECISION_BINARY_NOUL_MIN,
+    "bas_no_uncanny_faces": DECISION_BINARY_NOUL_MIN,
+    "dsg_subject_matches_prompt": DECISION_DSG_NOUL_MIN,
+    "gqm_clean_edges_no_artifacts": DECISION_BINARY_NOUL_MIN,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -359,13 +423,163 @@ def _clinical_geometric_rewrite(prompt: str) -> str:
     )
 
 
+def validate_depth_parallax_px(depth_parallax_px: float | None) -> float:
+    """Enforce hard isometric warp ceiling (``abs(depth_parallax_px) <= 6``)."""
+    if depth_parallax_px is None:
+        return 0.0
+    if isinstance(depth_parallax_px, bool):
+        raise TypeError("depth_parallax_px must be a finite number, not bool.")
+    val = float(depth_parallax_px)
+    if not math.isfinite(val):
+        raise ValueError(f"depth_parallax_px must be finite; got {depth_parallax_px!r}")
+    if abs(val) > MAX_ISOMETRIC_DEPTH_PARALLAX_PX:
+        raise ValueError(
+            f"depth_parallax_px={val:g} exceeds hard isometric warp limit "
+            f"(+/-{MAX_ISOMETRIC_DEPTH_PARALLAX_PX}px); monocular metric-depth warps above "
+            f"{MAX_ISOMETRIC_DEPTH_PARALLAX_PX}px bend straight isometric walls. Use 3-4 layer "
+            "NB3 RGBA parallax for wider camera motion."
+        )
+    return val
+
+
+def _load_book_memory_optional(
+    book_dir: Path | None,
+    *,
+    workspace_dir: Path | None = None,
+) -> schemas.BookMemory | None:
+    """Load sibling ``book_memory.json`` when available without failing offline runs."""
+    candidates: list[Path] = []
+    if book_dir is not None:
+        candidates.append(Path(book_dir) / "book_memory.json")
+    if workspace_dir is not None:
+        ws = Path(workspace_dir).resolve()
+        candidates.append(ws.parent / "book_memory.json")
+        candidates.append(ws / "book_memory.json")
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                return schemas.load_book_memory(cand)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Skipping unreadable book_memory.json at %s: %s", cand, exc)
+    return None
+
+
+def _is_interaction_within_retention(
+    last_interaction_at: datetime | None,
+    *,
+    now: datetime | None = None,
+    retention_days: int = NB3_STATEFUL_RETENTION_DAYS,
+) -> bool:
+    """Return True if a stored NB3 ``interaction_id`` is within the 55-day Paid retention window."""
+    if last_interaction_at is None:
+        return True
+    ref_now = now if now is not None else datetime.now(UTC)
+    ts = (
+        last_interaction_at.replace(tzinfo=UTC)
+        if last_interaction_at.tzinfo is None
+        else last_interaction_at.astimezone(UTC)
+    )
+    age_days = (ref_now - ts).total_seconds() / 86400.0
+    return age_days <= float(retention_days)
+
+
+def resolve_world_prop_references(
+    spec: Mapping[str, Any] | None,
+    *,
+    book_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+    book_memory: schemas.BookMemory | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Resolve Story World ``world_prop_id`` + ``evolution_mode`` + optional ``mask_path``.
+
+    Looks up ``spec["world_prop_id"]`` in ``BookMemory.world_bible.recurring_case_props`` and
+    returns the canonical (or ``base_state``) prop plate path, unexpired ``previous_interaction_id``
+    (within the 55-day Paid retention window), and optional ``hard_mask`` binary mask path.
+    """
+    spec_map = spec or {}
+    world_prop_id = str(spec_map.get("world_prop_id") or "").strip() or None
+    evolution_mode = str(spec_map.get("evolution_mode") or "reference_lock").strip().lower()
+    base_state = str(spec_map.get("base_state") or "canonical").strip()
+    target_state = str(spec_map.get("target_state") or "").strip() or None
+
+    resolved_bm = (
+        book_memory
+        if book_memory is not None
+        else _load_book_memory_optional(book_dir, workspace_dir=workspace_dir)
+    )
+
+    prop_record: schemas.RecurringPropRecord | None = None
+    prop_plate_path: Path | None = None
+    chained_ix_id: str | None = None
+    retention_expired = False
+
+    if world_prop_id and resolved_bm is not None and resolved_bm.world_bible is not None:
+        prop_record = resolved_bm.world_bible.recurring_case_props.get(world_prop_id)
+        if prop_record is not None:
+            raw_plate = (
+                prop_record.state_plates[base_state]
+                if (base_state != "canonical" and base_state in prop_record.state_plates)
+                else prop_record.canonical_plate
+            )
+            cand = Path(raw_plate)
+            if not cand.is_absolute():
+                if book_dir is not None and (Path(book_dir) / cand).is_file():
+                    cand = Path(book_dir) / cand
+                elif workspace_dir is not None and (Path(workspace_dir) / cand).is_file():
+                    cand = Path(workspace_dir) / cand
+                elif book_dir is not None:
+                    cand = Path(book_dir) / cand
+            if cand.is_file():
+                prop_plate_path = cand
+
+            want_chain = evolution_mode == "stateful_chain" or bool(
+                spec_map.get("use_previous_interaction", False)
+            )
+            if want_chain and prop_record.last_interaction_id:
+                if _is_interaction_within_retention(prop_record.last_interaction_at, now=now):
+                    chained_ix_id = prop_record.last_interaction_id
+                else:
+                    retention_expired = True
+
+    explicit_prev_ix = str(spec_map.get("previous_interaction_id") or "").strip() or None
+    if explicit_prev_ix:
+        chained_ix_id = explicit_prev_ix
+
+    mask_path: Path | None = None
+    raw_mask = spec_map.get("mask_path")
+    if raw_mask:
+        mp = Path(str(raw_mask))
+        if not mp.is_absolute():
+            if workspace_dir is not None and (Path(workspace_dir) / mp).is_file():
+                mp = Path(workspace_dir) / mp
+            elif book_dir is not None and (Path(book_dir) / mp).is_file():
+                mp = Path(book_dir) / mp
+        if mp.is_file():
+            mask_path = mp
+
+    return {
+        "world_prop_id": world_prop_id,
+        "evolution_mode": evolution_mode,
+        "base_state": base_state,
+        "target_state": target_state,
+        "prop_record": prop_record,
+        "prop_plate_path": prop_plate_path,
+        "previous_interaction_id": chained_ix_id,
+        "retention_expired": retention_expired,
+        "mask_path": mask_path,
+    }
+
+
 def load_reference_plate_images(
     visual_bible: schemas.BookVisualBible | None,
     *,
     book_dir: Path | None = None,
     spec: Mapping[str, Any] | None = None,
+    book_memory: schemas.BookMemory | None = None,
+    workspace_dir: Path | None = None,
 ) -> list[tuple[str, str, bytes]]:
-    """Load Bible + optional continuity reference PNGs (strictly capped at ``<= 14``).
+    """Load Bible + Story World prop + continuity reference PNGs (strictly capped at ``<= 14``).
 
     Returns list of ``(ref_id, role_description, png_bytes)``.
     """
@@ -383,6 +597,7 @@ def load_reference_plate_images(
 
     refs: list[tuple[str, str, bytes]] = []
     seen_ids: set[str] = set()
+    seen_paths: set[Path] = set()
     for pid in wanted_ids:
         if pid in seen_ids or pid not in visual_bible.reference_plates:
             continue
@@ -393,20 +608,54 @@ def load_reference_plate_images(
             candidate = book_dir / candidate
         if candidate.is_file():
             refs.append((pid, entry.role, candidate.read_bytes()))
+            seen_paths.add(candidate.resolve())
         if len(refs) >= MAX_NB3_REFERENCE_IMAGES:
             return refs[:MAX_NB3_REFERENCE_IMAGES]
 
+    # Milestone 2B: auto-inject canonical/state prop plate from BookMemory.world_bible
+    extra_entries: list[tuple[str, str, Path]] = []
+    prop_info = resolve_world_prop_references(
+        spec_map,
+        book_dir=book_dir,
+        workspace_dir=workspace_dir,
+        book_memory=book_memory,
+    )
+    prop_plate: Path | None = prop_info.get("prop_plate_path")
+    if prop_plate is not None and prop_plate.is_file():
+        prop_rec = prop_info.get("prop_record")
+        prop_id = str(prop_info.get("world_prop_id") or "world_prop")
+        role_desc = (
+            f"Recurring Story World prop '{prop_id}' ({prop_rec.domain_role})"
+            if prop_rec is not None
+            else f"Recurring Story World prop '{prop_id}'"
+        )
+        extra_entries.append(("continuity_ref_1", role_desc, prop_plate))
+
     extra_paths = spec_map.get("extra_reference_paths") or []
-    for idx, raw_extra in enumerate(extra_paths):
+    next_idx = len(extra_entries) + 1
+    for raw_extra in extra_paths:
+        p = Path(str(raw_extra))
+        if not p.is_absolute():
+            if book_dir is not None and (book_dir / p).is_file():
+                p = book_dir / p
+            elif workspace_dir is not None and (workspace_dir / p).is_file():
+                p = workspace_dir / p
+            elif book_dir is not None:
+                p = book_dir / p
+        if p.is_file():
+            extra_entries.append(
+                (f"continuity_ref_{next_idx}", "Scene continuity visual anchor", p)
+            )
+            next_idx += 1
+
+    for ref_id, role_desc, path_obj in extra_entries:
         if len(refs) >= MAX_NB3_REFERENCE_IMAGES:
             break
-        p = Path(str(raw_extra))
-        if not p.is_absolute() and book_dir is not None:
-            p = book_dir / p
-        if p.is_file():
-            refs.append(
-                (f"continuity_ref_{idx + 1}", "Scene continuity visual anchor", p.read_bytes())
-            )
+        resolved = path_obj.resolve()
+        if resolved in seen_paths:
+            continue
+        seen_paths.add(resolved)
+        refs.append((ref_id, role_desc, path_obj.read_bytes()))
 
     return refs[:MAX_NB3_REFERENCE_IMAGES]
 
@@ -496,6 +745,10 @@ def build_nb3_request_kwargs(
     batch: bool = False,
     service_tier: str | None = None,
     previous_interaction_id: str | None = None,
+    store: bool = True,
+    base_image_bytes: bytes | None = None,
+    mask_image_bytes: bytes | None = None,
+    annotations: Sequence[Mapping[str, Any]] | None = None,
     model_id: str = GENMEDIA_MODEL,
 ) -> dict[str, Any]:
     """Construct verified ``google-genai>=3.0`` ``interactions.create`` kwargs for NB3.
@@ -507,10 +760,13 @@ def build_nb3_request_kwargs(
         Layers ``1..N-1`` return full-canvas transparent RGBA cutouts.
       - Custom ``WIDTHxHEIGHT``: places ``image_size`` inside ``generation_config["image_config"]``
         and OMITS both ``aspect_ratio`` and ``image_size`` from ``response_format``.
-      - Defaults ``thinking_level="medium"`` (configurable ``minimal`` / ``medium`` / ``high``).
+      - Defaults ``thinking_level="medium"`` (configurable ``minimal`` / ``medium`` / ``high``)
+        and ``store=True`` for Standard Interactions stateful chaining.
       - Hard-bans ``service_tier="flex"`` (unsupported on ``gemini-nano-banana-3``); ``batch=True``
         warns and executes on Standard Interactions (stateless ``generateContent`` Batch uses
         ``build_nb3_generate_content_request`` + ``submit_nb3_batch_job``).
+      - Supports ``hard_mask`` binary edits via ``base_image_bytes`` + ``mask_image_bytes`` and
+        ``annotations`` metadata.
       - Caps reference images strictly at ``<= 14``.
       - Never emits banned NB3 params (``seed``, ``temperature``, ``top_p``, ``top_k``).
     """
@@ -549,8 +805,10 @@ def build_nb3_request_kwargs(
                 "for 50%%-off stateless Batch)."
             )
 
-    capped_refs = list(ref_images_bytes)[:MAX_NB3_REFERENCE_IMAGES]
     parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    has_hard_mask = base_image_bytes is not None and mask_image_bytes is not None
+    reserved_slots = 2 if has_hard_mask else 0
+    capped_refs = list(ref_images_bytes)[: max(0, MAX_NB3_REFERENCE_IMAGES - reserved_slots)]
     for raw_png in capped_refs:
         parts.append(
             {
@@ -559,6 +817,31 @@ def build_nb3_request_kwargs(
                 "data": base64.b64encode(raw_png).decode("ascii"),
             }
         )
+
+    resolved_annotations: list[dict[str, Any]] = (
+        [dict(a) for a in annotations] if annotations else []
+    )
+    if has_hard_mask:
+        assert base_image_bytes is not None and mask_image_bytes is not None
+        parts.append(
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "data": base64.b64encode(base_image_bytes).decode("ascii"),
+            }
+        )
+        parts.append(
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "data": base64.b64encode(mask_image_bytes).decode("ascii"),
+            }
+        )
+        if not resolved_annotations:
+            resolved_annotations = [
+                {"type": "image_metadata", "reference_type": "base_image"},
+                {"type": "image_metadata", "reference_type": "mask"},
+            ]
 
     effective_custom = (
         custom_size.strip() if isinstance(custom_size, str) and custom_size.strip() else None
@@ -597,6 +880,7 @@ def build_nb3_request_kwargs(
         "input": parts,
         "response_format": response_format,
         "generation_config": generation_config,
+        "store": bool(store),
     }
 
     if service_tier is not None:
@@ -604,6 +888,9 @@ def build_nb3_request_kwargs(
 
     if previous_interaction_id:
         kwargs["previous_interaction_id"] = previous_interaction_id
+
+    if resolved_annotations:
+        kwargs["annotations"] = resolved_annotations
 
     # Guardrail against banned NB3 params (HTTP 400 INVALID_ARGUMENT)
     assert not (BANNED_NB3_PARAMS & set(kwargs)), "Banned parameter leaked into NB3 kwargs"
@@ -620,12 +907,19 @@ def build_nb3_generate_content_request(
     image_size: str = "2K",
     custom_size: str | None = None,
     thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
+    previous_interaction_id: str | None = None,
 ) -> dict[str, Any]:
     """Construct a canonical stateless ``generateContent`` payload for NB3 JSONL Batch (50% off).
 
     For custom ``WIDTHxHEIGHT`` dimensions, omits ``aspectRatio`` and sets
     ``imageSize: "<width>x<height>"`` per verified Gemini API ``ImageConfig`` contract.
+    Rejects stateful ``previous_interaction_id`` chains (Standard Interactions only).
     """
+    if previous_interaction_id:
+        raise ValueError(
+            "Stateful previous_interaction_id chains cannot run on generateContent Batch API; "
+            "use build_nb3_request_kwargs() on Standard Interactions instead."
+        )
     norm_thinking = _normalize_thinking_level(thinking_level)
     capped_refs = list(ref_images_bytes)[:MAX_NB3_REFERENCE_IMAGES]
 
@@ -1759,9 +2053,11 @@ def run_gate_b5_qa(
             binary_auto_flags: dict[str, bool] = {}
             for flag in _COHESION_BINARY_FLAGS:
                 ans = decision_answers.get(flag) or {}
+                noul_floor = DECISION_BINARY_NOUL_THRESHOLDS.get(flag, DECISION_BINARY_NOUL_MIN)
+                conf_floor = min(DECISION_BINARY_CONF_MIN, noul_floor)
                 binary_auto_flags[flag] = (
-                    float(ans.get("noul", 0.0)) >= DECISION_BINARY_NOUL_MIN
-                    and float(ans.get("confidence", 0.0)) >= DECISION_BINARY_CONF_MIN
+                    float(ans.get("noul", 0.0)) >= noul_floor
+                    and float(ans.get("confidence", 0.0)) >= conf_floor
                 )
 
             score_ans = decision_answers.get("cohesion_score") or {}
@@ -1850,7 +2146,12 @@ def run_gate_b5_qa(
     ocr_ok = (not ocr_res.has_text) and (len(ocr_tokens) == 0)
 
     failed_flags = [flag for flag in _COHESION_BINARY_FLAGS if not getattr(coh_res, flag, False)]
-    coh_ok = (coh_res.cohesion_score >= GATE_B5_COHESION_MIN) and (len(failed_flags) == 0)
+    all_binary_flags_ok = len(failed_flags) == 0
+    # Spec 2 §2.1 H6 calibration: accept >= 3.4 whenever all 5 binary BAS/DSG/GQM checks pass!
+    effective_cohesion_min = (
+        GATE_B5_COHESION_ALL_FLAGS_MIN if all_binary_flags_ok else GATE_B5_COHESION_MIN
+    )
+    coh_ok = all_binary_flags_ok and (coh_res.cohesion_score >= effective_cohesion_min)
 
     failed_checks: list[str] = []
     critique_parts: list[str] = []
@@ -1862,7 +2163,7 @@ def run_gate_b5_qa(
             "Leave all surfaces completely blank."
         )
     if not coh_ok:
-        if coh_res.cohesion_score < GATE_B5_COHESION_MIN:
+        if coh_res.cohesion_score < effective_cohesion_min:
             failed_checks.append("cohesion_score_low")
         failed_checks.extend(failed_flags)
         if coh_res.critique.strip():
@@ -1883,6 +2184,7 @@ def run_gate_b5_qa(
         "detected_tokens": ocr_tokens,
         "cohesion_passed": coh_ok,
         "cohesion_score": round(float(coh_res.cohesion_score), 3),
+        "cohesion_threshold_applied": effective_cohesion_min,
         "cohesion_flags": {
             flag: bool(getattr(coh_res, flag, False)) for flag in _COHESION_BINARY_FLAGS
         },
@@ -2066,6 +2368,48 @@ def _bake_single_or_multilayer(
     return composite, comp_telemetry, baked_layers
 
 
+def _sync_world_prop_state_in_book_memory(
+    *,
+    book_dir: Path | None,
+    world_prop_id: str | None,
+    target_state: str | None,
+    state_plate_path: Path,
+    interaction_id: str | None,
+) -> bool:
+    """Persist evolved prop state plate and ``last_interaction_id`` into ``book_memory.json``."""
+    if not world_prop_id or book_dir is None:
+        return False
+    bm_path = Path(book_dir) / "book_memory.json"
+    if not bm_path.is_file():
+        return False
+    try:
+        memory = schemas.load_book_memory(bm_path)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "Skipping world_prop sync for invalid book_memory.json at %s: %s", bm_path, exc
+        )
+        return False
+    if memory.world_bible is None:
+        return False
+    prop = memory.world_bible.recurring_case_props.get(world_prop_id)
+    if prop is None:
+        return False
+
+    updated = False
+    if target_state:
+        rel_plate = _rel_path(state_plate_path, book_dir)
+        if prop.state_plates.get(target_state) != rel_plate:
+            prop.state_plates[target_state] = rel_plate
+            updated = True
+    if interaction_id:
+        prop.last_interaction_id = interaction_id
+        prop.last_interaction_at = datetime.now(UTC)
+        updated = True
+    if updated:
+        schemas.save_book_memory(memory, bm_path)
+    return updated
+
+
 def render_genmedia_asset(
     *,
     asset_id: str,
@@ -2080,6 +2424,7 @@ def render_genmedia_asset(
     client: Any | None = None,
     book_dir: Path | None = None,
     workspace_dir: Path | None = None,
+    book_memory: schemas.BookMemory | None = None,
     spec_hash_short: str | None = None,
     out_png: Path | None = None,
     expected_anchors: Sequence[str] = (),
@@ -2091,12 +2436,21 @@ def render_genmedia_asset(
 ) -> dict[str, Any]:
     """Compile an ``editorial_plate`` or ``icon_emblem`` asset with NB3 + 5-stage baker + Gate B.5.
 
+    Supports Milestone 2B ``world_prop_id`` continuity evolution (``reference_lock``,
+    ``hard_mask``, ``stateful_chain``), Milestone 2C ``store=True`` + ``previous_interaction_id``
+    Standard Interactions chaining, optional ``generate_normals=True`` 3D surface normal maps,
+    and hard isometric ``depth_parallax_px <= 6`` rejection.
+
     Returns the exact ``raw_out`` dict shape consumed by ``render_assets.py``:
     ``canvas_px``, ``anchors``, ``routes``, ``layers``, ``layer_paths``, ``qa_json_path``,
     ``fallback_used``, ``cohesion_score``, ``gate_b5_metrics``, ``qa_checks``, and ``billing``.
     """
     if producer not in ("editorial_plate", "icon_emblem"):
         raise ValueError(f"Unsupported GenMedia producer: {producer!r}")
+
+    # Hard Milestone 2C isometric warp guardrail (rejects abs(depth_parallax_px) > 6 immediately)
+    if "depth_parallax_px" in spec and spec.get("depth_parallax_px") is not None:
+        validate_depth_parallax_px(spec.get("depth_parallax_px"))
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2128,13 +2482,23 @@ def render_genmedia_asset(
     size_tier = resolve_image_size_tier(str(custom_size or image_size))
     service_tier = "standard"
     unit_layer_cost = round(NB3_IMAGE_COST_USD[size_tier], 6)
+
+    prop_info = resolve_world_prop_references(
+        spec,
+        book_dir=book_dir,
+        workspace_dir=workspace_dir,
+        book_memory=book_memory,
+    )
+    initial_prev_ix_id: str | None = prop_info.get("previous_interaction_id")
+
     batch_fallback_reason: str | None = None
     if batch:
-        batch_fallback_reason = (
-            "multilayer_requires_standard_interactions"
-            if layers_requested > 1
-            else "interactions_api_standard_only"
-        )
+        if initial_prev_ix_id:
+            batch_fallback_reason = "previous_interaction_id_requires_standard_interactions"
+        elif layers_requested > 1:
+            batch_fallback_reason = "multilayer_requires_standard_interactions"
+        else:
+            batch_fallback_reason = "interactions_api_standard_only"
 
     billing: dict[str, Any] = {
         "genmedia_images_generated": 0,
@@ -2189,9 +2553,34 @@ def render_genmedia_asset(
         except GenMediaConfigError as exc:
             return _fallback(str(exc))
 
-    refs = load_reference_plate_images(visual_bible, book_dir=book_dir, spec=spec)
+    refs = load_reference_plate_images(
+        visual_bible,
+        book_dir=book_dir,
+        spec=spec,
+        book_memory=book_memory,
+        workspace_dir=workspace_dir,
+    )
     ref_roles = [(rid, role) for rid, role, _ in refs]
     ref_bytes = [raw for _, _, raw in refs]
+
+    # Milestone 2B `hard_mask` evolution mode (binary white=edit / black=locked mask PNG)
+    hard_mask_base_bytes: bytes | None = None
+    hard_mask_bytes: bytes | None = None
+    if prop_info.get("evolution_mode") == "hard_mask" and prop_info.get("mask_path") is not None:
+        mask_p: Path = prop_info["mask_path"]
+        base_p: Path | None = prop_info.get("prop_plate_path")
+        if base_p is None and spec.get("base_image_path"):
+            cand_base = Path(str(spec["base_image_path"]))
+            if not cand_base.is_absolute():
+                if workspace_dir is not None and (workspace_dir / cand_base).is_file():
+                    cand_base = workspace_dir / cand_base
+                elif book_dir is not None and (book_dir / cand_base).is_file():
+                    cand_base = book_dir / cand_base
+            if cand_base.is_file():
+                base_p = cand_base
+        if base_p is not None and base_p.is_file():
+            hard_mask_base_bytes = base_p.read_bytes()
+            hard_mask_bytes = mask_p.read_bytes()
 
     contact_sheet_path: Path | None = None
     if visual_bible.style_contact_sheet_path:
@@ -2205,7 +2594,7 @@ def render_genmedia_asset(
     model_id = visual_bible.model_id or GENMEDIA_MODEL
 
     retry_critique: str | None = None
-    chain_prev_ix_id: str | None = None
+    chain_prev_ix_id: str | None = initial_prev_ix_id
     surgical_ocr_tokens: list[str] = []
 
     for attempt in range(max_retries + 1):
@@ -2223,6 +2612,8 @@ def render_genmedia_asset(
                 f"{STRICT_ZERO_TEXT_CLAUSE}"
             )
             req_refs: Sequence[bytes] = ()
+            req_base_bytes: bytes | None = None
+            req_mask_bytes: bytes | None = None
         else:
             prompt_text = build_genmedia_prompt(
                 spec=spec,
@@ -2234,6 +2625,8 @@ def render_genmedia_asset(
                 retry_critique=retry_critique,
             )
             req_refs = ref_bytes
+            req_base_bytes = hard_mask_base_bytes
+            req_mask_bytes = hard_mask_bytes
 
         req_kwargs = build_nb3_request_kwargs(
             prompt=prompt_text,
@@ -2246,6 +2639,9 @@ def render_genmedia_asset(
             thinking_level=thinking_level,
             batch=batch,
             previous_interaction_id=chain_prev_ix_id,
+            store=True,
+            base_image_bytes=req_base_bytes,
+            mask_image_bytes=req_mask_bytes,
             model_id=model_id,
         )
 
@@ -2273,6 +2669,7 @@ def render_genmedia_asset(
                     custom_size=str(custom_size) if custom_size else None,
                     thinking_level=thinking_level,
                     batch=batch,
+                    store=True,
                     model_id=model_id,
                 )
                 interaction = visual_bible_mod._call_with_transport_retry(
@@ -2417,6 +2814,7 @@ def render_genmedia_asset(
                 "layers_extracted": len(raw_imgs),
                 "safety_rewritten": safety_rewritten,
                 "chained_previous_interaction": bool(chain_prev_ix_id),
+                "interaction_id": prev_ix_id,
                 "failed_checks": qa_res.failed_checks,
                 "cohesion_score": qa_res.cohesion_score,
                 "detected_tokens": qa_res.detected_tokens,
@@ -2465,6 +2863,60 @@ def render_genmedia_asset(
                     layer_paths.append(rel_layer)
                     anchors[f"layer_{l_idx}"] = dict(l_tel.subject_bounds)
 
+            # Optional Milestone 2C 3D camera-space surface normal map (`generate_normals: true`)
+            if producer == "editorial_plate" and bool(spec.get("generate_normals", False)):
+                stable_normals = out_dir / f"{asset_id}_normals.png"
+                target_normals = (
+                    out_dir / f"{asset_id}_{spec_hash_short}_normals.png"
+                    if spec_hash_short
+                    else stable_normals
+                )
+                norm_res = generate_surface_normals(
+                    target_png,
+                    target_normals,
+                    client=active_client,
+                    aspect_ratio=aspect_ratio,
+                    image_size="1K",
+                    thinking_level=thinking_level,
+                    model_id=model_id,
+                    sleep_fn=sleep_fn,
+                )
+                if target_normals.resolve() != stable_normals.resolve():
+                    _atomic_link_or_copy(target_normals, stable_normals)
+                rel_normals = _rel_path(stable_normals, workspace_dir)
+                layers_map["normals"] = rel_normals
+                layer_paths.append(rel_normals)
+                if not norm_res.get("cached"):
+                    norm_cost = float(norm_res.get("cost_usd", 0.0))
+                    norm_tel = norm_res.get("telemetry") or {}
+                    billing["genmedia_images_generated"] += 1
+                    billing["genmedia_layers_billed"] += 1
+                    billing["nb3_input_tokens"] += int(norm_tel.get("input_tokens", 0))
+                    billing["nb3_thought_tokens"] += int(norm_tel.get("thought_tokens", 0))
+                    billing["nb3_image_output_tokens"] += int(
+                        norm_tel.get("media_output_tokens", 0)
+                    )
+                    billing["estimated_api_cost_usd"] = round(
+                        billing["estimated_api_cost_usd"] + norm_cost, 6
+                    )
+                    billing["actual_api_cost_usd"] = round(
+                        billing["actual_api_cost_usd"] + norm_cost, 6
+                    )
+
+            final_metrics = dict(qa_res.metrics)
+            if prev_ix_id:
+                final_metrics["interaction_id"] = prev_ix_id
+            if prop_info.get("world_prop_id"):
+                final_metrics["world_prop_id"] = prop_info["world_prop_id"]
+                final_metrics["evolution_mode"] = prop_info["evolution_mode"]
+                _sync_world_prop_state_in_book_memory(
+                    book_dir=book_dir,
+                    world_prop_id=prop_info.get("world_prop_id"),
+                    target_state=prop_info.get("target_state"),
+                    state_plate_path=stable_png,
+                    interaction_id=prev_ix_id,
+                )
+
             stable_qa = out_dir / f"{asset_id}.qa.json"
             target_qa = (
                 out_dir / f"{asset_id}_{spec_hash_short}.qa.json" if spec_hash_short else stable_qa
@@ -2474,8 +2926,9 @@ def render_genmedia_asset(
                 "producer": producer,
                 "passed": True,
                 "fallback_used": False,
+                "interaction_id": prev_ix_id,
                 "cohesion_score": qa_res.cohesion_score,
-                "gate_b5_metrics": qa_res.metrics,
+                "gate_b5_metrics": final_metrics,
                 "attempts": attempt_logs,
                 "billing": billing,
             }
@@ -2498,8 +2951,9 @@ def render_genmedia_asset(
                 "layer_paths": layer_paths,
                 "qa_json_path": _rel_path(stable_qa, workspace_dir),
                 "fallback_used": False,
+                "interaction_id": prev_ix_id,
                 "cohesion_score": qa_res.cohesion_score,
-                "gate_b5_metrics": qa_res.metrics,
+                "gate_b5_metrics": final_metrics,
                 "qa_checks": {"overflow_x_px": 0, "overflow_y_px": 0},
                 "billing": billing,
             }
@@ -2518,3 +2972,1676 @@ def render_genmedia_asset(
         attempt_logs[-1].get("critique") or attempt_logs[-1].get("error") or "Gate B.5 failed"
     )
     return _fallback(f"Exhausted {max_retries + 1} attempts: {last_critique}")
+
+
+# ---------------------------------------------------------------------------
+# 5. Pure-NumPy Book-Level 33x33x33 Adobe `.cube` 3D LUT Compiler (ZERO scipy)
+# ---------------------------------------------------------------------------
+
+
+def compile_book_unifier_cube(
+    out_path: str | Path,
+    *,
+    lut_size: int = DEFAULT_LUT_SIZE,
+    black_floor_rgb: tuple[int, int, int] = DEFAULT_LUT_BLACK_FLOOR_RGB,
+    black_floor_threshold: int = 14,
+    peak_luma_cap: float = GATE_B5_POST_PEAK_MAX,
+    hue_pull_strength: float = 0.25,
+    title: str = "CTL Book Visual Bible Obsidian Unifier",
+) -> dict[str, Any]:
+    """Compile the 5-stage obsidian baker's pointwise transforms into a ``33x33x33`` ``.cube`` LUT.
+
+    Strictly pure NumPy (zero ``scipy``):
+      - Evaluates a uniform ``lut_size^3`` RGB lattice in ``[0.0, 1.0]`` with **R fastest,
+        G middle, B slowest** per the Adobe/IRIDAS ``.cube`` specification (FFmpeg ``lut3d``).
+      - Stage 1 (Black-Floor Lift): smoothly lifts near-black pixels (e.g., Omni ``[4, 10, 13]``)
+        into the obsidian floor (``#06090F`` = ``[6, 9, 15]`` or calibrated ``#090C13`` =
+        ``[9, 12, 19]``) without disturbing mid-tones or saturated accents.
+      - Stage 2 (Soft Peak Luma Ceiling): applies the exact ``tanh`` highlight knee clamping peak
+        Rec.709 luminance strictly ``<= peak_luma_cap`` (``0.86``).
+      - Stage 3 (Canonical ``_C`` Hue Pull): gently shifts off-brand saturated hues toward the
+        6 canonical ``_C`` accent angles while leaving dark neutral obsidian slate untouched.
+      - Deterministic bytes & SHA-256 across invocations (zero timestamps or RNG).
+    """
+    if isinstance(lut_size, bool) or not isinstance(lut_size, int) or lut_size < 2 or lut_size > 65:
+        raise ValueError(f"lut_size must be an integer in [2, 65]; got {lut_size!r}")
+    if len(black_floor_rgb) != 3 or any(not (0 <= int(c) <= 255) for c in black_floor_rgb):
+        raise ValueError(f"black_floor_rgb must be 3 ints in [0, 255]; got {black_floor_rgb!r}")
+    if not (0.10 <= float(peak_luma_cap) <= 1.0):
+        raise ValueError(f"peak_luma_cap must be in [0.10, 1.0]; got {peak_luma_cap!r}")
+
+    # Adobe/IRIDAS `.cube` ordering: R varies fastest, G middle, B slowest
+    axis = np.linspace(0.0, 1.0, lut_size, dtype=np.float32)
+    b_grid, g_grid, r_grid = np.meshgrid(axis, axis, axis, indexing="ij")
+    rgb = np.stack([r_grid, g_grid, b_grid], axis=-1).reshape(-1, 3)
+
+    # --- Stage 1: Gate-1-calibrated obsidian black-floor lift ---
+    toe_rgb = np.array(
+        [float(black_floor_rgb[0]), float(black_floor_rgb[1]), float(black_floor_rgb[2])],
+        dtype=np.float32,
+    ) / np.float32(255.0)
+    mx = rgb.max(axis=-1)
+    max_floor_u8 = max(float(c) for c in black_floor_rgb)
+    t_cut = max(float(black_floor_threshold), max_floor_u8 + 4.0, 18.0) / 255.0
+    toe_w = _smoothstep(mx, 0.0, t_cut)[..., None]
+    blended = toe_rgb * (1.0 - toe_w) + rgb * toe_w
+
+    # Keep dark obsidian lattice cells strictly at or above toe_rgb so tetrahedral
+    # interpolation lifts Omni [4, 10, 13] cleanly into [6, 9, 15]-[9, 12, 19] without
+    # altering mid-tones (#161B22) or saturated primaries.
+    dark_lo = max(0.08, (max_floor_u8 + 4.0) / 255.0)
+    dark_hi = max(dark_lo + 0.08, 0.16)
+    dark_gate = (1.0 - _smoothstep(mx, dark_lo, dark_hi))[..., None]
+    floored = np.maximum(blended, toe_rgb)
+    rgb = blended * (1.0 - dark_gate) + floored * dark_gate
+
+    # --- Stage 2: Soft peak luminance ceiling (tanh knee <= 0.86) ---
+    y_luma = _rec709_luma(rgb)
+    knee = min(0.72, float(peak_luma_cap) * 0.84)
+    hi = y_luma > knee
+    if bool(hi.any()):
+        span = max(float(peak_luma_cap) - knee, 1e-4)
+        y_target = knee + span * np.tanh((y_luma[hi] - knee) / (2.0 * span))
+        scale = (y_target / np.maximum(y_luma[hi], 1e-6))[..., None]
+        rgb[hi] = np.clip(rgb[hi] * scale, 0.0, 1.0)
+
+    # --- Stage 3: Gentle chromatic pull toward canonical _C accent hues ---
+    if float(hue_pull_strength) > 0.0:
+        h_deg, s, v = _rgb_to_hsv(rgb)
+        targets = np.array(CANONICAL_ACCENT_HUES_DEG, dtype=np.float32)
+        diffs = ((targets[None, :] - h_deg[:, None] + 180.0) % 360.0) - 180.0
+        nearest_idx = np.argmin(np.abs(diffs), axis=-1)
+        dh = diffs[np.arange(len(h_deg)), nearest_idx]
+        cw = _smoothstep(s, 0.12, 0.35) * _smoothstep(v, 0.08, 0.22)
+        h_new = np.mod(h_deg + np.float32(hue_pull_strength) * cw * dh, 360.0)
+        rgb = _hsv_to_rgb(h_new, s, v)
+
+    # Final strict peak ceiling guard (with 0.5 LSB 8-bit quantization margin)
+    peak_target = max(1e-4, float(peak_luma_cap) - (0.5 / 255.0))
+    y_guard = _rec709_luma(rgb)
+    over_peak = y_guard > peak_target
+    if bool(over_peak.any()):
+        scale_guard = (peak_target / np.maximum(y_guard[over_peak], 1e-6))[..., None]
+        rgb[over_peak] = np.clip(rgb[over_peak] * scale_guard, 0.0, 1.0)
+
+    rgb = np.clip(rgb, 0.0, 1.0)
+
+    safe_title = str(title).replace('"', "'").replace("\n", " ").strip()
+    header = (
+        f'TITLE "{safe_title}"\n'
+        "DOMAIN_MIN 0.0 0.0 0.0\n"
+        "DOMAIN_MAX 1.0 1.0 1.0\n"
+        f"LUT_3D_SIZE {lut_size}\n"
+    )
+    buf = io.StringIO()
+    buf.write(header)
+    np.savetxt(buf, rgb, fmt="%.6f %.6f %.6f")
+    cube_bytes = buf.getvalue().encode("utf-8")
+
+    target_path = Path(out_path)
+    visual_bible_mod._save_bytes_atomic(target_path, cube_bytes)
+    cube_sha = schemas.file_sha256(target_path)
+
+    return {
+        "path": str(target_path),
+        "sha256": cube_sha,
+        "lut_size": lut_size,
+        "entry_count": int(lut_size**3),
+        "black_floor_rgb": [int(c) for c in black_floor_rgb],
+        "peak_luma_cap": float(peak_luma_cap),
+        "hue_pull_strength": float(hue_pull_strength),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6. NB3 Camera-Space 3D Surface Normals & $0/Frame Relighting (Pure NumPy)
+# ---------------------------------------------------------------------------
+
+
+def _parse_rgb_color(color: tuple[float, float, float] | str) -> np.ndarray:
+    """Parse normalized ``(r, g, b)`` tuple, 0..255 tuple, or ``#RRGGBB`` hex to float32 [0,1]."""
+    if isinstance(color, str):
+        r, g, b = visual_bible_mod._hex_to_rgb(color)
+        return np.array([r / 255.0, g / 255.0, b / 255.0], dtype=np.float32)
+    arr = np.array([float(color[0]), float(color[1]), float(color[2])], dtype=np.float32)
+    if float(arr.max()) > 1.0:
+        arr = arr / np.float32(255.0)
+    return np.clip(arr, 0.0, 1.0).astype(np.float32)
+
+
+def decode_normal_map(normal_source: Image.Image | np.ndarray | str | Path) -> np.ndarray:
+    """Decode camera-space RGB normal map via ``N = normalize(1 - 2*R, 2*G - 1, 2*B - 1)``.
+
+    Returns unit-length ``float32`` array of shape ``(H, W, 3)`` matching
+    ``normal_relight_stage.html`` and Spec 2 §5.3.
+    """
+    if isinstance(normal_source, (str, Path)):
+        with Image.open(normal_source) as im:
+            rgb = np.asarray(im.convert("RGB"), dtype=np.float32) / np.float32(255.0)
+    elif isinstance(normal_source, Image.Image):
+        rgb = np.asarray(normal_source.convert("RGB"), dtype=np.float32) / np.float32(255.0)
+    else:
+        arr = np.asarray(normal_source)
+        if arr.ndim != 3 or arr.shape[-1] < 3:
+            raise ValueError(f"Normal map must have shape (H, W, 3+); got {arr.shape!r}")
+        rgb_raw = arr[..., :3].astype(np.float32)
+        if np.issubdtype(arr.dtype, np.integer) or float(rgb_raw.max()) > 1.0:
+            rgb = rgb_raw / np.float32(255.0)
+        else:
+            rgb = rgb_raw
+
+    rgb = np.clip(rgb, 0.0, 1.0)
+    nx = np.float32(1.0) - np.float32(2.0) * rgb[..., 0]
+    ny = np.float32(2.0) * rgb[..., 1] - np.float32(1.0)
+    nz = np.float32(2.0) * rgb[..., 2] - np.float32(1.0)
+    normals = np.stack([nx, ny, nz], axis=-1).astype(np.float32)
+    mag = np.linalg.norm(normals, axis=-1, keepdims=True)
+
+    fallback = np.zeros_like(normals, dtype=np.float32)
+    fallback[..., 2] = np.float32(1.0)
+    unit_normals = np.where(mag > 1e-6, normals / np.maximum(mag, 1e-6), fallback)
+    return unit_normals.astype(np.float32)
+
+
+def render_normal_relight_frame(
+    base_source: Image.Image | np.ndarray | str | Path,
+    normal_source: Image.Image | np.ndarray | str | Path,
+    *,
+    light_dir: tuple[float, float, float] = (0.35, 0.45, 0.82),
+    light_color: tuple[float, float, float] | str = "#58C4DD",
+    ambient: float = 0.82,
+    diffuse_strength: float = 0.42,
+    specular_strength: float = 0.16,
+    shininess: float = 24.0,
+    peak_luma_cap: float = GATE_B5_POST_PEAK_MAX,
+    depth_parallax_px: float | None = None,
+) -> Image.Image:
+    """Render one deterministic ``$0`` virtual-spotlight relit frame from base + 3D normal map.
+
+    Enforces two locked Spec 2 §5.3 invariants:
+      - Ambient floor strictly clamped ``>= 0.78`` (``NORMAL_RELIGHT_MIN_AMBIENT``) so unlit
+        obsidian surfaces never crush below legibility floors.
+      - Hard ``ValueError`` guard rejecting ``abs(depth_parallax_px) > 6``.
+    """
+    validate_depth_parallax_px(depth_parallax_px)
+
+    if isinstance(base_source, (str, Path)):
+        with Image.open(base_source) as im:
+            base_im = im.copy()
+    elif isinstance(base_source, Image.Image):
+        base_im = base_source
+    else:
+        arr = np.asarray(base_source)
+        mode = "RGBA" if (arr.ndim == 3 and arr.shape[-1] == 4) else "RGB"
+        base_im = Image.fromarray(arr.astype(np.uint8), mode=mode)
+
+    has_alpha = base_im.mode == "RGBA"
+    base_rgba = np.asarray(base_im.convert("RGBA"))
+    h, w = base_rgba.shape[:2]
+    base_rgb = base_rgba[..., :3].astype(np.float32) / np.float32(255.0)
+    alpha = base_rgba[..., 3]
+
+    # Align normal map dimensions cleanly to base plate
+    if isinstance(normal_source, (str, Path)):
+        with Image.open(normal_source) as nim:
+            norm_im = nim.convert("RGB")
+            if norm_im.size != (w, h):
+                norm_im = norm_im.resize((w, h), Image.Resampling.BILINEAR)
+            normals = decode_normal_map(norm_im)
+    elif isinstance(normal_source, Image.Image):
+        norm_im = normal_source.convert("RGB")
+        if norm_im.size != (w, h):
+            norm_im = norm_im.resize((w, h), Image.Resampling.BILINEAR)
+        normals = decode_normal_map(norm_im)
+    else:
+        norm_arr = np.asarray(normal_source)
+        if norm_arr.shape[:2] != (h, w):
+            norm_im = Image.fromarray(norm_arr[..., :3].astype(np.uint8), mode="RGB").resize(
+                (w, h), Image.Resampling.BILINEAR
+            )
+            normals = decode_normal_map(norm_im)
+        else:
+            normals = decode_normal_map(norm_arr)
+
+    eff_ambient = max(float(ambient), NORMAL_RELIGHT_MIN_AMBIENT)
+    l_vec = np.array(
+        [float(light_dir[0]), float(light_dir[1]), float(light_dir[2])], dtype=np.float32
+    )
+    l_norm = float(np.linalg.norm(l_vec))
+    if l_norm <= 1e-6:
+        l_vec = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+    else:
+        l_vec = l_vec / np.float32(l_norm)
+
+    v_vec = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+    h_vec = l_vec + v_vec
+    h_vec = h_vec / np.float32(max(float(np.linalg.norm(h_vec)), 1e-6))
+
+    ndotl = np.clip(np.sum(normals * l_vec[None, None, :], axis=-1), 0.0, 1.0)
+    ndoth = np.clip(np.sum(normals * h_vec[None, None, :], axis=-1), 0.0, 1.0)
+
+    tint = _parse_rgb_color(light_color)
+    diffuse_rgb = np.float32(0.65) + np.float32(0.35) * tint
+    diffuse_term = np.float32(max(0.0, float(diffuse_strength))) * ndotl[..., None] * diffuse_rgb
+    spec_term = (
+        np.float32(max(0.0, float(specular_strength)))
+        * np.power(ndoth, np.float32(max(1.0, float(shininess))))[..., None]
+        * tint[None, None, :]
+    )
+
+    lit = base_rgb * (np.float32(eff_ambient) + diffuse_term) + spec_term
+    lit = np.clip(lit, 0.0, 1.0)
+
+    if float(peak_luma_cap) < 1.0:
+        peak_target = max(1e-4, float(peak_luma_cap) - (0.5 / 255.0))
+        y_lit = _rec709_luma(lit)
+        over = y_lit > peak_target
+        if bool(over.any()):
+            scale = (peak_target / np.maximum(y_lit[over], 1e-6))[..., None]
+            lit[over] = np.clip(lit[over] * scale, 0.0, 1.0)
+
+    out_rgb_u8 = np.clip(np.rint(lit * 255.0), 0.0, 255.0).astype(np.uint8)
+    if has_alpha:
+        return Image.fromarray(np.dstack([out_rgb_u8, alpha]), mode="RGBA")
+    return Image.fromarray(out_rgb_u8, mode="RGB")
+
+
+def _infer_nb3_aspect_ratio(width: int, height: int) -> str:
+    """Infer closest standard NB3 aspect ratio from base plate pixel dimensions."""
+    ratio = width / float(max(1, height))
+    candidates = [
+        ("1:1", 1.0),
+        ("4:3", 4.0 / 3.0),
+        ("3:2", 1.5),
+        ("16:9", 16.0 / 9.0),
+        ("9:16", 9.0 / 16.0),
+    ]
+    return min(candidates, key=lambda item: abs(item[1] - ratio))[0]
+
+
+def generate_surface_normals(
+    base_plate_path: str | Path,
+    out_path: str | Path,
+    *,
+    client: Any | None = None,
+    aspect_ratio: str | None = None,
+    image_size: str = "1K",
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
+    model_id: str = GENMEDIA_MODEL,
+    depth_parallax_px: float | None = None,
+    force: bool = False,
+    sleep_fn: Callable[[float], Any] = time.sleep,
+) -> dict[str, Any]:
+    """Generate a camera-space 3D surface normal map via NB3 ``medium`` thinking (~$0.05-$0.06).
+
+    Cached deterministically by ``(base_plate_sha256, "surface_normals", image_size)``.
+    Enforces hard ``ValueError`` guard if ``abs(depth_parallax_px) > 6``.
+    """
+    validate_depth_parallax_px(depth_parallax_px)
+    norm_thinking = _normalize_thinking_level(thinking_level)
+
+    src_path = Path(base_plate_path)
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Base plate not found for surface normals: {src_path}")
+
+    dst_path = Path(out_path)
+    meta_path = dst_path.with_suffix(".meta.json")
+    base_sha = schemas.file_sha256(src_path)
+    cache_key = schemas.canonical_sha256(
+        {
+            "schema": "surface_normals_v1",
+            "base_plate_sha256": base_sha,
+            "kind": "surface_normals",
+            "image_size": image_size,
+        }
+    )
+
+    with Image.open(src_path) as src_im:
+        base_w, base_h = src_im.size
+    eff_aspect_ratio = aspect_ratio or _infer_nb3_aspect_ratio(base_w, base_h)
+
+    if not force and dst_path.is_file() and meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("cache_key") == cache_key:
+                with Image.open(dst_path) as check_im:
+                    check_im.verify()
+                return {
+                    "normals_path": str(dst_path),
+                    "normals_sha256": schemas.file_sha256(dst_path),
+                    "base_plate_sha256": base_sha,
+                    "cache_key": cache_key,
+                    "cached": True,
+                    "width_px": base_w,
+                    "height_px": base_h,
+                    "thinking_level": norm_thinking,
+                    "interaction_id": meta.get("interaction_id"),
+                    "cost_usd": 0.0,
+                    "telemetry": meta.get("telemetry") or {},
+                }
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Rebuilding invalid surface normals cache at %s: %s", dst_path, exc)
+
+    active_client = client if client is not None else make_genmedia_client()
+    base_bytes = src_path.read_bytes()
+    req_kwargs = build_nb3_request_kwargs(
+        prompt=SURFACE_NORMALS_PROMPT,
+        ref_images_bytes=[base_bytes],
+        layers=1,
+        transparent_rgba=False,
+        aspect_ratio=eff_aspect_ratio,
+        image_size=image_size,
+        thinking_level=norm_thinking,
+        store=True,
+        model_id=model_id,
+    )
+
+    t0 = time.monotonic()
+    interaction = visual_bible_mod._call_with_transport_retry(
+        lambda: active_client.interactions.create(**req_kwargs),
+        sleep_fn=sleep_fn,
+    )
+    wall_s = time.monotonic() - t0
+    ix_id = extract_interaction_id(interaction)
+
+    payloads = extract_all_image_payloads(interaction, client=active_client)
+    with Image.open(io.BytesIO(payloads[0])) as raw_norm:
+        norm_rgb = raw_norm.convert("RGB")
+        if norm_rgb.size != (base_w, base_h):
+            norm_rgb = norm_rgb.resize((base_w, base_h), Image.Resampling.BILINEAR)
+        _save_image_atomic(norm_rgb, dst_path)
+
+    tel = gemini_qa.extract_usage_telemetry(
+        interaction,
+        model_id=model_id,
+        endpoint="interactions",
+        is_batch=False,
+        fallback_image_count=1,
+        fallback_image_size=image_size,
+        fallback_thinking_level=norm_thinking,
+        wall_s=wall_s,
+    )
+    norm_sha = schemas.file_sha256(dst_path)
+    meta_payload = {
+        "schema": "surface_normals_v1",
+        "cache_key": cache_key,
+        "base_plate_sha256": base_sha,
+        "normals_sha256": norm_sha,
+        "width_px": base_w,
+        "height_px": base_h,
+        "thinking_level": norm_thinking,
+        "interaction_id": ix_id,
+        "telemetry": asdict(tel),
+    }
+    schemas.save_json_atomic(meta_path, meta_payload)
+
+    return {
+        "normals_path": str(dst_path),
+        "normals_sha256": norm_sha,
+        "base_plate_sha256": base_sha,
+        "cache_key": cache_key,
+        "cached": False,
+        "width_px": base_w,
+        "height_px": base_h,
+        "thinking_level": norm_thinking,
+        "interaction_id": ix_id,
+        "cost_usd": tel.cost_usd,
+        "telemetry": asdict(tel),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 7. Milestone 2C `omni_video` Producer (`gemini-omni-1.2-flash`, v1beta)
+# ---------------------------------------------------------------------------
+
+
+def pad_frame_to_16x9(
+    img: Image.Image,
+    *,
+    target_size: tuple[int, int] = (1280, 720),
+    pad_rgb: tuple[int, int, int] | None = None,
+) -> Image.Image:
+    """Letterbox/pad any aspect ratio cleanly onto 16:9 corner-matched obsidian without stretching."""
+    rgb_im = img.convert("RGB")
+    tw, th = int(target_size[0]), int(target_size[1])
+    if rgb_im.size == (tw, th):
+        return rgb_im.copy()
+
+    if pad_rgb is None:
+        arr = np.asarray(rgb_im, dtype=np.uint8)
+        corners = np.array(
+            [arr[0, 0], arr[0, -1], arr[-1, 0], arr[-1, -1]],
+            dtype=np.float32,
+        )
+        med = np.median(corners, axis=0)
+        if float(med.max()) <= 24.0:
+            bg = (round(float(med[0])), round(float(med[1])), round(float(med[2])))
+        else:
+            bg = DEFAULT_LUT_BLACK_FLOOR_RGB
+    else:
+        bg = (int(pad_rgb[0]), int(pad_rgb[1]), int(pad_rgb[2]))
+
+    scale = min(tw / max(1, rgb_im.width), th / max(1, rgb_im.height))
+    new_w = max(1, min(tw, round(rgb_im.width * scale)))
+    new_h = max(1, min(th, round(rgb_im.height * scale)))
+    resized = rgb_im.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    canvas = Image.new("RGB", (tw, th), bg)
+    canvas.paste(resized, ((tw - new_w) // 2, (th - new_h) // 2))
+    return canvas
+
+
+def build_omni_video_prompt(prompt: str, *, mode: str) -> str:
+    """Assemble the continuity-locked zero-text prompt for ``gemini-omni-1.2-flash``."""
+    if mode not in VALID_OMNI_MODES:
+        raise ValueError(
+            f"Unsupported omni_mode {mode!r}; expected one of {sorted(VALID_OMNI_MODES)}."
+        )
+    mode_hint = {
+        "first_last_interp": (
+            "Smoothly morph and interpolate from the first attached frame to the exact final "
+            "attached frame in one unbroken continuous motion."
+        ),
+        "image_to_video": (
+            "Animate the attached starting frame with subtle controlled cinematic camera motion "
+            "and volumetric light flow starting seamlessly from frame 0."
+        ),
+        "ambient_loop": (
+            "Create a seamless ambient loop that begins and ends on the exact attached frame "
+            "with gentle luminous breathing and micro-drift."
+        ),
+    }[mode]
+    body = str(prompt).strip()
+    parts = [mode_hint]
+    if body:
+        parts.append(body)
+    parts.append(OMNI_CONTINUITY_CLAUSE)
+    parts.append(STRICT_ZERO_TEXT_CLAUSE)
+    return " ".join(parts)
+
+
+def compute_omni_video_cache_key(
+    *,
+    first_frame_sha256: str,
+    last_frame_sha256: str | None,
+    prompt: str,
+    duration_s: float,
+    resolution: str,
+    omni_mode: str,
+) -> str:
+    """Content-addressed SHA-256 cache key preventing non-deterministic Omni re-billing."""
+    return schemas.canonical_sha256(
+        {
+            "schema": "omni_video_v1",
+            "first_frame_sha256": first_frame_sha256,
+            "last_frame_sha256": last_frame_sha256,
+            "prompt": str(prompt).strip(),
+            "duration_s": round(float(duration_s), 3),
+            "resolution": str(resolution).strip().lower(),
+            "omni_mode": str(omni_mode).strip().lower(),
+        }
+    )
+
+
+def build_omni_video_request_kwargs(
+    *,
+    prompt: str,
+    mode: Literal["first_last_interp", "image_to_video", "ambient_loop"],
+    first_frame_bytes: bytes,
+    last_frame_bytes: bytes | None = None,
+    duration_s: float = 4.0,
+    resolution: Literal["720p", "1080p"] = "720p",
+    model_id: str = OMNI_VIDEO_MODEL,
+) -> dict[str, Any]:
+    """Construct verified ``v1beta`` ``interactions.create`` kwargs for ``gemini-omni-1.2-flash``."""
+    if mode not in VALID_OMNI_MODES:
+        raise ValueError(
+            f"Unsupported omni_mode {mode!r}; expected one of {sorted(VALID_OMNI_MODES)}."
+        )
+    norm_res = str(resolution).strip().lower()
+    if norm_res not in VALID_OMNI_RESOLUTIONS:
+        raise ValueError(
+            f"Unsupported Omni resolution {resolution!r}; expected one of {sorted(VALID_OMNI_RESOLUTIONS)}."
+        )
+    min_dur, max_dur = OMNI_DURATION_BOUNDS_S[mode]
+    dur = float(duration_s)
+    if not (min_dur <= dur <= max_dur):
+        raise ValueError(
+            f"omni_mode={mode!r} duration_s={dur} outside allowed range [{min_dur:g}, {max_dur:g}]s."
+        )
+    if mode == "first_last_interp" and not last_frame_bytes:
+        raise ValueError("omni_mode='first_last_interp' requires both first_frame and last_frame.")
+
+    full_prompt = build_omni_video_prompt(prompt, mode=mode)
+    effective_last = first_frame_bytes if mode == "ambient_loop" else last_frame_bytes
+
+    parts: list[dict[str, Any]] = [
+        {"type": "text", "text": full_prompt},
+        {"type": "text", "text": "First frame (t=0):"},
+        {
+            "type": "image",
+            "mime_type": "image/png",
+            "data": base64.b64encode(first_frame_bytes).decode("ascii"),
+        },
+    ]
+    if effective_last is not None:
+        parts.append({"type": "text", "text": "Last frame (t=end):"})
+        parts.append(
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "data": base64.b64encode(effective_last).decode("ascii"),
+            }
+        )
+
+    response_format: dict[str, Any] = {
+        "type": "video",
+        "mime_type": "video/mp4",
+        "aspect_ratio": "16:9",
+        "resolution": norm_res,
+        "duration_seconds": round(dur, 3),
+    }
+    if norm_res == "1080p":
+        response_format["delivery"] = "uri"
+
+    return {
+        "model": model_id,
+        "input": parts,
+        "response_format": response_format,
+        "store": True,
+    }
+
+
+def _decode_media_item(item: Any, *, client: Any | None = None) -> bytes | None:
+    """Decode inline bytes/base64 or download Files API URI for an Omni video output item."""
+    return visual_bible_mod._decode_image_item(item, client=client)
+
+
+def extract_omni_video_bytes(interaction: Any, *, client: Any | None = None) -> bytes:
+    """Extract raw MP4 bytes from a ``gemini-omni-1.2-flash`` Interactions response."""
+    for step in visual_bible_mod._extract_attr_or_key(interaction, "steps") or []:
+        for item in visual_bible_mod._extract_attr_or_key(step, "content") or []:
+            if visual_bible_mod._extract_attr_or_key(item, "type") == "video":
+                payload = _decode_media_item(item, client=client)
+                if payload is not None:
+                    return payload
+
+    for item in visual_bible_mod._extract_attr_or_key(interaction, "outputs") or []:
+        if visual_bible_mod._extract_attr_or_key(item, "type") == "video":
+            payload = _decode_media_item(item, client=client)
+            if payload is not None:
+                return payload
+
+    out_vid = visual_bible_mod._extract_attr_or_key(interaction, "output_video")
+    if out_vid is not None:
+        payload = _decode_media_item(out_vid, client=client)
+        if payload is not None:
+            return payload
+
+    raise GenMediaError("gemini-omni-1.2-flash response contained no video payload.")
+
+
+def build_omni_decision_questions(subject_prompt: str) -> dict[str, dict[str, Any]]:
+    """Construct the 5 parallel ``noul`` checks for Omni video Gate B.5 via ``gemini-decision-2``."""
+    return {
+        "single_continuous_shot_no_cuts": {
+            "type": "noul",
+            "instructions": (
+                "Is the entire video clip one continuous unbroken camera shot with zero scene "
+                "cuts, zero jump cuts, and zero sudden flashes?"
+            ),
+            "criteria": {
+                "true_description": "Single unbroken continuous shot from start to finish.",
+                "false_description": "Contains any scene cut, jump cut, or sudden reset.",
+            },
+        },
+        "zero_hallucinated_text": {
+            "type": "noul",
+            "instructions": (
+                "Is the video clip completely free of ANY hallucinated text, letters, numbers, "
+                "garbled captions, UI labels, or watermarks?"
+            ),
+            "criteria": {
+                "true_description": "Zero visible text, letters, numbers, or watermarks anywhere.",
+                "false_description": "Any garbled text, letters, numerals, or watermarks appear.",
+            },
+        },
+        "architectural_continuity": {
+            "type": "noul",
+            "instructions": (
+                f"Does the video preserve crisp architectural and structural continuity matching "
+                f"the requested motion ({subject_prompt}) without melting walls or morphing geometry?"
+            ),
+            "criteria": {
+                "true_description": "Coherent geometry and stable structural proportions throughout.",
+                "false_description": "Warped walls, rubbery distortion, or collapsed geometry.",
+            },
+        },
+        "obsidian_palette_cohesion": {
+            "type": "noul",
+            "instructions": (
+                "Does the video match the matte dark-obsidian (#06090F / #0D1117 / #161B22) "
+                "visual palette and restrained luminous accents of the Book Visual Bible?"
+            ),
+            "criteria": {
+                "true_description": "Consistent dark-obsidian void and restrained canonical accents.",
+                "false_description": "Bright washed-out background, color flicker, or off-brand palette.",
+            },
+        },
+        "smooth_artifact_free_motion": {
+            "type": "noul",
+            "instructions": (
+                "Is the motion smooth and artifact-free AND completely free of photorealistic "
+                "or uncanny human faces?"
+            ),
+            "criteria": {
+                "true_description": (
+                    "Smooth flicker-free motion with zero uncanny human faces or generative artifacts."
+                ),
+                "false_description": (
+                    "Severe flicker, tearing artifacts, or photorealistic/uncanny human faces appear."
+                ),
+            },
+        },
+    }
+
+
+def _extract_video_endpoint_frames(mp4_path: Path) -> tuple[Image.Image, Image.Image]:
+    """Extract frame 0 and the final frame from an MP4 via FFmpeg into memory."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise GenMediaError("ffmpeg binary not found on PATH; cannot verify Omni video frames.")
+
+    with tempfile.TemporaryDirectory(prefix="ctl_omni_mae_") as tmpdir:
+        tmp = Path(tmpdir)
+        first_png = tmp / "first.png"
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(mp4_path),
+                "-frames:v",
+                "1",
+                str(first_png),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        if not first_png.is_file():
+            raise GenMediaError(f"FFmpeg extracted no first frame from {mp4_path}")
+
+        tail_dir = tmp / "tail"
+        tail_dir.mkdir()
+        proc_tail = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-sseof",
+                "-0.6",
+                "-i",
+                str(mp4_path),
+                "-vsync",
+                "0",
+                str(tail_dir / "f_%04d.png"),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        tail_pngs = sorted(tail_dir.glob("f_*.png"))
+        if proc_tail.returncode != 0 or not tail_pngs:
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(mp4_path),
+                    "-vsync",
+                    "0",
+                    str(tail_dir / "all_%04d.png"),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            tail_pngs = sorted(tail_dir.glob("all_*.png"))
+        last_png = tail_pngs[-1] if tail_pngs else first_png
+
+        with Image.open(first_png) as f0_im, Image.open(last_png) as fl_im:
+            return f0_im.convert("RGB").copy(), fl_im.convert("RGB").copy()
+
+
+def compute_video_endpoint_mae(
+    mp4_path: str | Path,
+    first_frame: Image.Image | str | Path,
+    last_frame: Image.Image | str | Path | None = None,
+) -> tuple[float, float | None]:
+    """Compute normalized ``[0, 1]`` L1 MAE between MP4 endpoints and reference frames ($0)."""
+    f0_vid, fl_vid = _extract_video_endpoint_frames(Path(mp4_path))
+
+    if isinstance(first_frame, (str, Path)):
+        with Image.open(first_frame) as im:
+            f0_ref = pad_frame_to_16x9(im, target_size=f0_vid.size)
+    else:
+        f0_ref = pad_frame_to_16x9(first_frame, target_size=f0_vid.size)
+
+    a0 = np.asarray(f0_vid, dtype=np.float32)
+    b0 = np.asarray(f0_ref, dtype=np.float32)
+    frame0_mae = round(float(np.mean(np.abs(a0 - b0)) / 255.0), 6)
+
+    lastframe_mae: float | None = None
+    if last_frame is not None:
+        if isinstance(last_frame, (str, Path)):
+            with Image.open(last_frame) as im:
+                fl_ref = pad_frame_to_16x9(im, target_size=fl_vid.size)
+        else:
+            fl_ref = pad_frame_to_16x9(last_frame, target_size=fl_vid.size)
+        al = np.asarray(fl_vid, dtype=np.float32)
+        bl = np.asarray(fl_ref, dtype=np.float32)
+        lastframe_mae = round(float(np.mean(np.abs(al - bl)) / 255.0), 6)
+
+    return frame0_mae, lastframe_mae
+
+
+def _probe_mp4_meta(mp4_path: Path) -> dict[str, Any]:
+    """Probe MP4 dimensions, frame count, duration, and audio stream presence via ``ffprobe``."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        return {
+            "width": 1280,
+            "height": 720,
+            "duration_s": 0.0,
+            "frame_count": 0,
+            "has_audio": False,
+        }
+    proc = subprocess.run(
+        [
+            ffprobe_bin,
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_streams",
+            "-show_format",
+            str(mp4_path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return {
+            "width": 1280,
+            "height": 720,
+            "duration_s": 0.0,
+            "frame_count": 0,
+            "has_audio": False,
+        }
+    data = json.loads(proc.stdout or "{}")
+    streams = data.get("streams") or []
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    w = int(v_stream.get("width") or 1280)
+    h = int(v_stream.get("height") or 720)
+    dur_raw = v_stream.get("duration") or (data.get("format") or {}).get("duration") or 0.0
+    dur = float(dur_raw)
+    nb_frames = int(v_stream.get("nb_frames") or 0)
+    if nb_frames <= 0 and dur > 0.0:
+        nb_frames = max(1, round(dur * 30.0))
+    return {
+        "width": w,
+        "height": h,
+        "duration_s": round(dur, 4),
+        "frame_count": nb_frames,
+        "has_audio": has_audio,
+    }
+
+
+def _strip_or_extract_omni_audio(
+    mp4_path: Path,
+    *,
+    strip_audio: bool,
+    ambient_wav_out: Path | None,
+) -> Path | None:
+    """Keep video slot MP4 silent (``-an``) while optionally extracting ambient WAV sidecar."""
+    meta = _probe_mp4_meta(mp4_path)
+    if not meta.get("has_audio"):
+        return None
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return None
+
+    extracted_wav: Path | None = None
+    if not strip_audio and ambient_wav_out is not None:
+        tmp_wav = ambient_wav_out.with_name(f"{ambient_wav_out.stem}.tmp.{os.getpid()}.wav")
+        try:
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(mp4_path),
+                    "-vn",
+                    "-acodec",
+                    "pcm_s24le",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    str(tmp_wav),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            os.replace(tmp_wav, ambient_wav_out)
+            extracted_wav = ambient_wav_out
+        finally:
+            tmp_wav.unlink(missing_ok=True)
+
+    # Always keep the published video-slot MP4 audio-free (`has_audio: false`) for `-c:v copy` concat
+    tmp_mp4 = mp4_path.with_name(f"{mp4_path.stem}.noaudio.{os.getpid()}.mp4")
+    try:
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(mp4_path),
+                "-c:v",
+                "copy",
+                "-an",
+                "-movflags",
+                "+faststart",
+                str(tmp_mp4),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        os.replace(tmp_mp4, mp4_path)
+    finally:
+        tmp_mp4.unlink(missing_ok=True)
+
+    return extracted_wav
+
+
+def _render_omni_fallback_mp4(
+    out_mp4: Path,
+    *,
+    first_img: Image.Image,
+    last_img: Image.Image | None,
+    mode: str,
+    duration_s: float,
+    resolution: str,
+    fps: int = 30,
+) -> tuple[int, Image.Image]:
+    """Deterministically render a ``$0`` cyan scanline-wipe / Ken Burns fallback MP4 via FFmpeg."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise GenMediaError("ffmpeg binary not found on PATH; cannot render Omni fallback MP4.")
+
+    tw, th = OMNI_RESOLUTION_DIMENSIONS[resolution]
+    first_pad = pad_frame_to_16x9(first_img, target_size=(tw, th))
+    last_pad = (
+        pad_frame_to_16x9(last_img, target_size=(tw, th))
+        if last_img is not None
+        else first_pad.copy()
+    )
+
+    f0_arr = np.asarray(first_pad, dtype=np.float32)
+    fl_arr = np.asarray(last_pad, dtype=np.float32)
+    frame_count = max(2, round(float(duration_s) * int(fps)))
+
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_mp4 = out_mp4.with_name(f"{out_mp4.stem}.tmp.{os.getpid()}.{threading.get_ident()}.mp4")
+
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        f"{tw}x{th}",
+        "-r",
+        str(fps),
+        "-i",
+        "-",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-movflags",
+        "+faststart",
+        "-an",
+        str(tmp_mp4),
+    ]
+
+    cyan_rgb = np.array([88.0, 196.0, 221.0], dtype=np.float32)
+    xs = np.linspace(0.0, 1.0, tw, dtype=np.float32)[None, :, None]
+    mid_idx = frame_count // 2
+    keyframe_img = first_pad
+
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert proc.stdin is not None
+        for idx in range(frame_count):
+            u = idx / float(max(1, frame_count - 1))
+            # Smooth cubic ease
+            ease = 3.0 * u * u - 2.0 * u * u * u
+            if mode == "image_to_video":
+                # Subtle 1.00 -> 1.04 Ken Burns dolly zoom (frame 0 = exact unzoomed plate)
+                zoom = 1.0 + 0.04 * ease
+                if idx == 0:
+                    frame_u8 = f0_arr.astype(np.uint8)
+                else:
+                    cw = max(2, round(tw / zoom))
+                    ch = max(2, round(th / zoom))
+                    cx0 = (tw - cw) // 2
+                    cy0 = (th - ch) // 2
+                    crop = first_pad.crop((cx0, cy0, cx0 + cw, cy0 + ch)).resize(
+                        (tw, th), Image.Resampling.BILINEAR
+                    )
+                    frame_u8 = np.asarray(crop, dtype=np.uint8)
+            elif mode == "ambient_loop":
+                # Gentle symmetric luminous breathing (frame 0 and frame -1 = exact plate)
+                pulse = 0.04 * math.sin(math.pi * u)
+                frame = np.clip(f0_arr * (1.0 + pulse), 0.0, 255.0)
+                frame_u8 = frame.astype(np.uint8)
+            else:
+                # first_last_interp: crisp cyan scanner wipe + dissolve (exact endpoints at u=0,1)
+                if idx == 0:
+                    frame_u8 = f0_arr.astype(np.uint8)
+                elif idx == frame_count - 1:
+                    frame_u8 = fl_arr.astype(np.uint8)
+                else:
+                    wipe_pos = ease
+                    w_mask = np.clip((wipe_pos - xs) / 0.08 + 0.5, 0.0, 1.0)
+                    scan_glow = np.exp(-(((xs - wipe_pos) / 0.015) ** 2)) * (4.0 * u * (1.0 - u))
+                    blended = f0_arr * (1.0 - w_mask) + fl_arr * w_mask
+                    blended = np.clip(
+                        blended + 0.45 * scan_glow * cyan_rgb[None, None, :], 0.0, 255.0
+                    )
+                    frame_u8 = blended.astype(np.uint8)
+
+            if idx == mid_idx:
+                keyframe_img = Image.fromarray(frame_u8, mode="RGB")
+            proc.stdin.write(frame_u8.tobytes())
+
+        proc.stdin.close()
+        stderr_out = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+        rc = proc.wait()
+        if rc != 0:
+            raise GenMediaError(f"FFmpeg fallback MP4 render failed (rc={rc}): {stderr_out}")
+        os.replace(tmp_mp4, out_mp4)
+    except BaseException:
+        tmp_mp4.unlink(missing_ok=True)
+        raise
+
+    return frame_count, keyframe_img
+
+
+def run_omni_video_qa(
+    *,
+    mp4_path: Path,
+    first_frame: Image.Image,
+    last_frame: Image.Image | None,
+    subject_prompt: str,
+    contact_sheet_path: Path | None = None,
+    frame0_mae_max: float = OMNI_FRAME0_MAE_MAX,
+    lastframe_mae_max: float = OMNI_LASTFRAME_MAE_MAX,
+    skip_vlm_qa: bool = False,
+    client: Any | None = None,
+    qa_fn: Callable[..., Any] | None = None,
+    decision_model: str = DECISION_QA_MODEL,
+    sleep_fn: Callable[[float], Any] = time.sleep,
+) -> dict[str, Any]:
+    """Run Omni video Gate B.5: ``$0`` endpoint MAE check + ``gemini_qa.run_decision_triage()``."""
+    frame0_mae, lastframe_mae = compute_video_endpoint_mae(mp4_path, first_frame, last_frame)
+
+    failed_checks: list[str] = []
+    if frame0_mae > float(frame0_mae_max):
+        failed_checks.append("frame0_mae_high")
+    if lastframe_mae is not None and lastframe_mae > float(lastframe_mae_max):
+        failed_checks.append("lastframe_mae_high")
+
+    if failed_checks:
+        return {
+            "passed": False,
+            "mae_passed": False,
+            "frame0_mae": frame0_mae,
+            "lastframe_mae": lastframe_mae,
+            "failed_checks": failed_checks,
+            "decision_answers": {},
+            "decision_qa_calls": 0,
+            "qa_cost_usd": 0.0,
+            "reason": (
+                f"Endpoint MAE exceeded threshold (frame0_mae={frame0_mae:.4f}, "
+                f"lastframe_mae={lastframe_mae})"
+            ),
+        }
+
+    if skip_vlm_qa:
+        return {
+            "passed": True,
+            "mae_passed": True,
+            "frame0_mae": frame0_mae,
+            "lastframe_mae": lastframe_mae,
+            "failed_checks": [],
+            "decision_answers": {},
+            "decision_qa_calls": 0,
+            "qa_cost_usd": 0.0,
+            "reason": "",
+        }
+
+    if qa_fn is not None:
+        custom = qa_fn(
+            mp4_path=mp4_path,
+            frame0_mae=frame0_mae,
+            lastframe_mae=lastframe_mae,
+            subject_prompt=subject_prompt,
+        )
+        passed = bool(custom.get("passed", True))
+        return {
+            "passed": passed,
+            "mae_passed": True,
+            "frame0_mae": frame0_mae,
+            "lastframe_mae": lastframe_mae,
+            "failed_checks": list(custom.get("failed_checks") or []),
+            "decision_answers": dict(custom.get("decision_answers") or {}),
+            "decision_qa_calls": int(custom.get("decision_qa_calls", 1)),
+            "qa_cost_usd": float(custom.get("qa_cost_usd", DECISION_QA_CALL_COST_USD)),
+            "reason": str(custom.get("reason", "")),
+        }
+
+    if client is None:
+        raise GenMediaConfigError("GenMedia client required for Omni video Decisions QA.")
+
+    shared_input: list[dict[str, Any]] = []
+    if contact_sheet_path is not None and contact_sheet_path.is_file():
+        shared_input.append(
+            {"type": "text", "text": "Reference Book Visual Bible Contact Sheet:\n"}
+        )
+        shared_input.append(
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "data": base64.b64encode(contact_sheet_path.read_bytes()).decode("ascii"),
+            }
+        )
+    shared_input.append({"type": "text", "text": "\nCandidate Omni Video Clip:\n"})
+    shared_input.append(
+        {
+            "type": "video",
+            "mime_type": "video/mp4",
+            "data": base64.b64encode(mp4_path.read_bytes()).decode("ascii"),
+        }
+    )
+    shared_input.append({"type": "text", "text": f"\nRequested motion: {subject_prompt}"})
+
+    questions = build_omni_decision_questions(subject_prompt)
+    answers, tel = gemini_qa.run_decision_triage(
+        client,
+        shared_input,
+        questions,
+        model_id=decision_model,
+        sleep_fn=sleep_fn,
+    )
+
+    for check_key in OMNI_DECISION_CHECKS:
+        ans = answers.get(check_key) or {}
+        noul = float(ans.get("noul", 0.0))
+        conf = float(ans.get("confidence", 0.0))
+        if noul < OMNI_DECISION_NOUL_MIN or conf < OMNI_DECISION_CONF_MIN:
+            failed_checks.append(check_key)
+
+    return {
+        "passed": len(failed_checks) == 0,
+        "mae_passed": True,
+        "frame0_mae": frame0_mae,
+        "lastframe_mae": lastframe_mae,
+        "failed_checks": failed_checks,
+        "decision_answers": answers,
+        "decision_qa_calls": 1,
+        "qa_cost_usd": tel.cost_usd,
+        "reason": (
+            "" if not failed_checks else ("Omni Decisions QA failed: " + ", ".join(failed_checks))
+        ),
+    }
+
+
+def _resolve_frame_path(
+    raw_ref: Any,
+    *,
+    out_dir: Path,
+    workspace_dir: Path | None,
+    book_dir: Path | None,
+) -> Path | None:
+    if not raw_ref:
+        return None
+    p = Path(str(raw_ref))
+    if p.is_file():
+        return p
+    for base in (out_dir, workspace_dir, book_dir):
+        if base is not None:
+            cand = base / p
+            if cand.is_file():
+                return cand
+            cand_png = base / f"{p}.png"
+            if cand_png.is_file():
+                return cand_png
+    return None
+
+
+def render_omni_video_asset(
+    *,
+    asset_id: str,
+    spec: Mapping[str, Any],
+    out_dir: str | Path,
+    visual_bible: schemas.BookVisualBible | None = None,
+    no_genmedia: bool = False,
+    skip_vlm_qa: bool = False,
+    force: bool = False,
+    client: Any | None = None,
+    book_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+    spec_hash_short: str | None = None,
+    expected_anchors: Sequence[str] = (),
+    visual_tier: str = "editorial_standard",
+    max_retries: int = 1,
+    frame0_mae_max: float = OMNI_FRAME0_MAE_MAX,
+    lastframe_mae_max: float = OMNI_LASTFRAME_MAE_MAX,
+    qa_fn: Callable[..., Any] | None = None,
+    sleep_fn: Callable[[float], Any] = time.sleep,
+) -> dict[str, Any]:
+    """Compile a Milestone 2C ``producer='omni_video'`` clip via ``gemini-omni-1.2-flash``.
+
+    Supports ``mode in ("first_last_interp", "image_to_video", "ambient_loop")``, ``720p``
+    default / ``1080p`` full-bleed (``delivery="uri"``), content-addressed SHA-256 disk cache,
+    endpoint MAE + ``gemini_qa.run_decision_triage()`` 5-check QA, native audio stripping
+    (with opt-in ``strip_audio=False`` WAV sidecar extraction), and deterministic keyframe
+    fallback MP4 on missing key / ``--no-genmedia`` / QA exhaustion.
+    """
+    if "depth_parallax_px" in spec and spec.get("depth_parallax_px") is not None:
+        validate_depth_parallax_px(spec.get("depth_parallax_px"))
+
+    mode_raw = str(spec.get("omni_mode", spec.get("mode", "image_to_video"))).strip().lower()
+    if mode_raw not in VALID_OMNI_MODES:
+        raise ValueError(
+            f"Asset {asset_id!r} unsupported omni_mode={mode_raw!r}; "
+            f"expected one of {sorted(VALID_OMNI_MODES)}."
+        )
+    mode: Literal["first_last_interp", "image_to_video", "ambient_loop"] = mode_raw  # type: ignore[assignment]
+
+    res_raw = str(spec.get("resolution", "720p")).strip().lower()
+    if res_raw not in VALID_OMNI_RESOLUTIONS:
+        raise ValueError(
+            f"Asset {asset_id!r} unsupported resolution={res_raw!r}; "
+            f"expected one of {sorted(VALID_OMNI_RESOLUTIONS)}."
+        )
+    resolution: Literal["720p", "1080p"] = res_raw  # type: ignore[assignment]
+
+    min_dur, max_dur = OMNI_DURATION_BOUNDS_S[mode]
+    duration_s = float(spec.get("duration_s", 4.0))
+    if not (min_dur <= duration_s <= max_dur):
+        raise ValueError(
+            f"Asset {asset_id!r} duration_s={duration_s} outside allowed range "
+            f"[{min_dur:g}, {max_dur:g}]s for omni_mode={mode!r}."
+        )
+
+    out_dir_p = Path(out_dir)
+    out_dir_p.mkdir(parents=True, exist_ok=True)
+    prompt = (
+        str(spec.get("prompt", "")).strip() or f"Smooth volumetric obsidian motion for {asset_id}"
+    )
+    strip_audio = bool(spec.get("strip_audio", True))
+
+    first_ref = spec.get("first_frame_path") or spec.get("first_frame_asset")
+    last_ref = spec.get("last_frame_path") or spec.get("last_frame_asset")
+    first_path = _resolve_frame_path(
+        first_ref, out_dir=out_dir_p, workspace_dir=workspace_dir, book_dir=book_dir
+    )
+    if first_path is None:
+        raise FileNotFoundError(
+            f"Asset {asset_id!r} first_frame asset/path not found: {first_ref!r}"
+        )
+    last_path: Path | None = None
+    if mode == "first_last_interp":
+        last_path = _resolve_frame_path(
+            last_ref, out_dir=out_dir_p, workspace_dir=workspace_dir, book_dir=book_dir
+        )
+        if last_path is None:
+            raise FileNotFoundError(
+                f"Asset {asset_id!r} omni_mode='first_last_interp' requires valid last_frame: {last_ref!r}"
+            )
+    elif mode == "ambient_loop":
+        last_path = first_path
+
+    first_sha = schemas.file_sha256(first_path)
+    last_sha = schemas.file_sha256(last_path) if last_path is not None else None
+    cache_key = compute_omni_video_cache_key(
+        first_frame_sha256=first_sha,
+        last_frame_sha256=last_sha,
+        prompt=prompt,
+        duration_s=duration_s,
+        resolution=resolution,
+        omni_mode=mode,
+    )
+    short_key = spec_hash_short or schemas.short_hash(cache_key)
+
+    target_mp4 = out_dir_p / f"{asset_id}_{short_key}.mp4"
+    stable_mp4 = out_dir_p / f"{asset_id}.mp4"
+    target_kf = out_dir_p / f"{asset_id}_{short_key}_keyframe.png"
+    stable_kf = out_dir_p / f"{asset_id}_keyframe.png"
+    stable_png = out_dir_p / f"{asset_id}.png"
+    target_qa = out_dir_p / f"{asset_id}_{short_key}.qa.json"
+    stable_qa = out_dir_p / f"{asset_id}.qa.json"
+    ambient_wav = out_dir_p / f"{asset_id}_ambient.wav"
+
+    unit_box = {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+    anchors: dict[str, dict[str, float]] = {"subject_bounds": dict(unit_box)}
+    for anc in expected_anchors:
+        anchors.setdefault(anc, dict(unit_box))
+
+    # Content-addressed SHA-256 disk cache hit ($0.00!)
+    if not force and target_mp4.is_file() and target_mp4.stat().st_size > 0 and target_qa.is_file():
+        try:
+            cached_qa = json.loads(target_qa.read_text(encoding="utf-8"))
+            want_fallback = no_genmedia or (visual_tier == "deterministic_pro")
+            cached_fb = bool(cached_qa.get("fallback_used", False))
+            if cached_qa.get("cache_key") == cache_key and (
+                (not cached_fb and not want_fallback) or (cached_fb and want_fallback)
+            ):
+                if target_mp4.resolve() != stable_mp4.resolve():
+                    _atomic_link_or_copy(target_mp4, stable_mp4)
+                if target_kf.is_file():
+                    if target_kf.resolve() != stable_kf.resolve():
+                        _atomic_link_or_copy(target_kf, stable_kf)
+                    if target_kf.resolve() != stable_png.resolve():
+                        _atomic_link_or_copy(target_kf, stable_png)
+                if target_qa.resolve() != stable_qa.resolve():
+                    _atomic_link_or_copy(target_qa, stable_qa)
+                meta = _probe_mp4_meta(target_mp4)
+                return {
+                    "canvas_px": {
+                        "width": meta["width"],
+                        "height": meta["height"],
+                        "dpr": 1,
+                        "physical_width": meta["width"],
+                        "physical_height": meta["height"],
+                    },
+                    "anchors": anchors,
+                    "routes": {},
+                    "layers": {},
+                    "layer_paths": [],
+                    "mp4_path": _rel_path(stable_mp4, workspace_dir),
+                    "keyframe_png_path": _rel_path(stable_kf, workspace_dir),
+                    "duration_s": meta["duration_s"] or duration_s,
+                    "frame_count": meta["frame_count"],
+                    "qa_json_path": _rel_path(stable_qa, workspace_dir),
+                    "fallback_used": cached_fb,
+                    "cached": True,
+                    "cache_key": cache_key,
+                    "omni_mode": mode,
+                    "resolution": resolution,
+                    "frame0_mae": cached_qa.get("frame0_mae"),
+                    "lastframe_mae": cached_qa.get("lastframe_mae"),
+                    "cohesion_score": None,
+                    "gate_b5_metrics": dict(cached_qa.get("gate_b5_metrics") or {}),
+                    "qa_checks": {"overflow_x_px": 0, "overflow_y_px": 0},
+                    "ambient_wav_path": cached_qa.get("ambient_wav_path"),
+                    "billing": {
+                        "genmedia_images_generated": 0,
+                        "genmedia_layers_billed": 0,
+                        "genmedia_vlm_qa_calls": 0,
+                        "decision_qa_calls": 0,
+                        "helium_qa_calls": 0,
+                        "estimated_api_cost_usd": 0.0,
+                        "actual_api_cost_usd": 0.0,
+                        "cached": True,
+                    },
+                }
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Ignoring stale Omni video cache at %s: %s", target_mp4, exc)
+
+    tw, th = OMNI_RESOLUTION_DIMENSIONS[resolution]
+    with Image.open(first_path) as im0:
+        first_padded = pad_frame_to_16x9(im0, target_size=(tw, th))
+    last_padded: Image.Image | None = None
+    if last_path is not None:
+        if last_path.resolve() == first_path.resolve():
+            last_padded = first_padded.copy()
+        else:
+            with Image.open(last_path) as iml:
+                last_padded = pad_frame_to_16x9(iml, target_size=(tw, th))
+
+    billing: dict[str, Any] = {
+        "genmedia_images_generated": 0,
+        "genmedia_layers_billed": 0,
+        "genmedia_vlm_qa_calls": 0,
+        "decision_qa_calls": 0,
+        "helium_qa_calls": 0,
+        "omni_videos_generated": 0,
+        "estimated_api_cost_usd": 0.0,
+        "actual_api_cost_usd": 0.0,
+        "resolution": resolution,
+        "omni_mode": mode,
+        "cached": False,
+    }
+    attempt_logs: list[dict[str, Any]] = []
+
+    def _emit_deterministic_fallback(reason: str) -> dict[str, Any]:
+        safe_reason = _redact_secrets(reason)
+        frame_count, kf_img = _render_omni_fallback_mp4(
+            target_mp4,
+            first_img=first_padded,
+            last_img=last_padded,
+            mode=mode,
+            duration_s=duration_s,
+            resolution=resolution,
+        )
+        _save_image_atomic(kf_img, target_kf)
+        if target_mp4.resolve() != stable_mp4.resolve():
+            _atomic_link_or_copy(target_mp4, stable_mp4)
+        if target_kf.resolve() != stable_kf.resolve():
+            _atomic_link_or_copy(target_kf, stable_kf)
+        if target_kf.resolve() != stable_png.resolve():
+            _atomic_link_or_copy(target_kf, stable_png)
+
+        fb_f0_mae, fb_fl_mae = compute_video_endpoint_mae(target_mp4, first_padded, last_padded)
+        metrics = {
+            "passed": False,
+            "fallback_used": True,
+            "reason": safe_reason,
+            "omni_mode": mode,
+            "resolution": resolution,
+            "frame0_mae": fb_f0_mae,
+            "lastframe_mae": fb_fl_mae,
+            "cache_key": cache_key,
+        }
+        qa_payload = {
+            "asset_id": asset_id,
+            "producer": "omni_video",
+            "passed": False,
+            "fallback_used": True,
+            "reason": safe_reason,
+            "cache_key": cache_key,
+            "omni_mode": mode,
+            "resolution": resolution,
+            "frame0_mae": fb_f0_mae,
+            "lastframe_mae": fb_fl_mae,
+            "ambient_wav_path": None,
+            "gate_b5_metrics": metrics,
+            "attempts": attempt_logs,
+            "billing": billing,
+        }
+        schemas.save_json_atomic(target_qa, qa_payload)
+        if target_qa.resolve() != stable_qa.resolve():
+            _atomic_link_or_copy(target_qa, stable_qa)
+
+        return {
+            "canvas_px": {
+                "width": tw,
+                "height": th,
+                "dpr": 1,
+                "physical_width": tw,
+                "physical_height": th,
+            },
+            "anchors": anchors,
+            "routes": {},
+            "layers": {},
+            "layer_paths": [],
+            "mp4_path": _rel_path(stable_mp4, workspace_dir),
+            "keyframe_png_path": _rel_path(stable_kf, workspace_dir),
+            "duration_s": round(duration_s, 4),
+            "frame_count": frame_count,
+            "qa_json_path": _rel_path(stable_qa, workspace_dir),
+            "fallback_used": True,
+            "cached": False,
+            "cache_key": cache_key,
+            "omni_mode": mode,
+            "resolution": resolution,
+            "frame0_mae": fb_f0_mae,
+            "lastframe_mae": fb_fl_mae,
+            "cohesion_score": None,
+            "gate_b5_metrics": metrics,
+            "qa_checks": {"overflow_x_px": 0, "overflow_y_px": 0},
+            "ambient_wav_path": None,
+            "billing": billing,
+        }
+
+    if no_genmedia:
+        return _emit_deterministic_fallback("GenMedia disabled via --no-genmedia.")
+    if visual_tier == "deterministic_pro":
+        return _emit_deterministic_fallback("Project visual_tier is deterministic_pro.")
+
+    active_client = client
+    if active_client is None:
+        if not os.environ.get("GEMINI_API_KEY", "").strip():
+            return _emit_deterministic_fallback(
+                "GEMINI_API_KEY is unset; rendered deterministic Omni fallback."
+            )
+        try:
+            active_client = make_genmedia_client()
+        except GenMediaConfigError as exc:
+            return _emit_deterministic_fallback(str(exc))
+
+    contact_sheet_path: Path | None = None
+    if visual_bible is not None and visual_bible.style_contact_sheet_path:
+        cand = Path(visual_bible.style_contact_sheet_path)
+        if not cand.is_absolute() and book_dir is not None:
+            cand = book_dir / cand
+        if cand.is_file():
+            contact_sheet_path = cand
+
+    first_bytes = _encode_png_bytes(first_padded)
+    last_bytes = _encode_png_bytes(last_padded) if last_padded is not None else None
+    model_id = str(spec.get("model_id", OMNI_VIDEO_MODEL))
+
+    for attempt in range(max_retries + 1):
+        req_kwargs = build_omni_video_request_kwargs(
+            prompt=prompt,
+            mode=mode,
+            first_frame_bytes=first_bytes,
+            last_frame_bytes=last_bytes,
+            duration_s=duration_s,
+            resolution=resolution,
+            model_id=model_id,
+        )
+        t0 = time.monotonic()
+        try:
+            interaction = visual_bible_mod._call_with_transport_retry(
+                lambda kw=req_kwargs: active_client.interactions.create(**kw),
+                sleep_fn=sleep_fn,
+            )
+            mp4_bytes = extract_omni_video_bytes(interaction, client=active_client)
+        except Exception as exc:  # noqa: BLE001
+            attempt_logs.append(
+                {
+                    "attempt": attempt,
+                    "status": "api_error",
+                    "error": _redact_secrets(f"{type(exc).__name__}: {exc}"),
+                }
+            )
+            continue
+        wall_s = time.monotonic() - t0
+
+        tel = gemini_qa.extract_usage_telemetry(
+            interaction,
+            model_id=model_id,
+            endpoint="interactions",
+            wall_s=wall_s,
+        )
+        est_vid_cost = (
+            tel.cost_usd
+            if tel.cost_source == "usage_metadata" and tel.cost_usd > 0.0
+            else round(duration_s * OMNI_COST_PER_SEC_USD[resolution], 6)
+        )
+        billing["omni_videos_generated"] += 1
+        billing["estimated_api_cost_usd"] = round(
+            billing["estimated_api_cost_usd"] + est_vid_cost, 6
+        )
+        billing["actual_api_cost_usd"] = round(billing["actual_api_cost_usd"] + est_vid_cost, 6)
+
+        visual_bible_mod._save_bytes_atomic(target_mp4, mp4_bytes)
+        extracted_wav = _strip_or_extract_omni_audio(
+            target_mp4,
+            strip_audio=strip_audio,
+            ambient_wav_out=ambient_wav if not strip_audio else None,
+        )
+
+        try:
+            qa_res = run_omni_video_qa(
+                mp4_path=target_mp4,
+                first_frame=first_padded,
+                last_frame=last_padded,
+                subject_prompt=prompt,
+                contact_sheet_path=contact_sheet_path,
+                frame0_mae_max=frame0_mae_max,
+                lastframe_mae_max=lastframe_mae_max,
+                skip_vlm_qa=skip_vlm_qa,
+                client=active_client,
+                qa_fn=qa_fn,
+                sleep_fn=sleep_fn,
+            )
+        except Exception as exc:  # noqa: BLE001
+            attempt_logs.append(
+                {
+                    "attempt": attempt,
+                    "status": "qa_error",
+                    "error": _redact_secrets(f"{type(exc).__name__}: {exc}"),
+                }
+            )
+            continue
+
+        qa_calls = int(qa_res.get("decision_qa_calls", 0))
+        qa_cost = float(qa_res.get("qa_cost_usd", 0.0))
+        billing["decision_qa_calls"] += qa_calls
+        billing["genmedia_vlm_qa_calls"] += qa_calls
+        billing["estimated_api_cost_usd"] = round(billing["estimated_api_cost_usd"] + qa_cost, 6)
+        billing["actual_api_cost_usd"] = round(billing["actual_api_cost_usd"] + qa_cost, 6)
+
+        attempt_logs.append(
+            {
+                "attempt": attempt,
+                "status": "passed" if qa_res["passed"] else "gate_b5_failed",
+                "interaction_id": extract_interaction_id(interaction),
+                "frame0_mae": qa_res["frame0_mae"],
+                "lastframe_mae": qa_res["lastframe_mae"],
+                "failed_checks": qa_res["failed_checks"],
+                "decision_answers": qa_res["decision_answers"],
+                "reason": qa_res["reason"],
+            }
+        )
+
+        if qa_res["passed"]:
+            f0_img, _ = _extract_video_endpoint_frames(target_mp4)
+            _save_image_atomic(f0_img, target_kf)
+            if target_mp4.resolve() != stable_mp4.resolve():
+                _atomic_link_or_copy(target_mp4, stable_mp4)
+            if target_kf.resolve() != stable_kf.resolve():
+                _atomic_link_or_copy(target_kf, stable_kf)
+            if target_kf.resolve() != stable_png.resolve():
+                _atomic_link_or_copy(target_kf, stable_png)
+
+            meta = _probe_mp4_meta(target_mp4)
+            amb_rel = _rel_path(extracted_wav, workspace_dir) if extracted_wav is not None else None
+            metrics = {
+                "passed": True,
+                "fallback_used": False,
+                "omni_mode": mode,
+                "resolution": resolution,
+                "frame0_mae": qa_res["frame0_mae"],
+                "lastframe_mae": qa_res["lastframe_mae"],
+                "decision_answers": qa_res["decision_answers"],
+                "interaction_id": extract_interaction_id(interaction),
+                "cache_key": cache_key,
+            }
+            qa_payload = {
+                "asset_id": asset_id,
+                "producer": "omni_video",
+                "passed": True,
+                "fallback_used": False,
+                "cache_key": cache_key,
+                "omni_mode": mode,
+                "resolution": resolution,
+                "frame0_mae": qa_res["frame0_mae"],
+                "lastframe_mae": qa_res["lastframe_mae"],
+                "ambient_wav_path": amb_rel,
+                "gate_b5_metrics": metrics,
+                "attempts": attempt_logs,
+                "billing": billing,
+            }
+            schemas.save_json_atomic(target_qa, qa_payload)
+            if target_qa.resolve() != stable_qa.resolve():
+                _atomic_link_or_copy(target_qa, stable_qa)
+
+            return {
+                "canvas_px": {
+                    "width": meta["width"],
+                    "height": meta["height"],
+                    "dpr": 1,
+                    "physical_width": meta["width"],
+                    "physical_height": meta["height"],
+                },
+                "anchors": anchors,
+                "routes": {},
+                "layers": {},
+                "layer_paths": [],
+                "mp4_path": _rel_path(stable_mp4, workspace_dir),
+                "keyframe_png_path": _rel_path(stable_kf, workspace_dir),
+                "duration_s": meta["duration_s"] or duration_s,
+                "frame_count": meta["frame_count"],
+                "qa_json_path": _rel_path(stable_qa, workspace_dir),
+                "fallback_used": False,
+                "cached": False,
+                "cache_key": cache_key,
+                "omni_mode": mode,
+                "resolution": resolution,
+                "frame0_mae": qa_res["frame0_mae"],
+                "lastframe_mae": qa_res["lastframe_mae"],
+                "cohesion_score": None,
+                "gate_b5_metrics": metrics,
+                "qa_checks": {"overflow_x_px": 0, "overflow_y_px": 0},
+                "ambient_wav_path": amb_rel,
+                "billing": billing,
+            }
+
+    last_reason = (
+        attempt_logs[-1].get("reason") or attempt_logs[-1].get("error") or "Omni Gate B.5 failed"
+    )
+    return _emit_deterministic_fallback(
+        f"Exhausted {max_retries + 1} Omni attempt(s): {last_reason}"
+    )

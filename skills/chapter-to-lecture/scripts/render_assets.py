@@ -32,6 +32,7 @@ import html as html_lib
 import io
 import json
 import logging
+import math
 import mimetypes
 import multiprocessing
 import os
@@ -40,8 +41,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -416,29 +418,126 @@ def choose_web_scene_worker_count(
     return max(1, min(cap, available_cpus, frame_buckets))
 
 
+_EXPERIMENT_ARTIFACT_MARKER_KEYS: frozenset[str] = frozenset(
+    {"artifact_sha256", "exp_id", "experiment_id", "source_type", "script_sha256"}
+)
+_RESERVED_ANCHOR_KEYS: frozenset[str] = frozenset(
+    {"fps", "total_scene_duration_s", "cues", "beats", "words", "scene_id", "clip_start_s"}
+)
+
+
+def _validate_spec_depth_parallax(spec: Mapping[str, Any] | None) -> float:
+    """Enforce ``abs(depth_parallax_px) <= 6`` on any asset spec supplying ``depth_parallax_px``."""
+    if not isinstance(spec, Mapping):
+        return 0.0
+    raw = spec.get("depth_parallax_px")
+    if raw is None:
+        return 0.0
+    import genmedia_assets
+
+    return genmedia_assets.validate_depth_parallax_px(raw)
+
+
+def _infer_chapter_dir(
+    workspace_dir: Path | None = None,
+    scene_dir: Path | None = None,
+) -> Path | None:
+    if workspace_dir is not None:
+        return Path(workspace_dir)
+    if scene_dir is not None:
+        sd = Path(scene_dir)
+        if sd.parent.name == "04_scenes":
+            return sd.parents[1]
+        if sd.name == "assets" and sd.parents[1].name == "04_scenes":
+            return sd.parents[2]
+    return None
+
+
+def _resolve_and_load_data_ref(
+    ref_path: str | Path,
+    *,
+    workspace_dir: Path | None = None,
+    scene_dir: Path | None = None,
+    require_assertions_passed: bool = False,
+) -> tuple[dict[str, Any], str, Path]:
+    """Resolve & load ``data_ref`` / ``experiment_ref``; verify Stage 2b artifacts via SHA-256.
+
+    Supports both full workspace-relative paths (``"02_pedagogy/experiments/<exp_id>.json"``)
+    and shorthand experiment slugs (``"<exp_id>"``). Any Stage 2b ``ExperimentArtifact`` file
+    is strictly verified via ``run_experiments.load_and_verify_experiment()`` so tampered
+    metrics, traces, or hashes fail loudly with ``ExperimentIntegrityError`` (``ValueError``).
+    """
+    import run_experiments
+
+    raw_str = str(ref_path).strip()
+    if not raw_str:
+        raise ValueError("Empty data_ref / experiment_ref path.")
+    raw = Path(raw_str)
+    norm_raw = raw_str.replace("\\", "/")
+    is_shorthand = "/" not in norm_raw and not norm_raw.endswith(".json")
+    chapter_dir = _infer_chapter_dir(workspace_dir=workspace_dir, scene_dir=scene_dir)
+
+    candidates: list[Path] = []
+    if raw.is_absolute():
+        candidates.append(raw)
+    else:
+        if chapter_dir is not None:
+            if is_shorthand:
+                candidates.append(
+                    run_experiments.resolve_experiment_artifact_path(chapter_dir, raw_str)
+                )
+            else:
+                candidates.append(chapter_dir / raw)
+                if norm_raw.startswith("experiments/"):
+                    candidates.append(chapter_dir / "02_pedagogy" / raw)
+        if scene_dir is not None and not is_shorthand:
+            candidates.append(Path(scene_dir) / raw)
+        candidates.append(raw)
+
+    resolved: Path | None = None
+    for cand in candidates:
+        if cand.is_file():
+            resolved = cand
+            break
+    if resolved is None:
+        raise FileNotFoundError(
+            f"Referenced WebScene JSON/experiment payload not found: {ref_path!r}"
+        )
+
+    norm_resolved = resolved.as_posix()
+    in_stage2b_dir = "/02_pedagogy/experiments/" in norm_resolved or norm_resolved.startswith(
+        "02_pedagogy/experiments/"
+    )
+
+    must_verify_experiment = is_shorthand or in_stage2b_dir
+    if not must_verify_experiment:
+        try:
+            loaded = json.loads(resolved.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid JSON payload at {resolved}: {exc}") from exc
+        if isinstance(loaded, dict) and any(k in loaded for k in _EXPERIMENT_ARTIFACT_MARKER_KEYS):
+            must_verify_experiment = True
+        else:
+            payload = loaded if isinstance(loaded, dict) else {"value": loaded}
+            return payload, file_sha256(resolved), resolved
+
+    artifact = run_experiments.load_and_verify_experiment(
+        resolved,
+        require_assertions_passed=require_assertions_passed,
+    )
+    return artifact.model_dump(mode="json"), artifact.artifact_sha256, resolved
+
+
 def _load_json_ref(
     ref_path: str | Path,
     *,
     workspace_dir: Path | None = None,
     scene_dir: Path | None = None,
 ) -> dict[str, Any]:
-    raw = Path(str(ref_path))
-    candidates: list[Path] = []
-    if raw.is_absolute():
-        candidates.append(raw)
-    else:
-        if scene_dir is not None:
-            candidates.append(scene_dir / raw)
-        if workspace_dir is not None:
-            candidates.append(workspace_dir / raw)
-        candidates.append(raw)
-    for cand in candidates:
-        if cand.is_file():
-            loaded = json.loads(cand.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                return loaded
-            return {"value": loaded}
-    raise FileNotFoundError(f"Referenced WebScene JSON payload not found: {ref_path!r}")
+    payload, _, _ = _resolve_and_load_data_ref(
+        ref_path, workspace_dir=workspace_dir, scene_dir=scene_dir
+    )
+    return payload
 
 
 def resolve_web_scene_data(
@@ -447,6 +546,7 @@ def resolve_web_scene_data(
     workspace_dir: Path | None = None,
     scene_dir: Path | None = None,
     experiment_ref: str | None = None,
+    data_ref: str | None = None,
 ) -> dict[str, Any]:
     """Resolve frozen Seam B ``window.__ctlData`` from spec, data_ref, and/or experiment_ref."""
     merged: dict[str, Any] = {}
@@ -465,11 +565,14 @@ def resolve_web_scene_data(
         merged.update(exp_payload)
         merged.setdefault("experiment", exp_payload)
 
-    if isinstance(spec, Mapping) and spec.get("data_ref"):
-        ref_payload = _load_json_ref(
-            str(spec["data_ref"]), workspace_dir=workspace_dir, scene_dir=scene_dir
-        )
+    eff_data_ref = data_ref or (
+        str(spec.get("data_ref")) if (isinstance(spec, Mapping) and spec.get("data_ref")) else None
+    )
+    if eff_data_ref:
+        ref_payload = _load_json_ref(eff_data_ref, workspace_dir=workspace_dir, scene_dir=scene_dir)
         merged.update(ref_payload)
+        if "exp_id" in ref_payload and "artifact_sha256" in ref_payload:
+            merged.setdefault("experiment", ref_payload)
 
     if isinstance(spec, Mapping) and isinstance(spec.get("data"), Mapping):
         merged.update(dict(spec["data"]))
@@ -478,34 +581,278 @@ def resolve_web_scene_data(
     return merged
 
 
+def _resolve_audio_manifest_path(
+    *,
+    workspace_dir: Path | None = None,
+    scene_dir: Path | None = None,
+    spec: Mapping[str, Any] | None = None,
+) -> Path | None:
+    """Locate ``<CHAPTER_DIR>/03_audio/<scene_id>_audio_manifest.json`` when available."""
+    if isinstance(spec, Mapping):
+        explicit = spec.get("audio_manifest_path") or spec.get("audio_manifest")
+        if isinstance(explicit, (str, Path)) and str(explicit).strip():
+            cand = Path(str(explicit))
+            if cand.is_file():
+                return cand
+            chapter_dir = _infer_chapter_dir(workspace_dir=workspace_dir, scene_dir=scene_dir)
+            if chapter_dir is not None and (chapter_dir / cand).is_file():
+                return chapter_dir / cand
+
+    chapter_dir = _infer_chapter_dir(workspace_dir=workspace_dir, scene_dir=scene_dir)
+    if chapter_dir is None:
+        return None
+
+    scene_id: str | None = None
+    if isinstance(spec, Mapping) and isinstance(spec.get("scene_id"), str):
+        raw_sid = spec["scene_id"].strip()
+        if raw_sid:
+            scene_id = raw_sid
+    if scene_id is None and scene_dir is not None:
+        sd = Path(scene_dir)
+        scene_id = sd.parent.name if sd.name == "assets" else sd.name
+    if not scene_id:
+        return None
+
+    manifest_path = chapter_dir / "03_audio" / f"{scene_id}_audio_manifest.json"
+    return manifest_path if manifest_path.is_file() else None
+
+
+def _lookup_stage3_anchor_timestamp(
+    ref_expr: Any,
+    manifest: Mapping[str, Any],
+) -> tuple[float, float | None]:
+    """Resolve ``"beat_id:anchor_id"``, bare cue, or numeric offset -> ``(scene_s, beat_start_s)``."""
+    if isinstance(ref_expr, (int, float)) and not isinstance(ref_expr, bool):
+        return float(ref_expr), None
+
+    raw = str(ref_expr or "").strip()
+    if not raw:
+        raise ValueError("Empty anchor_map reference expression.")
+
+    beats = [b for b in (manifest.get("beats") or []) if isinstance(b, Mapping)]
+    beats_by_id = {str(b.get("beat_id", "")): b for b in beats if b.get("beat_id")}
+
+    if ":" in raw:
+        beat_id, rest = raw.split(":", 1)
+        beat_id = beat_id.strip()
+        anchor_id = rest.strip()
+        if anchor_id.startswith("anchor:"):
+            anchor_id = anchor_id.removeprefix("anchor:").strip()
+        if beat_id not in beats_by_id:
+            raise KeyError(
+                f"anchor_map references unknown beat_id {beat_id!r} "
+                f"(available: {sorted(beats_by_id)})"
+            )
+        beat = beats_by_id[beat_id]
+        b_start = float(beat.get("timeline_start_s", 0.0))
+        cues = beat.get("cues") or {}
+        if isinstance(cues, Mapping) and anchor_id in cues:
+            return float(cues[anchor_id]), b_start
+        if anchor_id in ("beat_start", "timeline_start"):
+            return b_start, b_start
+        if anchor_id == "speech_start":
+            return float(beat.get("speech_start_s", b_start)), b_start
+        if anchor_id == "speech_end":
+            return float(beat.get("speech_end_s", beat.get("timeline_end_s", b_start))), b_start
+        if anchor_id in ("beat_end", "timeline_end"):
+            return float(beat.get("timeline_end_s", b_start)), b_start
+        raise KeyError(
+            f"anchor_map references unknown anchor {anchor_id!r} in beat {beat_id!r} "
+            f"(available cues: {sorted(cues.keys()) if isinstance(cues, Mapping) else []})"
+        )
+
+    cue_key = raw.removeprefix("anchor:").strip() if raw.startswith("anchor:") else raw
+    top_cues = manifest.get("cues") or {}
+    if isinstance(top_cues, Mapping) and cue_key in top_cues:
+        return float(top_cues[cue_key]), None
+    for beat in beats:
+        cues = beat.get("cues") or {}
+        if isinstance(cues, Mapping) and cue_key in cues:
+            return float(cues[cue_key]), float(beat.get("timeline_start_s", 0.0))
+    if cue_key in beats_by_id:
+        b_start = float(beats_by_id[cue_key].get("timeline_start_s", 0.0))
+        return b_start, b_start
+    raise KeyError(f"anchor_map reference {raw!r} not found in audio manifest.")
+
+
+def resolve_stage3_anchor_map(
+    spec: Mapping[str, Any] | None,
+    *,
+    workspace_dir: Path | None = None,
+    scene_dir: Path | None = None,
+    audio_manifest: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, float], float, Mapping[str, Any] | None]:
+    """Resolve ``spec['anchor_map']`` into clip-relative seconds against Stage 3 audio manifest.
+
+    Returns ``(resolved_anchor_map, clip_start_s, loaded_manifest)``.
+    """
+    if not isinstance(spec, Mapping):
+        return {}, 0.0, audio_manifest
+    raw_map = spec.get("anchor_map")
+    if not isinstance(raw_map, Mapping) or not raw_map:
+        return {}, 0.0, audio_manifest
+
+    manifest = audio_manifest
+    if manifest is None:
+        manifest_path = _resolve_audio_manifest_path(
+            workspace_dir=workspace_dir, scene_dir=scene_dir, spec=spec
+        )
+        if manifest_path is None:
+            raise FileNotFoundError(
+                "spec.anchor_map declared but Stage 3 audio manifest "
+                "(<CHAPTER_DIR>/03_audio/<scene_id>_audio_manifest.json) was not found."
+            )
+        loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, Mapping):
+            raise ValueError(f"Invalid audio manifest JSON at {manifest_path}")
+        manifest = loaded
+
+    raw_resolved: dict[str, tuple[float, float | None, bool]] = {}
+    referenced_beat_starts: list[float] = []
+    for event_key, expr in raw_map.items():
+        if isinstance(expr, (int, float)) and not isinstance(expr, bool):
+            raw_resolved[str(event_key)] = (float(expr), None, True)
+            continue
+        ts_scene, b_start = _lookup_stage3_anchor_timestamp(expr, manifest)
+        raw_resolved[str(event_key)] = (ts_scene, b_start, False)
+        if b_start is not None:
+            referenced_beat_starts.append(b_start)
+
+    # Determine clip origin in scene timeline seconds
+    clip_start_s: float
+    if spec.get("clip_start_s") is not None:
+        clip_start_s = float(spec["clip_start_s"])
+    elif spec.get("start_s") is not None:
+        clip_start_s = float(spec["start_s"])
+    elif isinstance(spec.get("start_beat"), str) and spec["start_beat"].strip():
+        clip_start_s, _ = _lookup_stage3_anchor_timestamp(
+            f"{spec['start_beat'].strip()}:beat_start", manifest
+        )
+    elif isinstance(spec.get("clip_start_beat"), str) and spec["clip_start_beat"].strip():
+        clip_start_s, _ = _lookup_stage3_anchor_timestamp(
+            f"{spec['clip_start_beat'].strip()}:beat_start", manifest
+        )
+    elif isinstance(spec.get("start_cue"), str) and spec["start_cue"].strip():
+        clip_start_s, _ = _lookup_stage3_anchor_timestamp(spec["start_cue"].strip(), manifest)
+    elif isinstance(spec.get("start_anchor"), str) and spec["start_anchor"].strip():
+        clip_start_s, _ = _lookup_stage3_anchor_timestamp(spec["start_anchor"].strip(), manifest)
+    elif audio_manifest is not None:
+        # Full-scene WebScene already receives full scene audio_manifest starting at t=0.0
+        clip_start_s = 0.0
+    elif referenced_beat_starts:
+        clip_start_s = min(referenced_beat_starts)
+    else:
+        clip_start_s = 0.0
+
+    rel_map: dict[str, float] = {}
+    for event_key, (ts_val, _b_start, is_literal) in raw_resolved.items():
+        rel_t = ts_val if is_literal else max(0.0, ts_val - clip_start_s)
+        rel_map[event_key] = round(rel_t, 6)
+    return rel_map, round(clip_start_s, 6), manifest
+
+
+def _shift_beats_clip_relative(
+    beats: Sequence[Any],
+    *,
+    clip_start_s: float,
+) -> list[dict[str, Any]]:
+    """Return clip-relative copy of audio manifest beats (shifting timestamps by ``clip_start_s``)."""
+    shifted: list[dict[str, Any]] = []
+    for raw_b in beats:
+        if not isinstance(raw_b, Mapping):
+            continue
+        b = dict(raw_b)
+        for fld in ("timeline_start_s", "speech_start_s", "speech_end_s", "timeline_end_s"):
+            if isinstance(b.get(fld), (int, float)):
+                b[fld] = round(max(0.0, float(b[fld]) - clip_start_s), 6)
+        if isinstance(b.get("cues"), Mapping):
+            b["cues"] = {
+                str(ck): round(max(0.0, float(cv) - clip_start_s), 6)
+                for ck, cv in b["cues"].items()
+                if isinstance(cv, (int, float))
+            }
+        if isinstance(b.get("words"), list):
+            new_words: list[dict[str, Any]] = []
+            for w in b["words"]:
+                if isinstance(w, Mapping):
+                    wc = dict(w)
+                    if isinstance(wc.get("start_s"), (int, float)):
+                        wc["start_s"] = round(max(0.0, float(wc["start_s"]) - clip_start_s), 6)
+                    if isinstance(wc.get("end_s"), (int, float)):
+                        wc["end_s"] = round(max(0.0, float(wc["end_s"]) - clip_start_s), 6)
+                    new_words.append(wc)
+            b["words"] = new_words
+        shifted.append(b)
+    return shifted
+
+
 def _resolve_web_scene_anchors(
     anchors: Mapping[str, Any] | Path | None,
     *,
     duration_s: float,
     fps: int,
     spec: Mapping[str, Any] | None = None,
+    workspace_dir: Path | None = None,
+    scene_dir: Path | None = None,
 ) -> dict[str, Any]:
+    out: dict[str, Any]
+    provided_manifest: Mapping[str, Any] | None = None
+
     if isinstance(anchors, Path):
         if anchors.is_file():
             loaded = json.loads(anchors.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
-                return loaded
-        raise FileNotFoundError(f"Audio manifest anchors file not found: {anchors}")
-    if isinstance(anchors, Mapping):
+                out = dict(loaded)
+                provided_manifest = loaded
+            else:
+                out = {}
+        else:
+            raise FileNotFoundError(f"Audio manifest anchors file not found: {anchors}")
+    elif isinstance(anchors, Mapping):
         out = dict(anchors)
-        out.setdefault("fps", int(fps))
-        out.setdefault("total_scene_duration_s", round(float(duration_s), 6))
-        return out
-    cues = dict(spec.get("cues") or {}) if isinstance(spec, Mapping) else {}
-    beats = list(spec.get("beats") or []) if isinstance(spec, Mapping) else []
-    words = list(spec.get("words") or []) if isinstance(spec, Mapping) else []
-    return {
-        "fps": int(fps),
-        "total_scene_duration_s": round(float(duration_s), 6),
-        "cues": cues,
-        "beats": beats,
-        "words": words,
-    }
+        provided_manifest = anchors
+    else:
+        cues = dict(spec.get("cues") or {}) if isinstance(spec, Mapping) else {}
+        beats = list(spec.get("beats") or []) if isinstance(spec, Mapping) else []
+        words = list(spec.get("words") or []) if isinstance(spec, Mapping) else []
+        out = {
+            "fps": int(fps),
+            "total_scene_duration_s": round(float(duration_s), 6),
+            "cues": cues,
+            "beats": beats,
+            "words": words,
+        }
+
+    out.setdefault("fps", int(fps))
+    out.setdefault("total_scene_duration_s", round(float(duration_s), 6))
+
+    if (
+        isinstance(spec, Mapping)
+        and isinstance(spec.get("anchor_map"), Mapping)
+        and spec["anchor_map"]
+    ):
+        rel_map, clip_start_s, loaded_manifest = resolve_stage3_anchor_map(
+            spec,
+            workspace_dir=workspace_dir,
+            scene_dir=scene_dir,
+            audio_manifest=provided_manifest,
+        )
+        merged_cues = dict(out.get("cues") or {}) if isinstance(out.get("cues"), Mapping) else {}
+        merged_cues.update(rel_map)
+        out["cues"] = merged_cues
+        out["clip_start_s"] = clip_start_s
+        if loaded_manifest is not None:
+            if not out.get("scene_id") and loaded_manifest.get("scene_id"):
+                out["scene_id"] = str(loaded_manifest["scene_id"])
+            if not out.get("beats") and isinstance(loaded_manifest.get("beats"), list):
+                out["beats"] = _shift_beats_clip_relative(
+                    loaded_manifest["beats"], clip_start_s=clip_start_s
+                )
+        for ev_key, rel_sec in rel_map.items():
+            if ev_key not in _RESERVED_ANCHOR_KEYS:
+                out[ev_key] = rel_sec
+
+    return out
 
 
 def _safe_inline_json(obj: Any) -> str:
@@ -1037,7 +1384,12 @@ class PlaywrightCardRenderer:
             else ctl_tokens.load_ctl_tokens(resolve_tokens_path())
         )
         resolved_anchors = _resolve_web_scene_anchors(
-            anchors, duration_s=duration_s, fps=fps_int, spec=data
+            anchors,
+            duration_s=duration_s,
+            fps=fps_int,
+            spec=data,
+            workspace_dir=workspace_dir,
+            scene_dir=scene_dir,
         )
 
         browser = self._ensure_browser()
@@ -1320,7 +1672,14 @@ class PlaywrightCardRenderer:
             expected_anchors=[],
             tokens=tokens,
             data=data,
-            anchors=_resolve_web_scene_anchors(anchors, duration_s=dur, fps=fps, spec=data),
+            anchors=_resolve_web_scene_anchors(
+                anchors,
+                duration_s=dur,
+                fps=fps,
+                spec=data,
+                workspace_dir=workspace_dir,
+                scene_dir=scene_dir,
+            ),
             mode=mode,
             scene_dir=scene_dir,
             workspace_dir=workspace_dir,
@@ -1631,7 +1990,12 @@ def render_web_scene_sharded(
         else resolve_web_scene_data(spec, workspace_dir=workspace_dir, scene_dir=scene_dir)
     )
     resolved_anchors = _resolve_web_scene_anchors(
-        anchors, duration_s=dur, fps=fps_int, spec=resolved_data
+        anchors,
+        duration_s=dur,
+        fps=fps_int,
+        spec=resolved_data,
+        workspace_dir=workspace_dir,
+        scene_dir=scene_dir,
     )
 
     if workers <= 1:
@@ -2373,9 +2737,12 @@ def _render_html_motion_asset(
     fonts_dir: Path,
     workspace_dir: Path | None = None,
     scene_dir: Path | None = None,
+    data_ref: str | None = None,
     allow_unbounded_duration: bool = False,
     max_workers: int = DEFAULT_WEB_SCENE_WORKERS,
 ) -> dict[str, Any]:
+    _validate_spec_depth_parallax(spec)
+
     clean_name = template_name.removesuffix(".html")
     default_duration = 4.0 if clean_name == "animated_code_diff" else 1.8
     duration_s = float(spec.get("duration_s", default_duration))
@@ -2427,7 +2794,18 @@ def _render_html_motion_asset(
 
     if isinstance(renderer, PlaywrightCardRenderer):
         resolved_data = resolve_web_scene_data(
-            spec, workspace_dir=workspace_dir, scene_dir=scene_dir
+            spec,
+            workspace_dir=workspace_dir,
+            scene_dir=scene_dir,
+            data_ref=data_ref,
+        )
+        resolved_anchors = _resolve_web_scene_anchors(
+            None,
+            duration_s=duration_s,
+            fps=fps,
+            spec=resolved_data,
+            workspace_dir=workspace_dir,
+            scene_dir=scene_dir,
         )
         uses_webgl = detect_html_uses_webgl(rendered_html, template_name=clean_name, spec=spec)
         workers = choose_web_scene_worker_count(
@@ -2445,6 +2823,7 @@ def _render_html_motion_asset(
                 height_px=height_px,
                 fps=fps,
                 data=resolved_data,
+                anchors=resolved_anchors,
                 scene_dir=scene_dir,
                 workspace_dir=workspace_dir,
                 template_name=clean_name,
@@ -2479,6 +2858,7 @@ def _render_html_motion_asset(
             out_keyframe_png=out_keyframe_png,
             expected_anchors=expected_anchors,
             data=resolved_data,
+            anchors=resolved_anchors,
             scene_dir=scene_dir,
             workspace_dir=workspace_dir,
             fonts_dir=fonts_dir,
@@ -2493,6 +2873,516 @@ def _render_html_motion_asset(
         keyframe_t_s=keyframe_t_s,
         out_mp4=out_mp4,
         out_keyframe_png=out_keyframe_png,
+        expected_anchors=expected_anchors,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Producer 1c: Pure-NumPy 3D Surface-Normal Relighting (`normal_relight`, $0)
+# ---------------------------------------------------------------------------
+
+
+def _resolve_asset_file_ref(
+    raw_ref: Any,
+    *,
+    assets_dir: Path | None = None,
+    scene_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+    book_dir: Path | None = None,
+) -> Path | None:
+    """Resolve a frame/plate asset ID or relative/absolute path across scene & book dirs."""
+    if not raw_ref:
+        return None
+    p = Path(str(raw_ref))
+    if p.is_file():
+        return p
+
+    bases: list[Path] = []
+    if assets_dir is not None:
+        bases.append(Path(assets_dir))
+    if scene_dir is not None:
+        sd = Path(scene_dir)
+        bases.append(sd / "assets")
+        bases.append(sd)
+    if workspace_dir is not None:
+        bases.append(Path(workspace_dir))
+    if book_dir is not None:
+        bases.append(Path(book_dir))
+
+    for base in bases:
+        cand = base / p
+        if cand.is_file():
+            return cand
+        if p.suffix == "":
+            cand_png = base / f"{p.as_posix()}.png"
+            if cand_png.is_file():
+                return cand_png
+    return None
+
+
+def _resolve_normal_relight_inputs(
+    spec: Mapping[str, Any],
+    *,
+    assets_dir: Path | None = None,
+    scene_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+    book_dir: Path | None = None,
+) -> tuple[Path | None, Path | None]:
+    """Resolve ``(base_plate_path, normal_map_path)`` for a ``normal_relight`` spec."""
+    base_ref = (
+        spec.get("base_plate_path")
+        or spec.get("base_plate_asset")
+        or spec.get("base_asset")
+        or spec.get("plate_path")
+    )
+    norm_ref = (
+        spec.get("normal_map_path")
+        or spec.get("normals_path")
+        or spec.get("normal_map_asset")
+        or spec.get("normals_asset")
+    )
+    base_path = _resolve_asset_file_ref(
+        base_ref,
+        assets_dir=assets_dir,
+        scene_dir=scene_dir,
+        workspace_dir=workspace_dir,
+        book_dir=book_dir,
+    )
+    norm_path = _resolve_asset_file_ref(
+        norm_ref,
+        assets_dir=assets_dir,
+        scene_dir=scene_dir,
+        workspace_dir=workspace_dir,
+        book_dir=book_dir,
+    )
+
+    # Auto-discover sibling `<stem>_normals.png` or `layers["normals"]` from base anchors.json
+    if norm_path is None and base_path is not None:
+        sib = base_path.with_name(f"{base_path.stem}_normals.png")
+        if sib.is_file():
+            norm_path = sib
+        else:
+            anc_json = base_path.with_suffix(".anchors.json")
+            if anc_json.is_file():
+                with contextlib.suppress(OSError, json.JSONDecodeError, ValueError, TypeError):
+                    anc = json.loads(anc_json.read_text(encoding="utf-8"))
+                    layers = anc.get("layers") if isinstance(anc, Mapping) else None
+                    if isinstance(layers, Mapping) and layers.get("normals"):
+                        norm_path = _resolve_asset_file_ref(
+                            layers["normals"],
+                            assets_dir=assets_dir,
+                            scene_dir=scene_dir,
+                            workspace_dir=workspace_dir,
+                            book_dir=book_dir,
+                        )
+    return base_path, norm_path
+
+
+def _parse_relight_keyframes(
+    raw_keyframes: Sequence[Mapping[str, Any]] | None,
+    *,
+    duration_s: float,
+    default_ambient: float,
+    default_diffuse: float,
+    default_specular: float,
+    anchors_map: Mapping[str, float] | None = None,
+) -> list[dict[str, Any]]:
+    import genmedia_assets
+
+    min_amb = float(genmedia_assets.NORMAL_RELIGHT_MIN_AMBIENT)
+    eff_amb = max(min_amb, float(default_ambient))
+    source_kfs: list[Mapping[str, Any]]
+    if raw_keyframes and len(raw_keyframes) > 0:
+        source_kfs = list(raw_keyframes)
+    else:
+        source_kfs = [
+            {
+                "at_ratio": 0.0,
+                "light_dir": (-0.65, 0.40, 0.72),
+                "color": "#58C4DD",
+                "ambient": eff_amb,
+            },
+            {
+                "at_ratio": 0.5,
+                "light_dir": (0.05, 0.62, 0.82),
+                "color": "#F0AC5F",
+                "ambient": eff_amb,
+            },
+            {
+                "at_ratio": 1.0,
+                "light_dir": (0.68, 0.35, 0.68),
+                "color": "#83C167",
+                "ambient": eff_amb,
+            },
+        ]
+
+    parsed: list[dict[str, Any]] = []
+    n_kfs = len(source_kfs)
+    for idx, kf in enumerate(source_kfs):
+        default_at = (idx / float(max(1, n_kfs - 1))) * duration_s if n_kfs > 1 else 0.0
+        at_s = default_at
+        if kf.get("at_s") is not None:
+            at_s = float(kf["at_s"])
+        elif kf.get("cue_id") and anchors_map and str(kf["cue_id"]) in anchors_map:
+            at_s = float(anchors_map[str(kf["cue_id"])])
+        elif kf.get("at_ratio") is not None:
+            at_s = _clamp01(float(kf["at_ratio"])) * duration_s
+
+        dir_seq = kf.get("light_dir") or kf.get("pos")
+        if isinstance(dir_seq, (list, tuple)) and len(dir_seq) >= 3:
+            lx, ly, lz = float(dir_seq[0]), float(dir_seq[1]), float(dir_seq[2])
+        else:
+            lx = float(kf.get("lx", 0.35))
+            ly = float(kf.get("ly", 0.45))
+            lz = float(kf.get("lz", 0.82))
+
+        raw_col = (
+            kf.get("color_rgb")
+            or kf.get("light_color")
+            or kf.get("color")
+            or kf.get("tint_hex")
+            or "#58C4DD"
+        )
+        rgb01 = genmedia_assets._parse_rgb_color(raw_col)
+        intensity = max(0.0, float(kf.get("intensity", 1.0)))
+        kf_amb = max(min_amb, float(kf.get("ambient", eff_amb)))
+        kf_diff = max(0.0, float(kf.get("diffuse_strength", default_diffuse)) * intensity)
+        kf_spec = max(0.0, float(kf.get("specular_strength", default_specular)) * intensity)
+        parsed.append(
+            {
+                "at_s": max(0.0, min(duration_s, at_s)),
+                "dir": (lx, ly, lz),
+                "rgb": (float(rgb01[0]), float(rgb01[1]), float(rgb01[2])),
+                "ambient": kf_amb,
+                "diffuse_strength": kf_diff,
+                "specular_strength": kf_spec,
+            }
+        )
+    parsed.sort(key=lambda item: item["at_s"])
+    return parsed
+
+
+def _sample_relight_keyframe(keyframes: list[dict[str, Any]], t_s: float) -> dict[str, Any]:
+    if len(keyframes) == 1 or t_s <= keyframes[0]["at_s"]:
+        return keyframes[0]
+    if t_s >= keyframes[-1]["at_s"]:
+        return keyframes[-1]
+    for i in range(len(keyframes) - 1):
+        a = keyframes[i]
+        b = keyframes[i + 1]
+        if a["at_s"] <= t_s <= b["at_s"]:
+            span = max(1e-6, b["at_s"] - a["at_s"])
+            u = _clamp01((t_s - a["at_s"]) / span)
+            ease = 3.0 * u * u - 2.0 * u * u * u
+            return {
+                "dir": tuple(a["dir"][j] + (b["dir"][j] - a["dir"][j]) * ease for j in range(3)),
+                "rgb": tuple(a["rgb"][j] + (b["rgb"][j] - a["rgb"][j]) * ease for j in range(3)),
+                "ambient": a["ambient"] + (b["ambient"] - a["ambient"]) * ease,
+                "diffuse_strength": a["diffuse_strength"]
+                + (b["diffuse_strength"] - a["diffuse_strength"]) * ease,
+                "specular_strength": a["specular_strength"]
+                + (b["specular_strength"] - a["specular_strength"]) * ease,
+            }
+    return keyframes[-1]
+
+
+def render_normal_relight_clip(
+    base_plate_path: str | Path,
+    normal_map_path: str | Path,
+    out_mp4: str | Path,
+    *,
+    duration_s: float = 4.0,
+    fps: int = 30,
+    width_px: int | None = None,
+    height_px: int | None = None,
+    light_keyframes: Sequence[Mapping[str, Any]] | None = None,
+    ambient: float = 0.82,
+    diffuse_strength: float = 0.42,
+    specular_strength: float = 0.16,
+    shininess: float = 24.0,
+    peak_luma_cap: float = 0.86,
+    depth_parallax_px: float | None = None,
+    out_keyframe_png: str | Path | None = None,
+    keyframe_t_s: float | None = None,
+    anchors_map: Mapping[str, float] | None = None,
+    expected_anchors: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Deterministically render a ``$0`` 30fps H.264/bt709 MP4 via 3D normal-map relighting.
+
+    Enforces ``abs(depth_parallax_px) <= 6`` via ``genmedia_assets.validate_depth_parallax_px()``,
+    validates camera-space normals via ``genmedia_assets.decode_normal_map()``, and shades every
+    frame via ``genmedia_assets.render_normal_relight_frame()`` with ``ambient >= 0.78`` and
+    ``peak_luma <= 0.86``.
+    """
+    import genmedia_assets
+    import numpy as np
+
+    parallax_px = genmedia_assets.validate_depth_parallax_px(depth_parallax_px)
+
+    dur = float(duration_s)
+    if dur < 0.1 or dur > WEB_SCENE_MAX_DURATION_S:
+        raise AssetRenderError(
+            f"normal_relight duration_s={dur} outside allowed range [0.1, {WEB_SCENE_MAX_DURATION_S}]."
+        )
+    fps_int = int(fps)
+    if fps_int < 1 or fps_int > 120:
+        raise AssetRenderError(f"normal_relight fps={fps_int} outside allowed range [1, 120].")
+
+    base_p = Path(base_plate_path)
+    norm_p = Path(normal_map_path)
+    if not base_p.is_file():
+        raise FileNotFoundError(f"normal_relight base plate not found: {base_p}")
+    if not norm_p.is_file():
+        raise FileNotFoundError(f"normal_relight normal map not found: {norm_p}")
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise AssetRenderError("`ffmpeg` binary not found on PATH (required for normal_relight).")
+
+    with Image.open(base_p) as raw_base:
+        base_rgb = raw_base.convert("RGB")
+        src_w, src_h = base_rgb.size
+        if width_px is not None and height_px is not None:
+            tw, th = int(width_px), int(height_px)
+        elif width_px is not None:
+            tw = int(width_px)
+            th = max(2, round(src_h * (tw / float(max(1, src_w)))))
+        elif height_px is not None:
+            th = int(height_px)
+            tw = max(2, round(src_w * (th / float(max(1, src_h)))))
+        else:
+            tw, th = src_w, src_h
+        tw = max(2, tw - (tw % 2))
+        th = max(2, th - (th % 2))
+        if base_rgb.size != (tw, th):
+            base_rgb = base_rgb.resize((tw, th), Image.Resampling.LANCZOS)
+
+    with Image.open(norm_p) as raw_norm:
+        norm_rgb = raw_norm.convert("RGB")
+        if norm_rgb.size != (tw, th):
+            norm_rgb = norm_rgb.resize((tw, th), Image.Resampling.BILINEAR)
+
+    # Explicitly decode & validate camera-space normal map shape/finiteness
+    decoded_normals = genmedia_assets.decode_normal_map(norm_rgb)
+    if decoded_normals.shape != (th, tw, 3):
+        raise AssetRenderError(
+            f"Decoded normal map shape mismatch: expected {(th, tw, 3)}, got {decoded_normals.shape}"
+        )
+
+    eff_peak_cap = min(float(peak_luma_cap), float(genmedia_assets.GATE_B5_POST_PEAK_MAX))
+    eff_ambient = max(float(ambient), float(genmedia_assets.NORMAL_RELIGHT_MIN_AMBIENT))
+    keyframes = _parse_relight_keyframes(
+        light_keyframes,
+        duration_s=dur,
+        default_ambient=eff_ambient,
+        default_diffuse=float(diffuse_strength),
+        default_specular=float(specular_strength),
+        anchors_map=anchors_map,
+    )
+
+    frame_count = max(1, round(dur * fps_int))
+    kf_t = float(keyframe_t_s) if keyframe_t_s is not None else dur * 0.5
+    kf_idx = max(0, min(frame_count - 1, round(kf_t * fps_int)))
+
+    out_mp4_p = Path(out_mp4)
+    out_mp4_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp_mp4 = out_mp4_p.with_name(f"{out_mp4_p.stem}.tmp.{os.getpid()}.{threading.get_ident()}.mp4")
+
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        f"{tw}x{th}",
+        "-r",
+        str(fps_int),
+        "-i",
+        "pipe:0",
+        "-vf",
+        (
+            "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+            "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+        ),
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-preset",
+        "medium",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        "-r",
+        str(fps_int),
+        "-fps_mode",
+        "cfr",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
+        "-movflags",
+        "+faststart",
+        "-an",
+        str(tmp_mp4),
+    ]
+
+    saved_kf_img: Image.Image | None = None
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert proc.stdin is not None
+        for idx in range(frame_count):
+            t_cur = idx / float(fps_int)
+            sample = _sample_relight_keyframe(keyframes, t_cur)
+            frame_im = genmedia_assets.render_normal_relight_frame(
+                base_rgb,
+                norm_rgb,
+                light_dir=sample["dir"],
+                light_color=sample["rgb"],
+                ambient=sample["ambient"],
+                diffuse_strength=sample["diffuse_strength"],
+                specular_strength=sample["specular_strength"],
+                shininess=shininess,
+                peak_luma_cap=eff_peak_cap,
+                depth_parallax_px=parallax_px,
+            )
+            frame_arr = np.asarray(frame_im.convert("RGB"), dtype=np.uint8)
+            if abs(parallax_px) > 1e-6:
+                shift_x = round(parallax_px * math.sin(2.0 * math.pi * (t_cur / max(dur, 1e-6))))
+                if shift_x != 0:
+                    padded = np.pad(
+                        frame_arr,
+                        ((0, 0), (abs(shift_x), abs(shift_x)), (0, 0)),
+                        mode="edge",
+                    )
+                    x0 = abs(shift_x) - shift_x
+                    frame_arr = padded[:, x0 : x0 + tw, :]
+                    frame_im = Image.fromarray(frame_arr, mode="RGB")
+
+            if idx == kf_idx:
+                saved_kf_img = frame_im.convert("RGBA")
+            proc.stdin.write(frame_arr.tobytes())
+
+        proc.stdin.close()
+        stderr_out = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+        rc = proc.wait()
+        if rc != 0:
+            raise AssetRenderError(f"FFmpeg normal_relight encode failed (rc={rc}): {stderr_out}")
+        os.replace(tmp_mp4, out_mp4_p)
+    except BaseException:
+        tmp_mp4.unlink(missing_ok=True)
+        raise
+
+    if out_keyframe_png is not None and saved_kf_img is not None:
+        kf_p = Path(out_keyframe_png)
+        kf_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp_kf = kf_p.with_name(f"{kf_p.stem}.tmp.{os.getpid()}.{threading.get_ident()}.png")
+        try:
+            saved_kf_img.save(tmp_kf, format="PNG")
+            os.replace(tmp_kf, kf_p)
+        except BaseException:
+            tmp_kf.unlink(missing_ok=True)
+            raise
+
+    unit_box = {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+    anchors_dict: dict[str, dict[str, float]] = {"subject_bounds": dict(unit_box)}
+    for anc in expected_anchors:
+        anchors_dict.setdefault(str(anc), dict(unit_box))
+
+    return {
+        "canvas_px": {
+            "width": tw,
+            "height": th,
+            "dpr": 1,
+            "physical_width": tw,
+            "physical_height": th,
+        },
+        "anchors": anchors_dict,
+        "routes": {},
+        "duration_s": round(frame_count / float(fps_int), 6),
+        "frame_count": frame_count,
+        "fps": fps_int,
+        "ambient_floor": eff_ambient,
+        "peak_luma_cap": eff_peak_cap,
+        "qa_checks": {"overflow_x_px": 0, "overflow_y_px": 0},
+    }
+
+
+def _render_normal_relight_asset(
+    *,
+    asset_id: str,
+    spec: Mapping[str, Any],
+    asset_width_px: int | None,
+    out_mp4: Path,
+    out_keyframe_png: Path,
+    expected_anchors: list[str],
+    assets_dir: Path,
+    workspace_dir: Path | None = None,
+    scene_dir: Path | None = None,
+    book_dir: Path | None = None,
+) -> dict[str, Any]:
+    _validate_spec_depth_parallax(spec)
+    base_path, norm_path = _resolve_normal_relight_inputs(
+        spec,
+        assets_dir=assets_dir,
+        scene_dir=scene_dir,
+        workspace_dir=workspace_dir,
+        book_dir=book_dir,
+    )
+    if base_path is None:
+        raise FileNotFoundError(f"normal_relight asset {asset_id!r} base plate not found in spec.")
+    if norm_path is None:
+        raise FileNotFoundError(
+            f"normal_relight asset {asset_id!r} normal map not found in spec or beside {base_path}."
+        )
+
+    anchors_map: dict[str, float] = {}
+    if isinstance(spec.get("anchor_map"), Mapping) and spec["anchor_map"]:
+        anchors_map, _, _ = resolve_stage3_anchor_map(
+            spec, workspace_dir=workspace_dir, scene_dir=scene_dir
+        )
+
+    width_px: int | None = None
+    if spec.get("width_px") is not None:
+        width_px = int(spec["width_px"])
+    elif asset_width_px is not None:
+        width_px = int(asset_width_px)
+    height_px: int | None = int(spec["height_px"]) if spec.get("height_px") is not None else None
+
+    return render_normal_relight_clip(
+        base_path,
+        norm_path,
+        out_mp4,
+        duration_s=float(spec.get("duration_s", 4.0)),
+        fps=int(spec.get("fps", 30)),
+        width_px=width_px,
+        height_px=height_px,
+        light_keyframes=spec.get("light_keyframes"),
+        ambient=float(spec.get("ambient", spec.get("ambient_floor", 0.82))),
+        diffuse_strength=float(spec.get("diffuse_strength", 0.42)),
+        specular_strength=float(spec.get("specular_strength", 0.16)),
+        shininess=float(spec.get("shininess", 24.0)),
+        peak_luma_cap=float(spec.get("peak_luma_cap", 0.86)),
+        depth_parallax_px=spec.get("depth_parallax_px"),
+        out_keyframe_png=out_keyframe_png,
+        keyframe_t_s=(
+            float(spec["keyframe_t_s"])
+            if spec.get("keyframe_t_s") is not None
+            else (
+                float(spec["keyframe_time_s"]) if spec.get("keyframe_time_s") is not None else None
+            )
+        ),
+        anchors_map=anchors_map or None,
         expected_anchors=expected_anchors,
     )
 
@@ -3180,7 +4070,8 @@ def _render_mpl_chart_asset(
 # ---------------------------------------------------------------------------
 
 
-GENMEDIA_PRODUCERS: frozenset[str] = frozenset({"editorial_plate", "icon_emblem"})
+GENMEDIA_PRODUCERS: frozenset[str] = frozenset({"editorial_plate", "icon_emblem", "omni_video"})
+MOTION_PRODUCERS: frozenset[str] = frozenset({"html_motion", "omni_video", "normal_relight"})
 
 
 def _template_file_hash(
@@ -3299,17 +4190,23 @@ def expected_asset_spec_hash(
     saturation_boost: float | None = None,
     tokens_sha256: str | None = None,
     vendor_sha256: str | None = None,
+    data_ref_sha256: str | None = None,
+    assets_dir: Path | None = None,
+    scene_dir: Path | None = None,
+    book_dir: Path | None = None,
 ) -> str:
     """Compute the canonical Node N3c ``spec_hash`` shared by ``render_assets.py`` & ``render_scene.py``.
 
-    For ``editorial_plate`` and ``icon_emblem``, automatically incorporates
+    For ``editorial_plate``, ``icon_emblem``, and ``omni_video``, automatically incorporates
     ``visual_bible.visual_bible_sha256`` and ``project.config.saturation_boost`` so
     ``render_assets.compile_asset()`` and ``render_scene._scene_assets_need_rebuild()``
     remain strictly in sync without drift.
 
     For ``html_motion`` templates living in ``web_scenes/`` or referencing ``ctl.local/vendor/``,
-    incorporates ``tokens_sha256`` and ``vendor_sha256``; leaves all V4 ``html_card``,
-    ``d2_diagram``, ``mpl_chart``, ``editorial_plate``, and legacy ``motion/`` hashes bit-identical.
+    incorporates ``tokens_sha256`` and ``vendor_sha256``. For Phase 2 ``data_ref``, Stage 3
+    ``anchor_map``, ``omni_video`` endpoint plates, and ``normal_relight`` base+normals inputs,
+    incorporates verified digests via ``data_ref_sha256``; leaves all V1–V5.1 hashes bit-identical
+    when Phase 2 features are inactive.
     """
     data = (
         asset_spec.model_dump(mode="json")
@@ -3321,6 +4218,9 @@ def expected_asset_spec_hash(
     width_px = int(data.get("width_px", 1200))
     dpr = int(data.get("dpr", 3))
     spec_payload = dict(data.get("spec") or {})
+
+    # Hard isometric depth warp guardrail on every asset spec supplying depth_parallax_px
+    _validate_spec_depth_parallax(spec_payload)
 
     t_dir = templates_dir or resolve_templates_dir()
     f_hash = (
@@ -3338,16 +4238,22 @@ def expected_asset_spec_hash(
 
     resolved_vb_sha = ""
     resolved_sat_boost: float | None = None
+    resolved_book_dir = book_dir
     if producer in GENMEDIA_PRODUCERS:
         if visual_bible_sha256 is not None:
             resolved_vb_sha = visual_bible_sha256
+            if resolved_book_dir is None and workspace is not None:
+                resolved_book_dir = workspace.resolve().parent
         else:
-            bible, _ = _resolve_genmedia_bible_and_dir(
+            bible, found_book_dir = _resolve_genmedia_bible_and_dir(
                 visual_bible=visual_bible,
                 visual_bible_path=visual_bible_path,
+                book_dir=book_dir,
                 workspace=workspace,
             )
             resolved_vb_sha = bible.visual_bible_sha256 if bible is not None else ""
+            if resolved_book_dir is None:
+                resolved_book_dir = found_book_dir
 
         resolved_sat_boost = (
             float(saturation_boost)
@@ -3373,6 +4279,82 @@ def expected_asset_spec_hash(
                 else ctl_tokens.vendor_sha256(resolve_vendor_dir())
             )
 
+    # Resolve Phase 2 data_ref / Stage 3 anchor_map / omni_video frames / normal_relight plates
+    effective_scene_dir = (
+        scene_dir
+        if scene_dir is not None
+        else (assets_dir.parent if assets_dir is not None else None)
+    )
+    resolved_data_ref_sha: str | None = data_ref_sha256
+    if resolved_data_ref_sha is None:
+        raw_data_ref = spec_payload.get("data_ref") or data.get("data_ref")
+        if raw_data_ref:
+            _, resolved_data_ref_sha, _ = _resolve_and_load_data_ref(
+                str(raw_data_ref),
+                workspace_dir=workspace,
+                scene_dir=effective_scene_dir,
+            )
+
+    extra_dep_hashes: dict[str, Any] = {}
+    if isinstance(spec_payload.get("anchor_map"), Mapping) and spec_payload["anchor_map"]:
+        manifest_path = _resolve_audio_manifest_path(
+            workspace_dir=workspace, scene_dir=effective_scene_dir, spec=spec_payload
+        )
+        if manifest_path is not None:
+            rel_anchors, clip_start_s, _ = resolve_stage3_anchor_map(
+                spec_payload, workspace_dir=workspace, scene_dir=effective_scene_dir
+            )
+            extra_dep_hashes["stage3_anchors"] = rel_anchors
+            extra_dep_hashes["stage3_clip_start_s"] = clip_start_s
+
+    if producer == "omni_video":
+        mode_raw = (
+            str(spec_payload.get("omni_mode", spec_payload.get("mode", "image_to_video")))
+            .strip()
+            .lower()
+        )
+        first_ref = spec_payload.get("first_frame_path") or spec_payload.get("first_frame_asset")
+        last_ref = spec_payload.get("last_frame_path") or spec_payload.get("last_frame_asset")
+        first_p = _resolve_asset_file_ref(
+            first_ref,
+            assets_dir=assets_dir,
+            scene_dir=effective_scene_dir,
+            workspace_dir=workspace,
+            book_dir=resolved_book_dir,
+        )
+        last_p = (
+            first_p
+            if mode_raw == "ambient_loop"
+            else _resolve_asset_file_ref(
+                last_ref,
+                assets_dir=assets_dir,
+                scene_dir=effective_scene_dir,
+                workspace_dir=workspace,
+                book_dir=resolved_book_dir,
+            )
+        )
+        if first_p is not None:
+            extra_dep_hashes["omni_first_frame_sha256"] = file_sha256(first_p)
+        if last_p is not None:
+            extra_dep_hashes["omni_last_frame_sha256"] = file_sha256(last_p)
+    elif producer == "normal_relight":
+        base_p, norm_p = _resolve_normal_relight_inputs(
+            spec_payload,
+            assets_dir=assets_dir,
+            scene_dir=effective_scene_dir,
+            workspace_dir=workspace,
+            book_dir=resolved_book_dir,
+        )
+        if base_p is not None:
+            extra_dep_hashes["normal_relight_base_sha256"] = file_sha256(base_p)
+        if norm_p is not None:
+            extra_dep_hashes["normal_relight_normals_sha256"] = file_sha256(norm_p)
+
+    if extra_dep_hashes:
+        if resolved_data_ref_sha is not None:
+            extra_dep_hashes["data_ref_sha256"] = resolved_data_ref_sha
+        resolved_data_ref_sha = canonical_sha256(extra_dep_hashes)
+
     return compute_asset_spec_hash(
         {
             "producer": producer,
@@ -3388,6 +4370,7 @@ def expected_asset_spec_hash(
         saturation_boost=resolved_sat_boost,
         tokens_sha256=resolved_tokens_sha,
         vendor_sha256=resolved_vendor_sha,
+        data_ref_sha256=resolved_data_ref_sha,
     )
 
 
@@ -3419,7 +4402,7 @@ def _should_bypass_fallback_cache(
 def _is_stateless_batch_genmedia_eligible(asset_spec: Mapping[str, Any]) -> bool:
     """Return True iff an asset spec qualifies for stateless ``generateContent`` JSONL Batch."""
     producer = str(asset_spec.get("producer", ""))
-    if producer not in GENMEDIA_PRODUCERS:
+    if producer not in ("editorial_plate", "icon_emblem"):
         return False
     spec = asset_spec.get("spec") or {}
     if not isinstance(spec, Mapping):
@@ -3456,6 +4439,10 @@ def _accumulate_genmedia_billing(billing_out: dict[str, Any], b: Mapping[str, An
     billing_out["nb3_thought_tokens"] = int(billing_out.get("nb3_thought_tokens", 0)) + int(
         b.get("nb3_thought_tokens", 0)
     )
+    if b.get("omni_videos_generated"):
+        billing_out["omni_videos_generated"] = int(
+            billing_out.get("omni_videos_generated", 0)
+        ) + int(b.get("omni_videos_generated", 0))
     billing_out["estimated_api_cost_usd"] = round(
         float(billing_out.get("estimated_api_cost_usd", 0.0))
         + float(b.get("estimated_api_cost_usd", 0.0)),
@@ -3751,12 +4738,20 @@ def compile_asset(
     expected_anchors = list(asset_dict.get("expected_anchors") or [])
     expected_routes = list(asset_dict.get("expected_routes") or [])
     spec_payload = dict(asset_dict.get("spec") or {})
+    top_level_data_ref = (
+        str(asset_dict["data_ref"]).strip()
+        if isinstance(asset_dict.get("data_ref"), str) and str(asset_dict["data_ref"]).strip()
+        else None
+    )
 
-    is_motion = producer == "html_motion"
+    # Hard isometric depth warp guardrail on every asset spec supplying depth_parallax_px
+    _validate_spec_depth_parallax(spec_payload)
+
+    is_motion = producer in MOTION_PRODUCERS
     is_genmedia = producer in GENMEDIA_PRODUCERS
 
     resolved_bible: BookVisualBible | None = None
-    resolved_book_dir: Path | None = None
+    resolved_book_dir: Path | None = book_dir
     resolved_vb_sha = ""
     resolved_sat_boost = 1.30
     resolved_visual_tier = (
@@ -3785,6 +4780,9 @@ def compile_asset(
         fonts_dir=f_dir,
         visual_bible_sha256=resolved_vb_sha if is_genmedia else None,
         saturation_boost=resolved_sat_boost if is_genmedia else None,
+        assets_dir=assets_dir,
+        scene_dir=assets_dir.parent,
+        book_dir=resolved_book_dir,
     )
     sh = short_hash(spec_hash)
 
@@ -3834,10 +4832,10 @@ def compile_asset(
                 if want_fallback and not manifest.fallback_used:
                     cache_eligible = False
                 elif not want_fallback and manifest.fallback_used:
-                    has_live_genmedia = resolved_bible is not None and (
+                    has_live_genmedia = (
                         genmedia_client is not None
                         or bool(os.environ.get("GEMINI_API_KEY", "").strip())
-                    )
+                    ) and (producer == "omni_video" or resolved_bible is not None)
                     if _should_bypass_fallback_cache(
                         qa_paths=(versioned_qa, stable_qa),
                         has_live_genmedia=has_live_genmedia,
@@ -3950,12 +4948,65 @@ def compile_asset(
                 fonts_dir=f_dir,
                 workspace_dir=workspace_dir,
                 scene_dir=assets_dir.parent,
+                data_ref=top_level_data_ref,
                 allow_unbounded_duration=allow_unbounded_duration,
             )
         finally:
             if temp_renderer is not None:
                 temp_renderer.close()
         raw_out["mp4_path"] = _rel(stable_mp4)
+    elif producer == "normal_relight":
+        explicit_relight_w: int | None
+        if is_pydantic_spec:
+            explicit_relight_w = width_px if "width_px" in asset_spec.model_fields_set else None
+        else:
+            explicit_relight_w = (
+                int(asset_dict["width_px"])
+                if ("width_px" in asset_dict and asset_dict["width_px"] is not None)
+                else None
+            )
+        raw_out = _render_normal_relight_asset(
+            asset_id=asset_id,
+            spec=spec_payload,
+            asset_width_px=explicit_relight_w,
+            out_mp4=versioned_mp4,
+            out_keyframe_png=versioned_png,
+            expected_anchors=expected_anchors,
+            assets_dir=assets_dir,
+            workspace_dir=workspace_dir,
+            scene_dir=assets_dir.parent,
+            book_dir=resolved_book_dir,
+        )
+        raw_out["mp4_path"] = _rel(stable_mp4)
+    elif producer == "omni_video":
+        import genmedia_assets
+
+        extra_omni_kwargs: dict[str, Any] = {}
+        if qa_fn is not None:
+            extra_omni_kwargs["qa_fn"] = qa_fn
+        raw_out = genmedia_assets.render_omni_video_asset(
+            asset_id=asset_id,
+            spec=spec_payload,
+            out_dir=assets_dir,
+            visual_bible=resolved_bible,
+            no_genmedia=no_genmedia,
+            skip_vlm_qa=skip_vlm_qa,
+            force=force,
+            client=genmedia_client,
+            book_dir=resolved_book_dir,
+            workspace_dir=workspace_dir,
+            spec_hash_short=sh,
+            expected_anchors=expected_anchors,
+            visual_tier=resolved_visual_tier,
+            **extra_omni_kwargs,
+        )
+        if raw_out.get("ambient_wav_path"):
+            omni_metrics = dict(raw_out.get("gate_b5_metrics") or {})
+            omni_metrics["ambient_wav_path"] = raw_out["ambient_wav_path"]
+            raw_out["gate_b5_metrics"] = omni_metrics
+        raw_out["mp4_path"] = _rel(stable_mp4)
+        if billing_out is not None and isinstance(raw_out.get("billing"), Mapping):
+            _accumulate_genmedia_billing(billing_out, raw_out["billing"])
     elif producer == "d2_diagram":
         raw_out = _render_d2_diagram_asset(
             spec=spec_payload,
@@ -4064,12 +5115,20 @@ def compile_asset(
 
     save_json_atomic(versioned_anchors, manifest)
     if is_motion:
-        _atomic_link_or_copy(versioned_mp4, stable_mp4)
-        _atomic_link_or_copy(versioned_png, stable_keyframe_png)
-        _atomic_link_or_copy(versioned_png, stable_png)
+        if not stable_mp4.exists() or stable_mp4.resolve() != versioned_mp4.resolve():
+            _atomic_link_or_copy(versioned_mp4, stable_mp4)
+        if (
+            not stable_keyframe_png.exists()
+            or stable_keyframe_png.resolve() != versioned_png.resolve()
+        ):
+            _atomic_link_or_copy(versioned_png, stable_keyframe_png)
+        if not stable_png.exists() or stable_png.resolve() != versioned_png.resolve():
+            _atomic_link_or_copy(versioned_png, stable_png)
     else:
-        _atomic_link_or_copy(versioned_png, stable_png)
-    _atomic_link_or_copy(versioned_anchors, stable_anchors)
+        if not stable_png.exists() or stable_png.resolve() != versioned_png.resolve():
+            _atomic_link_or_copy(versioned_png, stable_png)
+    if not stable_anchors.exists() or stable_anchors.resolve() != versioned_anchors.resolve():
+        _atomic_link_or_copy(versioned_anchors, stable_anchors)
 
     record = AssetCacheRecord(
         asset_id=asset_id,
@@ -4458,6 +5517,7 @@ def render_workspace_assets(
             billing_totals["genmedia_images_generated"] > 0
             or billing_totals["genmedia_layers_billed"] > 0
             or billing_totals["genmedia_vlm_qa_calls"] > 0
+            or billing_totals.get("omni_videos_generated", 0) > 0
             or billing_totals["estimated_api_cost_usd"] > 0.0
         ):
             manifest.telemetry.genmedia_images_generated += int(

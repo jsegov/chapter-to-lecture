@@ -36,6 +36,7 @@ import contextlib
 import inspect
 import io
 import json
+import logging
 import multiprocessing
 import os
 import re
@@ -61,6 +62,7 @@ import lint_web_scene
 from schemas import (
     ActualBeatOffsetEntry,
     ActualBeatOffsets,
+    ExperimentRefsManifest,
     RenderMeta,
     SceneEngine,
     SfxEventManifest,
@@ -76,6 +78,8 @@ from schemas import (
     save_json_atomic,
     save_project_manifest,
 )
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Constants & Quality Profiles
@@ -417,6 +421,129 @@ def _resolve_overlay_mp4_path(
     return None
 
 
+_FFMPEG_FILTER_CACHE: dict[tuple[str, str], bool] = {}
+BOOK_LUT_FALLBACK_LUTRGB = "lutrgb=r='clip(val,6,219)':g='clip(val,9,219)':b='clip(val,15,219)'"
+
+
+def ffmpeg_has_filter(filter_name: str, *, ffmpeg_bin: str | None = None) -> bool:
+    """Return True iff the active FFmpeg binary supports ``filter_name`` (cached per binary)."""
+    resolved_bin = ffmpeg_bin or shutil.which("ffmpeg") or "ffmpeg"
+    cache_key = (resolved_bin, filter_name)
+    if cache_key in _FFMPEG_FILTER_CACHE:
+        return _FFMPEG_FILTER_CACHE[cache_key]
+    try:
+        proc = subprocess.run(
+            [resolved_bin, "-hide_banner", "-filters"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            check=False,
+        )
+        found = proc.returncode == 0 and bool(
+            re.search(rf"\b{re.escape(filter_name)}\b", proc.stdout or "")
+        )
+    except (OSError, subprocess.SubprocessError):
+        found = False
+    _FFMPEG_FILTER_CACHE[cache_key] = found
+    return found
+
+
+def _escape_ffmpeg_filter_path(path: Path) -> str:
+    """Escape a filesystem path for FFmpeg single-quoted ``file='...'`` filtergraph options."""
+    s = path.resolve().as_posix().replace("\\", "/")
+    s = s.replace(":", r"\:")
+    s = s.replace("'", r"'\\\''")
+    return s
+
+
+def resolve_book_unifier_cube(
+    workspace: Path | None,
+    *,
+    book_dir: Path | None = None,
+) -> Path | None:
+    """Locate ``<book_dir>/visual_bible/book_unifier.cube`` when present on disk."""
+    candidates: list[Path] = []
+    if book_dir is not None:
+        candidates.append(Path(book_dir) / "visual_bible" / "book_unifier.cube")
+
+    if workspace is not None:
+        ws = Path(workspace).resolve()
+        try:
+            import visual_bible as visual_bible_mod
+
+            bible, found_book_dir = visual_bible_mod.resolve_book_visual_bible(ws)
+            if (
+                bible is not None
+                and bible.world_kit is not None
+                and bible.world_kit.book_lut_cube_path
+            ):
+                raw_cube = Path(bible.world_kit.book_lut_cube_path)
+                if raw_cube.is_absolute():
+                    candidates.append(raw_cube)
+                elif found_book_dir is not None:
+                    candidates.append(found_book_dir / raw_cube)
+            if found_book_dir is not None:
+                candidates.append(found_book_dir / "visual_bible" / "book_unifier.cube")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Skipping visual_bible LUT discovery for %s: %s", ws, exc)
+        candidates.append(ws.parent / "visual_bible" / "book_unifier.cube")
+        candidates.append(ws / "visual_bible" / "book_unifier.cube")
+
+    for cand in candidates:
+        if cand.is_file() and cand.stat().st_size > 0:
+            return cand
+    return None
+
+
+def _overlays_require_book_lut(overlays: VideoOverlayManifest | None) -> bool:
+    return overlays is not None and any(bool(ov.apply_book_lut) for ov in overlays.overlays)
+
+
+def _resolve_experiment_refs_state(
+    workspace: Path,
+    exp_refs_path: Path,
+) -> tuple[str | None, bool]:
+    """Read ``experiment_refs.json`` & verify current on-disk ``artifact_sha256`` matches.
+
+    Returns ``(experiment_refs_sha256_or_none, all_refs_valid_and_fresh)``.
+    When ``experiment_refs.json`` is absent (or empty), returns ``(None, True)`` so legacy
+    V1–V5.1 scenes omit ``experiment_refs_sha256`` and remain 100% hash-identical.
+    """
+    if not exp_refs_path.is_file():
+        return None, True
+    try:
+        manifest = ExperimentRefsManifest.model_validate_json(
+            exp_refs_path.read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return canonical_sha256({"schema": "experiment_refs_v1", "corrupt": True}), False
+
+    if not manifest.experiments:
+        return None, True
+
+    import run_experiments
+
+    disk_hashes: dict[str, str] = {}
+    all_valid = True
+    for ref in sorted(manifest.experiments, key=lambda item: item.exp_id):
+        art_p = Path(ref.artifact_path)
+        if not art_p.is_absolute():
+            art_p = workspace / art_p
+        if not art_p.is_file():
+            art_p = run_experiments.resolve_experiment_artifact_path(workspace, ref.exp_id)
+        try:
+            artifact = run_experiments.load_and_verify_experiment(art_p)
+            disk_hashes[ref.exp_id] = artifact.artifact_sha256
+            if artifact.artifact_sha256 != ref.artifact_sha256:
+                all_valid = False
+        except (OSError, ValueError):
+            disk_hashes[ref.exp_id] = f"invalid:{ref.exp_id}"
+            all_valid = False
+
+    digest = canonical_sha256({"schema": "experiment_refs_v1", "experiments": disk_hashes})
+    return digest, all_valid
+
+
 def build_step4_filtergraph(
     *,
     raw_spec: StreamSpec,
@@ -428,13 +555,16 @@ def build_step4_filtergraph(
     resolved_overlays: list[tuple[VideoOverlaySpec, Path, int, int, int, int, int, Path | None]]
     | None = None,
     overlay_fps: int = 30,
+    book_lut_path: Path | None = None,
 ) -> tuple[list[Path], str]:
-    """Build the single-pass Step 4 FFmpeg ``-filter_complex`` graph in strict V4 stage order.
+    """Build the single-pass Step 4 FFmpeg ``-filter_complex`` graph in strict V4/V5 stage order.
 
     Exact stage order (single H.264 encode — zero double-encoding):
       1. ``eq=saturation`` on the Manim canvas (skipped when ``saturation == 1.0``).
       2. Opt-in ``final``-only planar-RGB (``gbrp``) soft optical bloom (never YUV!).
-      3. ``video_overlays.json`` compositing at untouched ``1.00x`` saturation (``final``-only).
+      3. ``video_overlays.json`` compositing at untouched ``1.00x`` saturation (``final``-only),
+         applying ``book_unifier.cube`` via ``lut3d`` (or ``lutrgb`` fallback) on overlays with
+         ``apply_book_lut=True``.
       4. Obsidian ``#030509`` edge dip fades + canonical ``bt709`` ``yuv420p`` output.
 
     Returns ``(extra_input_paths, filter_complex_str)`` where ``extra_input_paths`` are
@@ -535,6 +665,8 @@ def build_step4_filtergraph(
             parts.append(f"[{cur}]scale=in_color_matrix=bt709:in_range=tv,format=rgba[comp_0]")
 
         ov_fps_f = max(1.0, float(overlay_fps))
+        lut_file = Path(book_lut_path) if book_lut_path is not None else None
+        lut_file_exists = lut_file is not None and lut_file.is_file()
         for idx, (entry, ov_mp4, rx, ry, rw, rh, _rad, mask_png) in enumerate(overlays):
             v_idx = 1 + len(extra_inputs)
             extra_inputs.append(ov_mp4)
@@ -552,11 +684,29 @@ def build_step4_filtergraph(
             fade_out_st = max(start_s, end_s - fade_out_s)
             end_excl_s = max(start_s, end_s - 0.5 * frame_dt)
 
+            use_book_lut = bool(entry.apply_book_lut) and lut_file_exists and lut_file is not None
+            scale_filter = (
+                f"scale={rw}:{rh}:force_original_aspect_ratio=increase:flags=bicubic"
+                ":in_color_matrix=bt709:in_range=tv"
+                if use_book_lut
+                else f"scale={rw}:{rh}:force_original_aspect_ratio=increase:flags=bicubic"
+            )
             ov_chain = [
-                f"scale={rw}:{rh}:force_original_aspect_ratio=increase:flags=bicubic",
+                scale_filter,
                 f"crop={rw}:{rh}",
                 f"fps={fps}",
             ]
+            if use_book_lut and lut_file is not None:
+                if ffmpeg_has_filter("lut3d"):
+                    escaped_cube = _escape_ffmpeg_filter_path(lut_file)
+                    ov_chain.append(f"lut3d=file='{escaped_cube}':interp=tetrahedral")
+                else:
+                    logger.warning(
+                        "FFmpeg 'lut3d' filter unavailable; falling back cleanly to lutrgb "
+                        "black-floor lift + ceiling clamp for overlay %r.",
+                        entry.asset_id,
+                    )
+                    ov_chain.append(BOOK_LUT_FALLBACK_LUTRGB)
             if not is_full_bleed and entry.apply_saturation_grade and apply_sat:
                 ov_chain.append(f"eq=saturation={saturation:.2f}")
             ov_chain.append(f"setpts=PTS-STARTPTS+{start_s:.6f}/TB")
@@ -619,6 +769,7 @@ def _normalize_video_with_ffmpeg(
     video_overlays: VideoOverlayManifest | None = None,
     workspace: Path | None = None,
     mask_cache_dir: Path | None = None,
+    book_lut_path: Path | None = None,
 ) -> StreamSpec:
     """Single-pass Step 4 FFmpeg color-grade, optional bloom, overlay composite & H.264 encode."""
     ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
@@ -677,6 +828,10 @@ def _normalize_video_with_ffmpeg(
                     mask_png = _ensure_rounded_rect_mask(rw, rh, rad, active_mask_dir)
                 resolved_overlays.append((entry, ov_mp4, rx, ry, rw, rh, rad, mask_png))
 
+        effective_book_lut = book_lut_path
+        if effective_book_lut is None and is_final and _overlays_require_book_lut(video_overlays):
+            effective_book_lut = resolve_book_unifier_cube(workspace)
+
         extra_inputs, filter_complex = build_step4_filtergraph(
             raw_spec=raw_spec,
             profile=profile,
@@ -686,6 +841,7 @@ def _normalize_video_with_ffmpeg(
             edge_fade_out_s=edge_fade_out_s,
             resolved_overlays=resolved_overlays,
             overlay_fps=video_overlays.fps if video_overlays is not None else int(profile["fps"]),
+            book_lut_path=effective_book_lut,
         )
 
         tmp_mp4 = out_mp4.with_name(f"{out_mp4.stem}.tmp.{os.getpid()}.mp4")
@@ -765,6 +921,7 @@ def _call_normalize_video_with_ffmpeg(
     video_overlays: VideoOverlayManifest | None,
     workspace: Path,
     mask_cache_dir: Path,
+    book_lut_path: Path | None = None,
 ) -> StreamSpec:
     """Dispatch to ``_normalize_video_with_ffmpeg`` preserving legacy monkeypatch compatibility."""
     fn = _normalize_video_with_ffmpeg
@@ -775,6 +932,7 @@ def _call_normalize_video_with_ffmpeg(
         "video_overlays": video_overlays,
         "workspace": workspace,
         "mask_cache_dir": mask_cache_dir,
+        "book_lut_path": book_lut_path,
     }
     try:
         params = inspect.signature(fn).parameters
@@ -1093,7 +1251,7 @@ def _scene_needs_asset_build(
         aid = str(asset["asset_id"])
         producer = str(asset["producer"])
         anchors_file = assets_dir / f"{aid}.anchors.json"
-        if producer == "html_motion":
+        if producer in render_assets.MOTION_PRODUCERS:
             mp4_file = assets_dir / f"{aid}.mp4"
             png_ok = (assets_dir / f"{aid}.png").is_file() or (
                 assets_dir / f"{aid}_keyframe.png"
@@ -1116,6 +1274,8 @@ def _scene_needs_asset_build(
             symbol_palette=symbol_palette,
             templates_dir=t_dir,
             fonts_hash=f_hash,
+            assets_dir=assets_dir,
+            scene_dir=workspace / "04_scenes" / scene_id,
         )
         if rec.get("spec_hash") != expected_spec_hash:
             return True
@@ -1712,6 +1872,7 @@ def _render_web_scene_single(
     (scene_dir / "actual_beat_offsets.json").unlink(missing_ok=True)
     (scene_dir / "video_overlays.json").unlink(missing_ok=True)
     (scene_dir / "sfx_events.json").unlink(missing_ok=True)
+    (scene_dir / "experiment_refs.json").unlink(missing_ok=True)
 
     manifest_cues = _extract_manifest_cues(audio_manifest)
     gate_c_fn: Callable[[Any], Any] | None = None
@@ -2020,9 +2181,25 @@ def render_single_scene(
     assets_bundle_hash = _resolve_scene_assets_bundle_hash(scene_dir)
 
     overlays_path = scene_dir / "video_overlays.json"
+    exp_refs_path = scene_dir / "experiment_refs.json"
     pre_overlays_sha = file_sha256_or_none(overlays_path) if quality == "final" else None
+    pre_exp_refs_sha, pre_exp_refs_valid = _resolve_experiment_refs_state(workspace, exp_refs_path)
+    pre_book_lut_sha: str | None = None
+    if quality == "final" and overlays_path.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            pre_parsed_overlays = VideoOverlayManifest.model_validate_json(
+                overlays_path.read_text(encoding="utf-8")
+            )
+            if _overlays_require_book_lut(pre_parsed_overlays):
+                pre_lut_file = resolve_book_unifier_cube(workspace)
+                if pre_lut_file is not None:
+                    pre_book_lut_sha = file_sha256(pre_lut_file)
 
-    def _compute_n4_hash(overlays_sha: str | None) -> str:
+    def _compute_n4_hash(
+        overlays_sha: str | None,
+        exp_refs_sha: str | None,
+        book_lut_sha: str | None,
+    ) -> str:
         return compute_render_input_hash(
             code_sha256=code_hash,
             lecture_kit_sha256=lecture_kit_hash,
@@ -2037,14 +2214,16 @@ def render_single_scene(
             enable_bloom=effective_bloom,
             scene_edge_fade_s=(resolved_fade_in, resolved_fade_out),
             video_overlays_sha256=overlays_sha,
+            experiment_refs_sha256=exp_refs_sha,
+            book_lut_sha256=book_lut_sha,
         )
 
-    render_input_hash = _compute_n4_hash(pre_overlays_sha)
+    render_input_hash = _compute_n4_hash(pre_overlays_sha, pre_exp_refs_sha, pre_book_lut_sha)
 
     out_mp4 = scene_dir / str(profile["mp4_name"])
     tier_meta_path = _tier_render_meta_path(scene_dir, quality)
     render_meta_path = scene_dir / "render_meta.json"
-    if not force and out_mp4.is_file():
+    if not force and pre_exp_refs_valid and out_mp4.is_file():
         for candidate_meta_path in (tier_meta_path, render_meta_path):
             if not candidate_meta_path.is_file():
                 continue
@@ -2122,11 +2301,13 @@ def render_single_scene(
         scene_class,
     ]
     # Remove stale per-render sidecars immediately before Manim executes so prior-run
-    # geometry violations, beat offsets, video overlay slots, or SFX cues can never leak.
+    # geometry violations, beat offsets, video overlay slots, SFX cues, or experiment refs
+    # can never leak across renders.
     (scene_dir / "geometry_report.json").unlink(missing_ok=True)
     (scene_dir / "actual_beat_offsets.json").unlink(missing_ok=True)
     overlays_path.unlink(missing_ok=True)
     (scene_dir / "sfx_events.json").unlink(missing_ok=True)
+    exp_refs_path.unlink(missing_ok=True)
     try:
         proc = subprocess.run(
             manim_cmd,
@@ -2161,6 +2342,7 @@ def render_single_scene(
         return payload
 
     # Step 4: Single-pass FFmpeg color grade, optional bloom, overlays & canonical H.264 encode
+    post_book_lut_path: Path | None = None
     try:
         video_overlays_manifest: VideoOverlayManifest | None = None
         if quality == "final" and overlays_path.is_file():
@@ -2169,6 +2351,9 @@ def render_single_scene(
             )
             if parsed_overlays.overlays:
                 video_overlays_manifest = parsed_overlays
+
+        if quality == "final" and _overlays_require_book_lut(video_overlays_manifest):
+            post_book_lut_path = resolve_book_unifier_cube(workspace)
 
         raw_mp4 = _find_manim_intermediate_mp4(media_dir, scene_class)
         stream_spec = _call_normalize_video_with_ffmpeg(
@@ -2182,6 +2367,7 @@ def render_single_scene(
             video_overlays=video_overlays_manifest,
             workspace=workspace,
             mask_cache_dir=media_dir / "_overlay_masks",
+            book_lut_path=post_book_lut_path,
         )
         raw_mp4.unlink(missing_ok=True)
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
@@ -2192,11 +2378,23 @@ def render_single_scene(
             "error": str(exc),
         }
 
-    # Re-sync render_input_hash with newly written video_overlays.json (if any) so the next
-    # identical run hits the scene-level cache cleanly.
+    # Re-sync render_input_hash with newly written video_overlays.json, experiment_refs.json,
+    # and book_unifier.cube (when active) so the next identical run hits the scene-level cache.
     post_overlays_sha = file_sha256_or_none(overlays_path) if quality == "final" else None
-    if post_overlays_sha != pre_overlays_sha:
-        render_input_hash = _compute_n4_hash(post_overlays_sha)
+    post_exp_refs_sha, _ = _resolve_experiment_refs_state(workspace, exp_refs_path)
+    post_book_lut_sha = (
+        file_sha256(post_book_lut_path)
+        if (quality == "final" and post_book_lut_path is not None)
+        else None
+    )
+    if (post_overlays_sha, post_exp_refs_sha, post_book_lut_sha) != (
+        pre_overlays_sha,
+        pre_exp_refs_sha,
+        pre_book_lut_sha,
+    ):
+        render_input_hash = _compute_n4_hash(
+            post_overlays_sha, post_exp_refs_sha, post_book_lut_sha
+        )
 
     # Step 5: Read geometry_report.json & actual_beat_offsets.json
     geo_path = scene_dir / "geometry_report.json"

@@ -21,9 +21,11 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import random
 import re
+import shutil
 import sys
 import threading
 import time
@@ -35,7 +37,7 @@ from typing import Any, Literal
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -55,6 +57,7 @@ GENMEDIA_TIMEOUT_MS = 300_000
 DEFAULT_NB3_THINKING_LEVEL: Literal["minimal", "medium", "high"] = "medium"
 VALID_NB3_THINKING_LEVELS: frozenset[str] = frozenset({"minimal", "medium", "high"})
 NB3_2K_IMAGE_COST_USD = 0.0504
+NB3_4K_IMAGE_COST_USD = gemini_qa.NB3_IMAGE_COST_USD["4K"]
 NB3_THINKING_ESTIMATE_USD: dict[str, float] = dict(gemini_qa.NB3_THINKING_ESTIMATE_USD)
 NB3_THINKING_OVERHEAD_USD = 0.018
 NB3_PER_PLATE_ESTIMATED_USD = round(NB3_2K_IMAGE_COST_USD + NB3_THINKING_OVERHEAD_USD, 4)
@@ -71,6 +74,241 @@ PLATE_ORDER: tuple[schemas.VisualBiblePlateId, ...] = (
     "ref_metaphor_object",
     "ref_human_silhouette",
     "ref_backdrop_texture",
+)
+
+# Milestone 2B Story World Kit filenames, dimensions & locked art-direction specs
+WORLD_MAP_4K_FILENAME = "world_map_4k.png"
+WORLD_MAP_4K_COMPAT_ALIAS = "ref_world_map_4k.png"
+WORLD_MAP_PREVIEW_FILENAME = "world_map_preview_1080p.png"
+SILHOUETTE_SHEET_FILENAME = "silhouette_poses_rgba.png"
+SILHOUETTE_POSES_DIRNAME = "poses"
+BOOK_LUT_CUBE_FILENAME = "book_unifier.cube"
+WORLD_MAP_4K_TARGET_SIZE: tuple[int, int] = (5440, 3060)
+WORLD_MAP_PREVIEW_MAX_SIZE: tuple[int, int] = (1920, 1080)
+SILHOUETTE_POSE_CANVAS_PX = 768
+WORLD_REGENERATE_TARGETS: tuple[str, ...] = ("map", "silhouettes", "lut")
+WORLD_ARCHETYPES: tuple[schemas.WorldArchetype, ...] = (
+    "cyclic_lifecycle_campus",
+    "layered_elevation_observatory",
+    "constellation_archipelago",
+)
+WORLD_SCOPE_MODES: tuple[schemas.WorldScopeMode, ...] = ("full_book", "single_chapter")
+
+SILHOUETTE_POSE_ORDER: tuple[schemas.SilhouettePoseName, ...] = (
+    "curious",
+    "skeptical",
+    "conflicted",
+    "focused",
+    "eureka",
+    "aligned",
+)
+
+
+@dataclass(frozen=True)
+class SilhouettePoseSpec:
+    index: int
+    pose: schemas.SilhouettePoseName
+    filename: str
+    rim_hex: str
+    gesture: str
+
+
+SILHOUETTE_POSE_SPECS: dict[schemas.SilhouettePoseName, SilhouettePoseSpec] = {
+    "curious": SilhouettePoseSpec(
+        index=1,
+        pose="curious",
+        filename="pose_1_curious.png",
+        rim_hex="#58C4DD",
+        gesture="Slight inquisitive head tilt with single raised open palm gesture",
+    ),
+    "skeptical": SilhouettePoseSpec(
+        index=2,
+        pose="skeptical",
+        filename="pose_2_skeptical.png",
+        rim_hex="#FFFF00",
+        gesture="Arms tightly folded across torso, torso angled slightly back",
+    ),
+    "conflicted": SilhouettePoseSpec(
+        index=3,
+        pose="conflicted",
+        filename="pose_3_conflicted.png",
+        rim_hex="#FC6255",
+        gesture="Asymmetric palms-up shrug with subtle opposing shoulder tilt",
+    ),
+    "focused": SilhouettePoseSpec(
+        index=4,
+        pose="focused",
+        filename="pose_4_focused.png",
+        rim_hex="#5CD0B3",
+        gesture="Gentle forward lean holding a thin minimalist slate and stylus posture",
+    ),
+    "eureka": SilhouettePoseSpec(
+        index=5,
+        pose="eureka",
+        filename="pose_5_eureka.png",
+        rim_hex="#58C4DD",
+        gesture=(
+            "Distinct dynamic forward lean with one upright raised index gesture beside a tiny "
+            "floating cyan geometric spark (sharply distinct silhouette from aligned)"
+        ),
+    ),
+    "aligned": SilhouettePoseSpec(
+        index=6,
+        pose="aligned",
+        filename="pose_6_aligned.png",
+        rim_hex="#83C167",
+        gesture="Calm, centered, symmetric, grounded upright posture with relaxed arms",
+    ),
+}
+
+SILHOUETTE_SHEET_PROMPT_LOCK = (
+    "Six abstract architectural mannequin silhouettes arranged cleanly inside the 3x2 grid cells "
+    "of the attached alignment guide: lean, minimalist, unmuscled, gender-neutral abstract "
+    "architectural mannequin; NO sculpted pectorals, heroic anatomy, or armored torso. "
+    "Strictly match the slim matte dark-obsidian faceted forms (#161B22) and ultra-thin colored "
+    "rim lighting of the attached ref_human_silhouette plate with crisp negative space around each "
+    "figure so every posture reads cleanly in silhouette. "
+    "Row 1 (left to right): "
+    "(1) curious (#58C4DD cyan rim) — slight inquisitive head tilt with single raised open palm; "
+    "(2) skeptical (#FFFF00 amber rim) — arms tightly folded across torso, angled slightly back; "
+    "(3) conflicted (#FC6255 coral rim) — asymmetric palms-up shrug with opposing shoulder tilt. "
+    "Row 2 (left to right): "
+    "(4) focused (#5CD0B3 teal rim) — gentle forward lean holding a thin minimalist slate/stylus; "
+    "(5) eureka (#58C4DD cyan-amber rim) — distinct dynamic forward lean with one upright raised "
+    "index gesture beside a tiny floating cyan geometric spark (strongly contrasting silhouette "
+    "versus aligned); "
+    "(6) aligned (#83C167 emerald rim) — calm, centered, symmetric, grounded upright posture with "
+    "relaxed arms. "
+    "HARD BAN: NO sculpted pectorals, NO superhero deltoids, NO muscular male cyborg anatomy, "
+    "NO armored torso plating, NO facial features, NO eyes, NO skin texture, NO visible grid "
+    "lines, NO cell borders, NO floor planes, NO cast shadows, ABSOLUTELY ZERO text, zero "
+    "letters, zero numbers, zero labels."
+)
+
+DEFAULT_DIEGETIC_MOTIF_GRAMMAR: dict[str, dict[str, str]] = {
+    "cyan": {
+        "color_name": "cyan",
+        "hex": "#58C4DD",
+        "conceptual_meaning": "Primary architectural structure, clarity, and formal precision",
+        "diegetic_material": "Crisp frosted optical glass and blueprint hairline strips",
+    },
+    "emerald": {
+        "color_name": "emerald",
+        "hex": "#83C167",
+        "conceptual_meaning": "Verified alignment, calibration, and passing stability",
+        "diegetic_material": "Soft recessed emerald telemetry glass and grounded rings",
+    },
+    "amber": {
+        "color_name": "amber",
+        "hex": "#FFFF00",
+        "conceptual_meaning": "Focal tension, hypothesis puzzle, and threshold calibration",
+        "diegetic_material": "Warm amber focal prism core and delicate indicator filament",
+    },
+    "coral": {
+        "color_name": "coral",
+        "hex": "#FC6255",
+        "conceptual_meaning": "Failure mode, error signal, and uncalibrated drift",
+        "diegetic_material": "Matte coral fault prism and hairline fracture accent",
+    },
+    "teal": {
+        "color_name": "teal",
+        "hex": "#5CD0B3",
+        "conceptual_meaning": "Data flow conduits, skyways, and iterative measurement paths",
+        "diegetic_material": "Translucent teal optical conduits and skyway rails",
+    },
+    "purple": {
+        "color_name": "purple",
+        "hex": "#9A72AC",
+        "conceptual_meaning": "Higher-order abstraction, meta-evaluation, and nuance",
+        "diegetic_material": "Brushed dark-violet anodized alloy accents",
+    },
+}
+
+DEFAULT_FULL_BOOK_DISTRICTS: tuple[dict[str, Any], ...] = (
+    {
+        "district_id": "intake_observatory",
+        "label": "Intake Observatory",
+        "stage_tag": "STAGE 1 · INTAKE OBSERVATORY",
+        "center_norm": (0.20, 0.34),
+        "zoom_scale": 2.42,
+        "accent_hex": "#58C4DD",
+        "status": "completed",
+    },
+    {
+        "district_id": "alignment_plaza",
+        "label": "Alignment Plaza",
+        "stage_tag": "STAGE 2 · ALIGNMENT PLAZA",
+        "center_norm": (0.48, 0.44),
+        "zoom_scale": 2.42,
+        "accent_hex": "#FFFF00",
+        "status": "active",
+    },
+    {
+        "district_id": "measure_foundry",
+        "label": "Measure Foundry",
+        "stage_tag": "STAGE 3 · MEASURE FOUNDRY",
+        "center_norm": (0.76, 0.38),
+        "zoom_scale": 2.42,
+        "accent_hex": "#5CD0B3",
+        "status": "upcoming",
+    },
+    {
+        "district_id": "iteration_commons",
+        "label": "Iteration Commons",
+        "stage_tag": "STAGE 4 · ITERATION COMMONS",
+        "center_norm": (0.64, 0.72),
+        "zoom_scale": 2.42,
+        "accent_hex": "#83C167",
+        "status": "upcoming",
+    },
+    {
+        "district_id": "deployment_spire",
+        "label": "Deployment Spire",
+        "stage_tag": "STAGE 5 · DEPLOYMENT SPIRE",
+        "center_norm": (0.28, 0.72),
+        "zoom_scale": 2.42,
+        "accent_hex": "#9A72AC",
+        "status": "upcoming",
+    },
+)
+
+DEFAULT_SINGLE_CHAPTER_DISTRICTS: tuple[dict[str, Any], ...] = (
+    {
+        "district_id": "governance_gate",
+        "label": "Governance Gate",
+        "stage_tag": "TERRITORY 1 · GOVERNANCE GATE",
+        "center_norm": (0.22, 0.36),
+        "zoom_scale": 2.42,
+        "accent_hex": "#58C4DD",
+        "status": "completed",
+    },
+    {
+        "district_id": "skew_trap",
+        "label": "Skew Trap",
+        "stage_tag": "TERRITORY 2 · SKEW TRAP",
+        "center_norm": (0.48, 0.34),
+        "zoom_scale": 2.42,
+        "accent_hex": "#FC6255",
+        "status": "active",
+    },
+    {
+        "district_id": "kappa_prism",
+        "label": "Kappa Prism",
+        "stage_tag": "TERRITORY 3 · KAPPA PRISM",
+        "center_norm": (0.74, 0.44),
+        "zoom_scale": 2.42,
+        "accent_hex": "#FFFF00",
+        "status": "upcoming",
+    },
+    {
+        "district_id": "rubric_forge",
+        "label": "Rubric Forge",
+        "stage_tag": "TERRITORY 4 · RUBRIC FORGE",
+        "center_norm": (0.50, 0.70),
+        "zoom_scale": 2.42,
+        "accent_hex": "#83C167",
+        "status": "upcoming",
+    },
 )
 
 MASTER_PLATE_PROMPTS: dict[str, str] = {
@@ -854,6 +1092,7 @@ def _build_and_save_visual_bible(
     updated_at: datetime | None = None,
     model_id: str = GENMEDIA_MODEL,
     fonts_dir: Path | None = None,
+    world_kit: schemas.WorldKitRecord | None = None,
 ) -> tuple[schemas.BookVisualBible, Path, Path]:
     plates_dir = book_dir / "visual_bible"
     palette_hex = dict(schemas.OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE)
@@ -919,6 +1158,7 @@ def _build_and_save_visual_bible(
         created_at=created_at or now,
         updated_at=updated_at,
         visual_bible_sha256=bible_sha,
+        world_kit=world_kit,
     )
     bible_path = schemas.save_visual_bible(bible, book_dir / "visual_bible.json")
     _link_book_memory(book_dir, "visual_bible.json")
@@ -1059,6 +1299,7 @@ def init_book_visual_bible(
         updated_at=datetime.now(UTC) if existing_bible else None,
         model_id=model_id,
         fonts_dir=fonts_dir,
+        world_kit=existing_bible.world_kit if existing_bible else None,
     )
     book_memory_linked = (resolved_dir / "book_memory.json").is_file()
 
@@ -1157,6 +1398,7 @@ def regenerate_plate(
         updated_at=datetime.now(UTC),
         model_id=model_id,
         fonts_dir=fonts_dir,
+        world_kit=existing_bible.world_kit if existing_bible else None,
     )
     return {
         "ok": True,
@@ -1197,6 +1439,8 @@ def approve_visual_bible(book_dir: str | Path) -> dict[str, Any]:
         )
 
     bible.approved = True
+    if bible.world_kit is not None:
+        bible.world_kit.approved = True
     bible.updated_at = datetime.now(UTC)
     saved_path = schemas.save_visual_bible(bible, bible_path)
     book_memory_linked = _link_book_memory(resolved_dir, "visual_bible.json")
@@ -1208,8 +1452,998 @@ def approve_visual_bible(book_dir: str | Path) -> dict[str, Any]:
         "book_id": bible.book_id,
         "visual_bible_path": str(saved_path),
         "visual_bible_sha256": bible.visual_bible_sha256,
+        "world_kit_sha256": bible.world_kit.world_kit_sha256 if bible.world_kit else None,
         "approved": bible.approved,
         "book_memory_linked": book_memory_linked,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Milestone 2B — Persistent Book-Wide Story World Kit (`--init-world`)
+# ---------------------------------------------------------------------------
+
+
+class LocatedDistrictPoint(BaseModel):
+    """Structured normalized ``(u, v)`` center returned by ``--auto-locate-districts``."""
+
+    district_id: str
+    u: float = Field(..., ge=0.0, le=1.0)
+    v: float = Field(..., ge=0.0, le=1.0)
+    confidence: float = Field(1.0, ge=0.0, le=1.0)
+
+
+class DistrictLocationAuditResult(BaseModel):
+    """Structured ``gemini-helium`` response for 4K World Map district coordinate detection."""
+
+    districts: list[LocatedDistrictPoint] = Field(default_factory=list)
+
+
+def _atomic_link_or_copy(src: Path, dst: Path) -> None:
+    """Atomically publish symlink (or copy on Windows) pointing ``dst`` to sibling ``src``."""
+    if src.resolve() == dst.resolve():
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f"{dst.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    tmp.unlink(missing_ok=True)
+    if os.name != "nt":
+        try:
+            os.symlink(src.name, tmp)
+            os.replace(tmp, dst)
+            return
+        except OSError:
+            tmp.unlink(missing_ok=True)
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
+def _compute_tight_alpha_bounds(
+    alpha: np.ndarray,
+    *,
+    threshold: int = 16,
+) -> dict[str, float]:
+    h, w = alpha.shape[:2]
+    mask = alpha >= threshold
+    if not bool(mask.any()):
+        return {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+    ys, xs = np.nonzero(mask)
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    return {
+        "x": round(x0 / float(w), 6),
+        "y": round(y0 / float(h), 6),
+        "w": round((x1 - x0) / float(w), 6),
+        "h": round((y1 - y0) / float(h), 6),
+    }
+
+
+def _make_helium_image_part(png_bytes: bytes) -> Any:
+    try:
+        from google.genai import types
+
+        return types.Part.from_bytes(data=png_bytes, mime_type="image/png")
+    except Exception:  # noqa: BLE001
+        return {
+            "inline_data": {
+                "mime_type": "image/png",
+                "data": base64.b64encode(png_bytes).decode("ascii"),
+            }
+        }
+
+
+def build_silhouette_alignment_grid(
+    *,
+    width: int = 1536,
+    height: int = 1024,
+) -> bytes:
+    """Synthesize a clean zero-text 3x2 dark obsidian alignment-grid PNG for NB3 ($0)."""
+    canvas = Image.new("RGB", (int(width), int(height)), _hex_to_rgb("#06090F"))
+    draw = ImageDraw.Draw(canvas)
+    divider_rgb = _hex_to_rgb("#161B22")
+
+    col_w = width // 3
+    row_h = height // 2
+    for col in (1, 2):
+        x = col * col_w
+        draw.line([(x, 0), (x, height)], fill=divider_rgb, width=2)
+    draw.line([(0, row_h), (width, row_h)], fill=divider_rgb, width=2)
+
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _parse_world_spec_payload(
+    *,
+    world_spec_path: str | Path | None = None,
+    world_spec: Mapping[str, Any] | None = None,
+    archetype: schemas.WorldArchetype = "cyclic_lifecycle_campus",
+    scope_mode: schemas.WorldScopeMode = "full_book",
+) -> tuple[
+    schemas.WorldArchetype,
+    schemas.WorldScopeMode,
+    list[schemas.WorldDistrictRecord],
+    dict[str, schemas.RecurringPropRecord],
+    dict[str, schemas.DiegeticMotifEntry],
+]:
+    """Load and strictly validate Story World districts, props, and motif grammar."""
+    raw_spec: dict[str, Any] = {}
+    if world_spec_path is not None:
+        p = Path(world_spec_path)
+        if not p.is_file():
+            raise VisualBibleConfigError(f"World spec JSON file not found: {p}")
+        raw_spec = json.loads(p.read_text(encoding="utf-8"))
+    if world_spec is not None:
+        raw_spec = {**raw_spec, **dict(world_spec)}
+
+    eff_archetype = str(raw_spec.get("world_archetype", archetype))
+    if eff_archetype not in WORLD_ARCHETYPES:
+        raise VisualBibleConfigError(
+            f"Unsupported world_archetype {eff_archetype!r}; expected one of {WORLD_ARCHETYPES}."
+        )
+    eff_scope = str(raw_spec.get("scope_mode", scope_mode))
+    if eff_scope not in WORLD_SCOPE_MODES:
+        raise VisualBibleConfigError(
+            f"Unsupported scope_mode {eff_scope!r}; expected one of {WORLD_SCOPE_MODES}."
+        )
+
+    raw_districts = raw_spec.get("districts")
+    if raw_districts is None:
+        defaults = (
+            DEFAULT_SINGLE_CHAPTER_DISTRICTS
+            if eff_scope == "single_chapter"
+            else DEFAULT_FULL_BOOK_DISTRICTS
+        )
+        raw_district_list: list[Mapping[str, Any]] = [dict(d) for d in defaults]
+    elif isinstance(raw_districts, Mapping):
+        raw_district_list = []
+        for k, v in raw_districts.items():
+            item = dict(v)
+            item.setdefault("district_id", str(k))
+            raw_district_list.append(item)
+    elif isinstance(raw_districts, Sequence) and not isinstance(raw_districts, (str, bytes)):
+        raw_district_list = [dict(d) for d in raw_districts]
+    else:
+        raise VisualBibleConfigError("world_spec.districts must be a list or mapping.")
+
+    validated_districts: list[schemas.WorldDistrictRecord] = []
+    seen_ids: set[str] = set()
+    for item in raw_district_list:
+        try:
+            rec = schemas.WorldDistrictRecord.model_validate(item)
+        except ValidationError as exc:
+            raise VisualBibleConfigError(f"Invalid Story World district spec: {exc}") from exc
+        if rec.district_id in seen_ids:
+            raise VisualBibleConfigError(
+                f"Duplicate district_id in world spec: {rec.district_id!r}"
+            )
+        seen_ids.add(rec.district_id)
+        validated_districts.append(rec)
+
+    raw_props = raw_spec.get("recurring_case_props", raw_spec.get("props")) or {}
+    validated_props: dict[str, schemas.RecurringPropRecord] = {}
+    if isinstance(raw_props, Mapping):
+        for k, v in raw_props.items():
+            p_item = dict(v)
+            p_item.setdefault("prop_id", str(k))
+            try:
+                rec_p = schemas.RecurringPropRecord.model_validate(p_item)
+            except ValidationError as exc:
+                raise VisualBibleConfigError(f"Invalid recurring prop spec {k!r}: {exc}") from exc
+            validated_props[rec_p.prop_id] = rec_p
+    elif isinstance(raw_props, Sequence) and not isinstance(raw_props, (str, bytes)):
+        for v in raw_props:
+            try:
+                rec_p = schemas.RecurringPropRecord.model_validate(v)
+            except ValidationError as exc:
+                raise VisualBibleConfigError(f"Invalid recurring prop spec: {exc}") from exc
+            validated_props[rec_p.prop_id] = rec_p
+
+    raw_motifs = raw_spec.get("diegetic_motif_grammar") or DEFAULT_DIEGETIC_MOTIF_GRAMMAR
+    validated_motifs: dict[str, schemas.DiegeticMotifEntry] = {}
+    if isinstance(raw_motifs, Mapping):
+        for k, v in raw_motifs.items():
+            m_item = dict(v)
+            m_item.setdefault("color_name", str(k))
+            try:
+                rec_m = schemas.DiegeticMotifEntry.model_validate(m_item)
+            except ValidationError as exc:
+                raise VisualBibleConfigError(f"Invalid diegetic motif {k!r}: {exc}") from exc
+            validated_motifs[str(k)] = rec_m
+
+    return (
+        eff_archetype,  # type: ignore[return-value]
+        eff_scope,  # type: ignore[return-value]
+        validated_districts,
+        validated_props,
+        validated_motifs,
+    )
+
+
+def build_world_map_prompt(
+    *,
+    archetype: schemas.WorldArchetype,
+    scope_mode: schemas.WorldScopeMode,
+    districts: Sequence[schemas.WorldDistrictRecord],
+) -> str:
+    """Build the 4K Discipline World Map prompt (strictly domain-named, zero chapter leaks)."""
+    for dist in districts:
+        if schemas.FORBIDDEN_CHAPTER_LABEL_RE.search(dist.label) or (
+            schemas.FORBIDDEN_CHAPTER_LABEL_RE.search(dist.stage_tag)
+        ):
+            raise VisualBibleConfigError(
+                f"District {dist.district_id!r} leaks a chapter number ({dist.label!r} / "
+                f"{dist.stage_tag!r}); use timeless domain naming only."
+            )
+
+    archetype_desc = {
+        "cyclic_lifecycle_campus": (
+            "a cohesive cyclic architectural engineering campus arranged in a wide sweeping arc "
+            "connected by slender elevated luminous teal (#5CD0B3) optical skyways"
+        ),
+        "layered_elevation_observatory": (
+            "a stepped multi-tier architectural observatory rising across connected obsidian "
+            "terraces linked by clean vertical glass light shafts and bridges"
+        ),
+        "constellation_archipelago": (
+            "distinct sculpted obsidian architectural islands floating across deep void #06090F "
+            "linked by hairline luminous optical conduits"
+        ),
+    }[archetype]
+
+    scope_desc = (
+        "Representing the single-topic 4-territory conceptual landscape below without inventing "
+        "unrelated outside districts."
+        if scope_mode == "single_chapter"
+        else "Representing the full discipline-wide architectural territory map below."
+    )
+
+    district_clauses = [
+        f"{d.label} (anchored near normalized u={d.center_norm[0]:.2f}, v={d.center_norm[1]:.2f}, "
+        f"accent {d.accent_hex})"
+        for d in districts
+    ]
+    districts_str = (
+        "; ".join(district_clauses) if district_clauses else "interconnected obsidian plazas"
+    )
+
+    return (
+        f"Ultra-crisp 4K 30-degree isometric architectural discipline world map depicting "
+        f"{archetype_desc} floating on deep void #06090F, strictly matching the matte "
+        f"charcoal-obsidian blocks (#0D1117, #161B22), hairline chamfered edges (#30363D), "
+        f"and restrained luminous glass accents of the attached Master Style Reference plates. "
+        f"{scope_desc} Architectural districts with generous dark negative space between clusters "
+        f"for clean camera fly-in framing: {districts_str}. "
+        f"Museum-grade Stripe-Press-meets-3Blue1Brown minimal architectural craft, controlled dark "
+        f"ambient lighting, zero clutter, zero photorealistic faces. "
+        f"HARD BAN: ABSOLUTELY ZERO text, zero letters, zero numbers, zero labels, zero street "
+        f"signs, zero captions, zero logos, zero watermarks."
+    )
+
+
+def build_world_map_interaction_kwargs(
+    *,
+    ref_images_bytes: Sequence[bytes],
+    archetype: schemas.WorldArchetype,
+    scope_mode: schemas.WorldScopeMode,
+    districts: Sequence[schemas.WorldDistrictRecord],
+    model_id: str = GENMEDIA_MODEL,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
+) -> dict[str, Any]:
+    """Construct verified NB3 ``interactions.create`` kwargs for the 4K Discipline World Map."""
+    norm_thinking = _normalize_thinking_level(thinking_level)
+    prompt = build_world_map_prompt(
+        archetype=archetype,
+        scope_mode=scope_mode,
+        districts=districts,
+    )
+    parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for raw_png in ref_images_bytes:
+        parts.append(
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "data": base64.b64encode(raw_png).decode("ascii"),
+            }
+        )
+    return {
+        "model": model_id,
+        "input": parts,
+        "response_format": {
+            "type": "image",
+            "mime_type": "image/png",
+            "aspect_ratio": "16:9",
+            "image_size": "4K",
+            "background": "opaque",
+        },
+        "generation_config": {"thinking_level": norm_thinking},
+        "store": True,
+    }
+
+
+def build_silhouette_sheet_interaction_kwargs(
+    *,
+    ref_images_bytes: Sequence[bytes],
+    model_id: str = GENMEDIA_MODEL,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
+) -> dict[str, Any]:
+    """Construct verified NB3 ``interactions.create`` kwargs for the 3x2 RGBA silhouette sheet."""
+    norm_thinking = _normalize_thinking_level(thinking_level)
+    parts: list[dict[str, Any]] = [{"type": "text", "text": SILHOUETTE_SHEET_PROMPT_LOCK}]
+    for raw_png in ref_images_bytes:
+        parts.append(
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "data": base64.b64encode(raw_png).decode("ascii"),
+            }
+        )
+    return {
+        "model": model_id,
+        "input": parts,
+        "response_format": {
+            "type": "image",
+            "mime_type": "image/png",
+            "aspect_ratio": "3:2",
+            "image_size": "2K",
+            "background": "transparent",
+        },
+        "generation_config": {"thinking_level": norm_thinking},
+        "store": True,
+    }
+
+
+def slice_silhouette_pose_sheet(
+    sheet_source: str | Path | Image.Image,
+    out_dir: str | Path,
+    *,
+    canvas_size: int = SILHOUETTE_POSE_CANVAS_PX,
+    shave_px: int = 8,
+    alpha_fringe_cutoff: int = 8,
+    bbox_alpha_threshold: int = 16,
+    baseline_y_frac: float = 0.90,
+    min_pad_frac: float = 0.10,
+    min_opaque_fraction: float = 0.02,
+    max_opaque_fraction: float = 0.70,
+    book_dir: Path | None = None,
+) -> dict[schemas.SilhouettePoseName, schemas.SilhouettePoseRecord]:
+    """Pure-NumPy/Pillow tight-alpha-bbox cell slicer for the 3x2 silhouette pose sheet.
+
+    Splits the ``W x H`` sheet into 6 equal ``(W // 3, H // 2)`` cells, shaves an ``8 px``
+    inner border guard, runs Stage 1 RGBA micro-alpha cleanup (``alpha < 8 -> 0``) and dark
+    matte de-fringing, extracts the tight ``alpha >= 16`` bounding box, and scales/pastes
+    each figure proportionally onto a uniform ``768 x 768`` RGBA canvas with locked bottom
+    baseline (``y_bottom = 0.90 * 768``) and ``>= 10%`` transparent side/top margins
+    (zero edge clipping, ``min_alpha == 0``).
+    """
+    if isinstance(sheet_source, (str, Path)):
+        with Image.open(sheet_source) as raw_im:
+            sheet_rgba = raw_im.convert("RGBA").copy()
+    else:
+        sheet_rgba = sheet_source.convert("RGBA")
+
+    w, h = sheet_rgba.size
+    if w < 96 or h < 64:
+        raise VisualBibleError(f"Silhouette pose sheet too small to slice into 3x2 cells: {w}x{h}")
+
+    arr = np.asarray(sheet_rgba, dtype=np.uint8)
+    out_path_dir = Path(out_dir)
+    out_path_dir.mkdir(parents=True, exist_ok=True)
+
+    cell_w = w // 3
+    cell_h = h // 2
+    pad_px = math.ceil(canvas_size * float(min_pad_frac))
+    baseline_y_px = round(canvas_size * float(baseline_y_frac))
+    max_w = canvas_size - 2 * pad_px
+    max_h = baseline_y_px - pad_px
+    if max_w < 32 or max_h < 32:
+        raise ValueError(
+            f"Invalid canvas_size={canvas_size} / baseline_y_frac={baseline_y_frac} / "
+            f"min_pad_frac={min_pad_frac}: insufficient interior space."
+        )
+
+    edge_rgb = np.array([8.0, 12.0, 20.0], dtype=np.float32)
+    records: dict[schemas.SilhouettePoseName, schemas.SilhouettePoseRecord] = {}
+
+    for idx, pose_name in enumerate(SILHOUETTE_POSE_ORDER):
+        row = idx // 3
+        col = idx % 3
+        x0 = col * cell_w
+        x1 = (col + 1) * cell_w if col < 2 else w
+        y0 = row * cell_h
+        y1 = (row + 1) * cell_h if row < 1 else h
+
+        cw = x1 - x0
+        ch = y1 - y0
+        eff_shave = min(int(shave_px), cw // 20, ch // 20)
+        cell = arr[y0 + eff_shave : y1 - eff_shave, x0 + eff_shave : x1 - eff_shave].copy()
+
+        # Stage 1 RGBA fringe cleanup (`alpha < 8 -> 0` + dark matte de-fringing)
+        c_alpha = cell[..., 3]
+        c_rgb = cell[..., :3].astype(np.float32)
+        c_alpha[c_alpha < alpha_fringe_cutoff] = 0
+        c_rgb[c_alpha == 0] = 0.0
+        fringe = (c_alpha >= alpha_fringe_cutoff) & (c_alpha < 32)
+        if bool(fringe.any()):
+            denom = float(max(1, 32 - alpha_fringe_cutoff))
+            frac = ((c_alpha[fringe].astype(np.float32) - float(alpha_fringe_cutoff)) / denom)[
+                ..., None
+            ]
+            c_rgb[fringe] = edge_rgb * (1.0 - frac) + c_rgb[fringe] * frac
+        cell[..., :3] = np.clip(np.rint(c_rgb), 0.0, 255.0).astype(np.uint8)
+        cell[..., 3] = c_alpha
+
+        if int(c_alpha.min()) >= bbox_alpha_threshold:
+            raise VisualBibleError(
+                f"Silhouette cell {idx + 1} ({pose_name}) lacks transparent alpha background "
+                f"(min_alpha={int(c_alpha.min())})."
+            )
+
+        mask = c_alpha >= bbox_alpha_threshold
+        if not bool(mask.any()):
+            raise VisualBibleError(
+                f"Silhouette cell {idx + 1} ({pose_name}) is empty after alpha fringe cleanup."
+            )
+
+        cell_opaque_frac = float(mask.mean())
+        if cell_opaque_frac > 0.88:
+            raise VisualBibleError(
+                f"Silhouette cell {idx + 1} ({pose_name}) is overfilled/fused "
+                f"(cell_opaque_fraction={cell_opaque_frac:.3f})."
+            )
+
+        ys, xs = np.nonzero(mask)
+        bx0, bx1 = int(xs.min()), int(xs.max()) + 1
+        by0, by1 = int(ys.min()), int(ys.max()) + 1
+        crop_w = bx1 - bx0
+        crop_h = by1 - by0
+
+        cropped = Image.fromarray(cell[by0:by1, bx0:bx1], mode="RGBA")
+        scale = min(max_w / max(1, crop_w), max_h / max(1, crop_h))
+        new_w = max(1, min(max_w, round(crop_w * scale)))
+        new_h = max(1, min(max_h, round(crop_h * scale)))
+        resized = cropped.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+        res_arr = np.asarray(resized, dtype=np.uint8).copy()
+        res_arr[res_arr[..., 3] < alpha_fringe_cutoff] = 0
+
+        out_arr = np.zeros((canvas_size, canvas_size, 4), dtype=np.uint8)
+        paste_x = (canvas_size - new_w) // 2
+        paste_y = baseline_y_px - new_h
+        out_arr[paste_y : paste_y + new_h, paste_x : paste_x + new_w] = res_arr
+
+        out_alpha = out_arr[..., 3]
+        if int(out_alpha.min()) != 0:
+            raise VisualBibleError(
+                f"Sliced pose {pose_name!r} failed transparency check (min_alpha={int(out_alpha.min())})."
+            )
+
+        # Guarantee zero edge clipping along all 4 canvas borders
+        if (
+            int(out_alpha[0, :].max()) > 0
+            or int(out_alpha[-1, :].max()) > 0
+            or int(out_alpha[:, 0].max()) > 0
+            or int(out_alpha[:, -1].max()) > 0
+        ):
+            raise VisualBibleError(f"Sliced pose {pose_name!r} clipped against canvas border.")
+
+        opaque_frac = round(float((out_alpha >= bbox_alpha_threshold).mean()), 6)
+        if not (float(min_opaque_fraction) <= opaque_frac <= float(max_opaque_fraction)):
+            raise VisualBibleError(
+                f"Sliced pose {pose_name!r} opaque_fraction={opaque_frac:.4f} outside "
+                f"[{min_opaque_fraction}, {max_opaque_fraction}]."
+            )
+
+        tight_box = schemas.NormalizedBox(
+            **_compute_tight_alpha_bounds(out_alpha, threshold=bbox_alpha_threshold)
+        )
+        pose_spec = SILHOUETTE_POSE_SPECS[pose_name]
+        pose_file = out_path_dir / pose_spec.filename
+        _save_image_atomic(Image.fromarray(out_arr, mode="RGBA"), pose_file)
+
+        if book_dir is not None:
+            try:
+                rel_pose_path = pose_file.resolve().relative_to(Path(book_dir).resolve()).as_posix()
+            except ValueError:
+                rel_pose_path = f"visual_bible/{SILHOUETTE_POSES_DIRNAME}/{pose_spec.filename}"
+        else:
+            rel_pose_path = f"visual_bible/{SILHOUETTE_POSES_DIRNAME}/{pose_spec.filename}"
+
+        records[pose_name] = schemas.SilhouettePoseRecord(
+            pose=pose_name,
+            path=rel_pose_path,
+            sha256=schemas.file_sha256(pose_file),
+            rim_hex=pose_spec.rim_hex,
+            width_px=canvas_size,
+            height_px=canvas_size,
+            opaque_fraction=opaque_frac,
+            tight_bbox=tight_box,
+        )
+
+    return records
+
+
+def compile_book_unifier_cube(
+    out_path: str | Path,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Delegate book-level ``33x33x33`` ``.cube`` LUT compilation to ``genmedia_assets`` ($0)."""
+    import genmedia_assets
+
+    return genmedia_assets.compile_book_unifier_cube(out_path, **kwargs)
+
+
+def auto_locate_districts(
+    map_image_path: str | Path,
+    districts: Sequence[schemas.WorldDistrictRecord],
+    *,
+    client: Any | None = None,
+    model_id: str = gemini_qa.GEMINI_CRITIC_MODEL,
+    usage_ledger: gemini_qa.UsageLedger | None = None,
+    sleep_fn: Callable[[float], Any] = time.sleep,
+) -> list[schemas.WorldDistrictRecord]:
+    """Locate normalized ``(u, v)`` coordinates for each district via ``gemini_qa.run_helium_structured_audit``."""
+    if not districts:
+        return []
+    img_path = Path(map_image_path)
+    if not img_path.is_file():
+        raise FileNotFoundError(f"World map image not found for district location: {img_path}")
+
+    active_client = client if client is not None else make_genmedia_client()
+
+    # Send <= 1080p image bytes to minimize input tokens while keeping pin localization crisp
+    with Image.open(img_path) as im:
+        rgb_im = im.convert("RGB")
+        if (
+            rgb_im.width > WORLD_MAP_PREVIEW_MAX_SIZE[0]
+            or rgb_im.height > WORLD_MAP_PREVIEW_MAX_SIZE[1]
+        ):
+            rgb_im.thumbnail(WORLD_MAP_PREVIEW_MAX_SIZE, Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        rgb_im.save(buf, format="PNG")
+        img_bytes = buf.getvalue()
+
+    district_lines = [
+        f"- district_id={d.district_id!r}, label={d.label!r}, stage_tag={d.stage_tag!r}, "
+        f"accent_hex={d.accent_hex}, hint_uv=({d.center_norm[0]:.2f}, {d.center_norm[1]:.2f})"
+        for d in districts
+    ]
+    prompt = (
+        "Locate the visual center coordinates (u, v) normalized to [0.0, 1.0] (u=0 left edge, "
+        "u=1 right edge, v=0 top edge, v=1 bottom edge) for each named architectural district on "
+        "this dark-obsidian isometric Discipline World Map. Keep coordinates inside [0.08, 0.92] "
+        "and return strict JSON matching the schema.\n"
+        "Districts to locate:\n" + "\n".join(district_lines)
+    )
+    img_part = _make_helium_image_part(img_bytes)
+    parsed, tel = gemini_qa.run_helium_structured_audit(
+        active_client,
+        [prompt, img_part],
+        DistrictLocationAuditResult,
+        model_id=model_id,
+        thinking_level="low",
+        temperature=0.0,
+        sleep_fn=sleep_fn,
+    )
+    if usage_ledger is not None:
+        usage_ledger.record(tel)
+
+    located_map = {pt.district_id: pt for pt in parsed.districts}
+    updated: list[schemas.WorldDistrictRecord] = []
+    for dist in districts:
+        pt = located_map.get(dist.district_id)
+        if pt is not None:
+            u_clamped = round(max(0.08, min(0.92, float(pt.u))), 4)
+            v_clamped = round(max(0.08, min(0.92, float(pt.v))), 4)
+            updated.append(dist.model_copy(update={"center_norm": (u_clamped, v_clamped)}))
+        else:
+            updated.append(dist)
+    return updated
+
+
+def _build_world_map_preview(map_path: Path, preview_path: Path) -> Path:
+    """Create a 1080p PNG preview of the 4K Discipline World Map for CP-1 review ($0)."""
+    with Image.open(map_path) as im:
+        rgb_im = im.convert("RGB")
+        if (
+            rgb_im.width > WORLD_MAP_PREVIEW_MAX_SIZE[0]
+            or rgb_im.height > WORLD_MAP_PREVIEW_MAX_SIZE[1]
+        ):
+            rgb_im.thumbnail(WORLD_MAP_PREVIEW_MAX_SIZE, Image.Resampling.LANCZOS)
+        return _save_image_atomic(rgb_im, preview_path)
+
+
+def _sync_book_memory_world_bible(
+    book_dir: Path,
+    *,
+    book_id: str,
+    world_kit: schemas.WorldKitRecord,
+    districts: Sequence[schemas.WorldDistrictRecord],
+    recurring_props: Mapping[str, schemas.RecurringPropRecord],
+    motif_grammar: Mapping[str, schemas.DiegeticMotifEntry],
+) -> Path:
+    """Persist ``BookMemory.world_bible`` in ``<book_dir>/book_memory.json`` atomically."""
+    bm_path = book_dir / "book_memory.json"
+    if bm_path.is_file():
+        memory = schemas.load_book_memory(bm_path)
+    else:
+        memory = schemas.BookMemory(
+            book_id=book_id,
+            book_title=book_id.replace("_", " ").title(),
+            visual_bible_ref="visual_bible.json",
+        )
+
+    existing_props: dict[str, schemas.RecurringPropRecord] = {}
+    if memory.world_bible is not None:
+        existing_props.update(memory.world_bible.recurring_case_props)
+    existing_props.update(recurring_props)
+
+    motif_colors = {entry.color_name: entry.hex for entry in motif_grammar.values()}
+    memory.visual_bible_ref = memory.visual_bible_ref or "visual_bible.json"
+    memory.world_bible = schemas.WorldBibleRegistry(
+        world_map_4k_path=world_kit.world_map_4k_path,
+        world_archetype=world_kit.world_archetype,
+        scope_mode=world_kit.scope_mode,
+        districts={d.district_id: d for d in districts},
+        silhouette_pose_dir=f"visual_bible/{SILHOUETTE_POSES_DIRNAME}",
+        recurring_case_props=existing_props,
+        diegetic_motif_grammar=dict(motif_grammar),
+        motif_colors=motif_colors,
+    )
+    return schemas.save_book_memory(memory, bm_path)
+
+
+def init_world_kit(
+    book_dir: str | Path,
+    *,
+    book_id: str | None = None,
+    world_spec_path: str | Path | None = None,
+    world_spec: Mapping[str, Any] | None = None,
+    archetype: schemas.WorldArchetype = "cyclic_lifecycle_campus",
+    scope_mode: schemas.WorldScopeMode = "full_book",
+    auto_locate_districts_flag: bool = False,
+    regenerate_target: Literal["map", "silhouettes", "lut"] | None = None,
+    force: bool = False,
+    dry_run: bool = False,
+    client: Any | None = None,
+    model_id: str = GENMEDIA_MODEL,
+    thinking_level: Literal["minimal", "medium", "high"] = DEFAULT_NB3_THINKING_LEVEL,
+    max_silhouette_retries: int = 1,
+    sleep_fn: Callable[[float], Any] = time.sleep,
+) -> dict[str, Any]:
+    """Initialize or update Milestone 2B Story World Kit without altering 4-plate ``visual_bible_sha256``.
+
+    Generates:
+      1. ``visual_bible/world_map_4k.png`` (4K 16:9 Discipline World Map + 1080p preview)
+      2. ``visual_bible/silhouette_poses_rgba.png`` (3x2 lean unmuscled mannequin RGBA sheet)
+         sliced via tight-alpha-bbox slicer into 6 uniform ``768x768`` RGBA poses under
+         ``visual_bible/poses/pose_{1..6}_{name}.png``
+      3. ``visual_bible/book_unifier.cube`` (``33x33x33`` Adobe 3D LUT via ``genmedia_assets``)
+      4. Optional ``--auto-locate-districts`` via ``gemini_qa.run_helium_structured_audit()``
+      5. Syncs ``BookVisualBible.world_kit`` (preserving ``visual_bible_sha256``!) AND
+         ``BookMemory.world_bible``.
+    """
+    norm_thinking = _normalize_thinking_level(thinking_level)
+    resolved_dir = Path(book_dir).resolve()
+    resolved_book_id = _infer_book_id(resolved_dir, book_id)
+
+    eff_archetype, eff_scope, districts, recurring_props, motif_grammar = _parse_world_spec_payload(
+        world_spec_path=world_spec_path,
+        world_spec=world_spec,
+        archetype=archetype,
+        scope_mode=scope_mode,
+    )
+
+    plates_dir = resolved_dir / "visual_bible"
+    map_path = plates_dir / WORLD_MAP_4K_FILENAME
+    map_compat_path = plates_dir / WORLD_MAP_4K_COMPAT_ALIAS
+    preview_path = plates_dir / WORLD_MAP_PREVIEW_FILENAME
+    sheet_path = plates_dir / SILHOUETTE_SHEET_FILENAME
+    poses_dir = plates_dir / SILHOUETTE_POSES_DIRNAME
+    cube_path = plates_dir / BOOK_LUT_CUBE_FILENAME
+
+    regen_map = force or regenerate_target == "map" or (not map_path.is_file())
+    regen_sil = (
+        force
+        or regenerate_target == "silhouettes"
+        or (not sheet_path.is_file())
+        or not all(
+            (poses_dir / SILHOUETTE_POSE_SPECS[p].filename).is_file() for p in SILHOUETTE_POSE_ORDER
+        )
+    )
+    regen_lut = force or regenerate_target == "lut" or (not cube_path.is_file())
+
+    map_prompt = build_world_map_prompt(
+        archetype=eff_archetype,
+        scope_mode=eff_scope,
+        districts=districts,
+    )
+
+    think_est = NB3_THINKING_ESTIMATE_USD[norm_thinking]
+    map_est = round(NB3_4K_IMAGE_COST_USD + think_est, 4) if regen_map else 0.0
+    sil_est = round(NB3_2K_IMAGE_COST_USD + think_est, 4) if regen_sil else 0.0
+    loc_est = 0.004 if auto_locate_districts_flag else 0.0
+    est_cost = round(map_est + sil_est + loc_est, 4)
+
+    api_calls_planned = (
+        (1 if regen_map else 0) + (1 if regen_sil else 0) + (1 if auto_locate_districts_flag else 0)
+    )
+    artifacts_plan = [
+        {
+            "artifact": "world_map_4k",
+            "path": f"visual_bible/{WORLD_MAP_4K_FILENAME}",
+            "action": "generate_nb3" if regen_map else "cache_hit",
+            "image_size": "4K",
+            "aspect_ratio": "16:9",
+            "target_dimensions": list(WORLD_MAP_4K_TARGET_SIZE),
+            "estimated_cost_usd": map_est,
+        },
+        {
+            "artifact": "silhouette_poses_rgba",
+            "path": f"visual_bible/{SILHOUETTE_SHEET_FILENAME}",
+            "poses_dir": f"visual_bible/{SILHOUETTE_POSES_DIRNAME}",
+            "action": "generate_nb3" if regen_sil else "cache_hit",
+            "image_size": "2K",
+            "aspect_ratio": "3:2",
+            "pose_canvas_px": SILHOUETTE_POSE_CANVAS_PX,
+            "estimated_cost_usd": sil_est,
+        },
+        {
+            "artifact": "book_unifier_cube",
+            "path": f"visual_bible/{BOOK_LUT_CUBE_FILENAME}",
+            "action": "compile_local_lut" if regen_lut else "cache_hit",
+            "lut_size": 33,
+            "estimated_cost_usd": 0.0,
+        },
+    ]
+
+    if dry_run:
+        return {
+            "ok": True,
+            "action": "init_world",
+            "dry_run": True,
+            "book_dir": str(resolved_dir),
+            "book_id": resolved_book_id,
+            "world_archetype": eff_archetype,
+            "scope_mode": eff_scope,
+            "model_id": model_id,
+            "thinking_level": norm_thinking,
+            "auto_locate_districts": auto_locate_districts_flag,
+            "api_calls_planned": api_calls_planned,
+            "estimated_cost_usd": est_cost,
+            "world_map_prompt": map_prompt,
+            "silhouette_sheet_prompt": SILHOUETTE_SHEET_PROMPT_LOCK,
+            "districts": [d.model_dump(mode="json") for d in districts],
+            "artifacts": artifacts_plan,
+        }
+
+    bible_path = resolved_dir / "visual_bible.json"
+    if not bible_path.is_file():
+        raise VisualBibleConfigError(
+            f"visual_bible.json not found in {resolved_dir}. Run --init-book before --init-world."
+        )
+    bible = schemas.load_visual_bible(bible_path)
+    original_bible_sha = bible.visual_bible_sha256
+
+    for req_pid in ("ref_world_isometric", "ref_metaphor_object", "ref_human_silhouette"):
+        req_path = resolved_dir / bible.reference_plates[req_pid].path  # type: ignore[index]
+        if not req_path.is_file():
+            raise VisualBibleError(
+                f"Cannot initialize Story World: prerequisite plate {req_pid!r} missing at {req_path}"
+            )
+
+    needs_client = regen_map or regen_sil or auto_locate_districts_flag
+    active_client = client
+    if needs_client and active_client is None:
+        active_client = make_genmedia_client()
+
+    plates_dir.mkdir(parents=True, exist_ok=True)
+    usage_ledger = gemini_qa.UsageLedger()
+    generated_artifacts: list[str] = []
+
+    # 1. 4K Discipline World Map (`visual_bible/world_map_4k.png`)
+    if regen_map:
+        assert active_client is not None
+        map_refs = [
+            (resolved_dir / bible.reference_plates["ref_world_isometric"].path).read_bytes(),
+            (resolved_dir / bible.reference_plates["ref_metaphor_object"].path).read_bytes(),
+        ]
+        map_kwargs = build_world_map_interaction_kwargs(
+            ref_images_bytes=map_refs,
+            archetype=eff_archetype,
+            scope_mode=eff_scope,
+            districts=districts,
+            model_id=model_id,
+            thinking_level=norm_thinking,
+        )
+        t0 = time.monotonic()
+        map_ix = _call_with_transport_retry(
+            lambda: active_client.interactions.create(**map_kwargs),
+            sleep_fn=sleep_fn,
+        )
+        wall_s = time.monotonic() - t0
+        usage_ledger.record(
+            gemini_qa.extract_usage_telemetry(
+                map_ix,
+                model_id=model_id,
+                endpoint="interactions",
+                is_batch=False,
+                fallback_image_count=1,
+                fallback_image_size="4K",
+                fallback_thinking_level=norm_thinking,
+                wall_s=wall_s,
+            )
+        )
+        map_bytes = _extract_image_bytes(map_ix, client=active_client)
+        with Image.open(io.BytesIO(map_bytes)) as im_check:
+            im_check.verify()
+        _save_bytes_atomic(map_path, map_bytes)
+        generated_artifacts.append("world_map_4k")
+
+    _atomic_link_or_copy(map_path, map_compat_path)
+    if regen_map or not preview_path.is_file():
+        _build_world_map_preview(map_path, preview_path)
+
+    map_dims = _probe_png_dimensions(map_path)
+
+    # 2. Lean, Unmuscled 6-Pose Obsidian Silhouette RGBA Sheet + Tight-Alpha-BBox Cell Slicer
+    pose_records: dict[schemas.SilhouettePoseName, schemas.SilhouettePoseRecord]
+    if regen_sil:
+        assert active_client is not None
+        grid_bytes = build_silhouette_alignment_grid()
+        sil_ref_bytes = (
+            resolved_dir / bible.reference_plates["ref_human_silhouette"].path
+        ).read_bytes()
+        sil_kwargs = build_silhouette_sheet_interaction_kwargs(
+            ref_images_bytes=[grid_bytes, sil_ref_bytes],
+            model_id=model_id,
+            thinking_level=norm_thinking,
+        )
+        last_slice_err: Exception | None = None
+        pose_records = {}
+        for _attempt in range(max(0, int(max_silhouette_retries)) + 1):
+            t0 = time.monotonic()
+            sil_ix = _call_with_transport_retry(
+                lambda: active_client.interactions.create(**sil_kwargs),
+                sleep_fn=sleep_fn,
+            )
+            wall_s = time.monotonic() - t0
+            usage_ledger.record(
+                gemini_qa.extract_usage_telemetry(
+                    sil_ix,
+                    model_id=model_id,
+                    endpoint="interactions",
+                    is_batch=False,
+                    fallback_image_count=1,
+                    fallback_image_size="2K",
+                    fallback_thinking_level=norm_thinking,
+                    wall_s=wall_s,
+                )
+            )
+            sheet_bytes = _extract_image_bytes(sil_ix, client=active_client)
+            with Image.open(io.BytesIO(sheet_bytes)) as im_check:
+                im_check.verify()
+            _save_bytes_atomic(sheet_path, sheet_bytes)
+            try:
+                pose_records = slice_silhouette_pose_sheet(
+                    sheet_path,
+                    poses_dir,
+                    canvas_size=SILHOUETTE_POSE_CANVAS_PX,
+                    book_dir=resolved_dir,
+                )
+                last_slice_err = None
+                break
+            except VisualBibleError as exc:
+                last_slice_err = exc
+                logger.warning("Silhouette pose sheet slicing failed (%s); retrying.", exc)
+        if last_slice_err is not None:
+            raise last_slice_err
+        generated_artifacts.append("silhouette_poses_rgba")
+    else:
+        # Reuse existing pose records when valid on disk, or re-slice locally from cached sheet
+        if (
+            bible.world_kit is not None
+            and len(bible.world_kit.silhouette_poses) == len(SILHOUETTE_POSE_ORDER)
+            and all(
+                (resolved_dir / bible.world_kit.silhouette_poses[p].path).is_file()
+                for p in SILHOUETTE_POSE_ORDER
+            )
+        ):
+            pose_records = dict(bible.world_kit.silhouette_poses)
+        else:
+            pose_records = slice_silhouette_pose_sheet(
+                sheet_path,
+                poses_dir,
+                canvas_size=SILHOUETTE_POSE_CANVAS_PX,
+                book_dir=resolved_dir,
+            )
+
+    # 3. Book-Level 33x33x33 `.cube` 3D LUT (`visual_bible/book_unifier.cube`, $0)
+    if regen_lut:
+        lut_info = compile_book_unifier_cube(cube_path)
+        cube_sha = str(lut_info["sha256"])
+        generated_artifacts.append("book_unifier_cube")
+    else:
+        cube_sha = schemas.file_sha256(cube_path)
+
+    # 4. Optional `--auto-locate-districts` via `gemini_qa.run_helium_structured_audit()`
+    resolved_districts = list(districts)
+    if auto_locate_districts_flag:
+        assert active_client is not None
+        locate_img = preview_path if preview_path.is_file() else map_path
+        resolved_districts = auto_locate_districts(
+            locate_img,
+            resolved_districts,
+            client=active_client,
+            usage_ledger=usage_ledger,
+            sleep_fn=sleep_fn,
+        )
+
+    keep_world_approved = bool(
+        bible.world_kit is not None
+        and bible.world_kit.approved
+        and not generated_artifacts
+        and not auto_locate_districts_flag
+    )
+    world_kit = schemas.WorldKitRecord(
+        world_archetype=eff_archetype,
+        scope_mode=eff_scope,
+        world_map_4k_path=f"visual_bible/{WORLD_MAP_4K_FILENAME}",
+        world_map_4k_sha256=schemas.file_sha256(map_path),
+        world_map_preview_path=f"visual_bible/{WORLD_MAP_PREVIEW_FILENAME}",
+        world_map_dimensions=map_dims,
+        silhouette_sheet_path=f"visual_bible/{SILHOUETTE_SHEET_FILENAME}",
+        silhouette_sheet_sha256=schemas.file_sha256(sheet_path),
+        silhouette_poses=pose_records,
+        districts=resolved_districts,
+        book_lut_cube_path=f"visual_bible/{BOOK_LUT_CUBE_FILENAME}",
+        book_lut_cube_sha256=cube_sha,
+        world_kit_sha256=None,
+        approved=keep_world_approved,
+    )
+    world_kit.world_kit_sha256 = schemas.compute_world_kit_sha256(world_kit)
+
+    # Attach world_kit strictly WITHOUT modifying the 4-plate `visual_bible_sha256`!
+    bible.world_kit = world_kit
+    bible.updated_at = datetime.now(UTC)
+    assert bible.visual_bible_sha256 == original_bible_sha
+    saved_bible_path = schemas.save_visual_bible(bible, bible_path)
+
+    bm_saved_path = _sync_book_memory_world_bible(
+        resolved_dir,
+        book_id=bible.book_id,
+        world_kit=world_kit,
+        districts=resolved_districts,
+        recurring_props=recurring_props,
+        motif_grammar=motif_grammar,
+    )
+
+    return {
+        "ok": True,
+        "action": "init_world",
+        "dry_run": False,
+        "book_dir": str(resolved_dir),
+        "book_id": bible.book_id,
+        "world_archetype": world_kit.world_archetype,
+        "scope_mode": world_kit.scope_mode,
+        "thinking_level": norm_thinking,
+        "auto_locate_districts": auto_locate_districts_flag,
+        "visual_bible_path": str(saved_bible_path),
+        "book_memory_path": str(bm_saved_path),
+        "visual_bible_sha256": bible.visual_bible_sha256,
+        "world_kit_sha256": world_kit.world_kit_sha256,
+        "world_map_4k_path": world_kit.world_map_4k_path,
+        "world_map_dimensions": list(map_dims),
+        "silhouette_sheet_path": world_kit.silhouette_sheet_path,
+        "silhouette_pose_dir": f"visual_bible/{SILHOUETTE_POSES_DIRNAME}",
+        "silhouette_pose_count": len(pose_records),
+        "book_lut_cube_path": world_kit.book_lut_cube_path,
+        "book_lut_cube_sha256": world_kit.book_lut_cube_sha256,
+        "districts": [d.model_dump(mode="json") for d in resolved_districts],
+        "generated_artifacts": generated_artifacts,
+        "approved": world_kit.approved,
+        "estimated_cost_usd": est_cost,
+        "actual_api_cost_usd": usage_ledger.total_cost_usd,
+        "usage_summary": usage_ledger.summary(),
     }
 
 
@@ -1223,7 +2457,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         prog="visual_bible.py",
         description=(
             "Bootstrap, approve, or regenerate a Book Visual Bible "
-            "(4-plate Master Reference Pack + CP-1 style contact sheet)."
+            "(4-plate Master Reference Pack + CP-1 style contact sheet + Milestone 2B Story World Kit)."
         ),
     )
     parser.add_argument(
@@ -1250,6 +2484,44 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Generate missing reference plates, visual_bible.json, and style_contact_sheet.png.",
     )
     parser.add_argument(
+        "--init-world",
+        action="store_true",
+        help=(
+            "Generate Milestone 2B Story World Kit (4K Discipline World Map, 6-pose lean RGBA "
+            "silhouette kit + 768x768 slicer, and 33x33x33 book_unifier.cube LUT)."
+        ),
+    )
+    parser.add_argument(
+        "--world-spec",
+        type=Path,
+        default=None,
+        help="Optional Story World JSON spec defining districts, recurring props, and motifs.",
+    )
+    parser.add_argument(
+        "--archetype",
+        choices=WORLD_ARCHETYPES,
+        default="cyclic_lifecycle_campus",
+        help="Story World spatial archetype (default: cyclic_lifecycle_campus).",
+    )
+    parser.add_argument(
+        "--scope",
+        choices=WORLD_SCOPE_MODES,
+        default="full_book",
+        help="Story World map scope: full_book or single_chapter (default: full_book).",
+    )
+    parser.add_argument(
+        "--auto-locate-districts",
+        action="store_true",
+        help="Use gemini-helium structured audit to locate normalized (u, v) district centers on the 4K map.",
+    )
+    parser.add_argument(
+        "--regenerate-world",
+        choices=WORLD_REGENERATE_TARGETS,
+        default=None,
+        metavar="TARGET",
+        help="Regenerate one Story World Kit artifact (map, silhouettes, or lut).",
+    )
+    parser.add_argument(
         "--approve",
         action="store_true",
         help="Mark visual_bible.json approved=True (CP-1 sign-off, $0; preserves visual_bible_sha256).",
@@ -1264,13 +2536,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="With --init-book, regenerate all 4 plates even if already cached.",
+        help="With --init-book / --init-world, regenerate artifacts even if already cached.",
     )
     parser.add_argument(
         "--thinking-level",
         choices=("minimal", "medium", "high"),
         default=DEFAULT_NB3_THINKING_LEVEL,
-        help="NB3 reasoning depth for master style plates (default: medium).",
+        help="NB3 reasoning depth for master style plates and World Kit (default: medium).",
     )
     parser.add_argument(
         "--dry-run",
@@ -1310,6 +2582,8 @@ def _emit_result(report: Mapping[str, Any], *, as_json: bool, stream: Any = None
         )
         if report.get("visual_bible_sha256"):
             print(f"  sha256:   {report['visual_bible_sha256']}", file=target)
+        if report.get("world_kit_sha256"):
+            print(f"  world_kit:{report['world_kit_sha256']}", file=target)
         if "approved" in report:
             print(f"  approved: {report['approved']}", file=target)
     else:
@@ -1320,32 +2594,111 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
 
-    actions_selected = sum(
-        1 for flag in (args.init_book, args.approve, args.regenerate is not None) if flag
+    want_world = bool(args.init_world or args.regenerate_world is not None)
+    want_init_combo = bool(
+        args.init_book
+        and args.init_world
+        and not args.approve
+        and args.regenerate is None
+        and args.regenerate_world is None
     )
-    if actions_selected == 0:
+    exclusive_groups = sum(
+        1
+        for flag in (
+            args.init_book and not want_init_combo,
+            want_world and not want_init_combo,
+            want_init_combo,
+            args.approve,
+            args.regenerate is not None,
+        )
+        if flag
+    )
+    if args.init_world and args.regenerate_world is not None:
+        err = {
+            "ok": False,
+            "error": "Flags --init-world and --regenerate-world are mutually exclusive.",
+        }
+        _emit_result(err, as_json=args.as_json, stream=sys.stdout if args.as_json else sys.stderr)
+        return 2
+
+    if exclusive_groups == 0:
         if args.dry_run:
             args.init_book = True
         else:
-            err = {"ok": False, "error": "Specify one of --init-book, --approve, or --regenerate."}
+            err = {
+                "ok": False,
+                "error": (
+                    "Specify one of --init-book, --init-world, --approve, --regenerate, "
+                    "or --regenerate-world."
+                ),
+            }
             _emit_result(
                 err, as_json=args.as_json, stream=sys.stdout if args.as_json else sys.stderr
             )
             return 2
-    elif actions_selected > 1:
+    elif exclusive_groups > 1:
         err = {
             "ok": False,
-            "error": "Flags --init-book, --approve, and --regenerate are mutually exclusive.",
+            "error": (
+                "Flags --init-book, --approve, --regenerate, and --regenerate-world are "
+                "mutually exclusive (only --init-book + --init-world may be combined)."
+            ),
         }
         _emit_result(err, as_json=args.as_json, stream=sys.stdout if args.as_json else sys.stderr)
         return 2
 
     try:
         book_dir = _resolve_cli_book_dir(args)
-        if args.init_book:
+        if want_init_combo:
+            book_report = init_book_visual_bible(
+                book_dir,
+                book_id=args.book_id,
+                force=args.force,
+                dry_run=args.dry_run,
+                thinking_level=args.thinking_level,
+            )
+            world_report = init_world_kit(
+                book_dir,
+                book_id=args.book_id,
+                world_spec_path=args.world_spec,
+                archetype=args.archetype,
+                scope_mode=args.scope,
+                auto_locate_districts_flag=args.auto_locate_districts,
+                force=args.force,
+                dry_run=args.dry_run,
+                thinking_level=args.thinking_level,
+            )
+            report: dict[str, Any] = {
+                "ok": True,
+                "action": "init_book_and_world",
+                "dry_run": args.dry_run,
+                "book_dir": str(Path(book_dir).resolve()),
+                "book_id": world_report["book_id"],
+                "estimated_cost_usd": round(
+                    float(book_report.get("estimated_cost_usd", 0.0))
+                    + float(world_report.get("estimated_cost_usd", 0.0)),
+                    4,
+                ),
+                "book_report": book_report,
+                "world_report": world_report,
+            }
+        elif args.init_book:
             report = init_book_visual_bible(
                 book_dir,
                 book_id=args.book_id,
+                force=args.force,
+                dry_run=args.dry_run,
+                thinking_level=args.thinking_level,
+            )
+        elif want_world:
+            report = init_world_kit(
+                book_dir,
+                book_id=args.book_id,
+                world_spec_path=args.world_spec,
+                archetype=args.archetype,
+                scope_mode=args.scope,
+                auto_locate_districts_flag=args.auto_locate_districts,
+                regenerate_target=args.regenerate_world,
                 force=args.force,
                 dry_run=args.dry_run,
                 thinking_level=args.thinking_level,

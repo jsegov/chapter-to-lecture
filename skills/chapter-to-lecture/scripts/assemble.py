@@ -924,6 +924,9 @@ def render_scene_voice_stems_and_concat(
 # ---------------------------------------------------------------------------
 
 
+AMBIENT_NARRATION_OVERLAP_TOLERANCE_S = 0.05
+
+
 @dataclass(frozen=True)
 class _SfxCandidate:
     sample_idx: int
@@ -933,6 +936,16 @@ class _SfxCandidate:
     source: Literal["scene_sfx", "ponder_auto"]
     scene_id: str | None = None
     order_idx: int = 0
+
+
+@dataclass(frozen=True)
+class _AmbientClipCandidate:
+    sample_start: int
+    sample_end: int
+    wav_path: Path
+    volume_db: float
+    asset_id: str
+    scene_id: str
 
 
 def resolve_sfx_dir() -> Path:
@@ -975,8 +988,94 @@ def _collect_ponder_chime_samples(timeline: ReconciledTimeline) -> list[int]:
     return offsets
 
 
+def _collect_scene_spoken_intervals(rs: ReconciledScene) -> list[tuple[float, float, str]]:
+    """Return scene-local active spoken-narration ``(start_s, end_s, beat_id)`` intervals."""
+    intervals: list[tuple[float, float, str]] = []
+    if rs.beats:
+        for beat in rs.beats:
+            word_spans = [
+                (float(w.start_s), float(w.end_s))
+                for w in beat.words
+                if float(w.end_s) > float(w.start_s) and w.word.strip()
+            ]
+            spoken_clean = schemas.strip_anchor_tags(beat.spoken_text).strip()
+            if not spoken_clean and not word_spans:
+                continue
+            sp_lo: float | None = None
+            sp_hi: float | None = None
+            if float(beat.effective_speech_end_s) > float(beat.effective_speech_start_s):
+                sp_lo = float(beat.effective_speech_start_s)
+                sp_hi = float(beat.effective_speech_end_s)
+            if word_spans:
+                w_lo = min(s for s, _ in word_spans)
+                w_hi = max(e for _, e in word_spans)
+                sp_lo = w_lo if sp_lo is None else min(sp_lo, w_lo)
+                sp_hi = w_hi if sp_hi is None else max(sp_hi, w_hi)
+            if sp_lo is not None and sp_hi is not None and sp_hi > sp_lo:
+                intervals.append((sp_lo, sp_hi, beat.beat_id))
+        return intervals
+
+    for mbeat in rs.audio_manifest.beats:
+        word_spans = [
+            (float(w.start_s), float(w.end_s))
+            for w in mbeat.words
+            if float(w.end_s) > float(w.start_s) and w.word.strip()
+        ]
+        spoken_clean = schemas.strip_anchor_tags(mbeat.spoken_text).strip()
+        if not spoken_clean and not word_spans:
+            continue
+        sp_lo = float(mbeat.speech_start_s) if mbeat.speech_end_s > mbeat.speech_start_s else None
+        sp_hi = float(mbeat.speech_end_s) if mbeat.speech_end_s > mbeat.speech_start_s else None
+        if word_spans:
+            w_lo = min(s for s, _ in word_spans)
+            w_hi = max(e for _, e in word_spans)
+            sp_lo = w_lo if sp_lo is None else min(sp_lo, w_lo)
+            sp_hi = w_hi if sp_hi is None else max(sp_hi, w_hi)
+        if sp_lo is not None and sp_hi is not None and sp_hi > sp_lo:
+            intervals.append((sp_lo, sp_hi, mbeat.beat_id))
+    return intervals
+
+
+def _resolve_ambient_wav_path(
+    raw_wav_path: str,
+    *,
+    workspace: Path,
+    scene_id: str,
+) -> Path | None:
+    """Resolve an ``AmbientAudioClip.wav_path`` relative to workspace or scene assets dir."""
+    cand = Path(raw_wav_path)
+    if cand.is_absolute():
+        return cand if cand.is_file() else None
+    search_order = (
+        workspace / cand,
+        workspace / "04_scenes" / scene_id / cand,
+        workspace / "04_scenes" / scene_id / "assets" / cand.name,
+    )
+    for p in search_order:
+        if p.is_file():
+            return p
+    return None
+
+
+def _workspace_has_ambient_clips(workspace: Path, timeline: ReconciledTimeline) -> bool:
+    """Return True if any scene's ``sfx_events.json`` declares at least one ``ambient_clips`` item."""
+    for rs in timeline.scenes:
+        sfx_json = workspace / "04_scenes" / rs.scene.scene_id / "sfx_events.json"
+        if not sfx_json.is_file():
+            continue
+        try:
+            manifest = schemas.SfxEventManifest.model_validate_json(
+                sfx_json.read_text(encoding="utf-8")
+            )
+            if manifest.ambient_clips:
+                return True
+        except (OSError, ValueError, ValidationError):
+            continue
+    return False
+
+
 def _load_sfx_wav_float32(wav_path: Path) -> Any:
-    """Load a PCM WAV cue as a float32 NumPy array (1D mono or 2D stereo) at 48 kHz."""
+    """Load a PCM WAV cue (8/16/24/32-bit) as float32 NumPy array (mono or stereo) at 48 kHz."""
     import numpy as np
 
     with wave.open(str(wav_path), "rb") as wf:
@@ -993,6 +1092,15 @@ def _load_sfx_wav_float32(wav_path: Path) -> Any:
         data = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
     elif sw == 1:
         data = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif sw == 3:
+        raw_u8 = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+        vals = (
+            raw_u8[:, 0].astype(np.int32)
+            | (raw_u8[:, 1].astype(np.int32) << 8)
+            | (raw_u8[:, 2].astype(np.int32) << 16)
+        )
+        vals = np.where(vals >= 0x800000, vals - 0x1000000, vals)
+        data = vals.astype(np.float32) / 8388608.0
     elif sw == 4:
         data = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
     else:
@@ -1074,25 +1182,32 @@ def build_sfx_bus_wav(
     enable_sfx: bool,
     enable_ponder_chime: bool,
     sfx_dir: Path | None = None,
+    enable_ambient_clips: bool = True,
 ) -> tuple[Path | None, dict[str, Any]]:
-    """Pre-mix scene ``sfx_events.json`` cues & Pause & Ponder chimes into ``sfx_bus_48k.wav``.
+    """Pre-mix scene ``sfx_events.json`` cues, ambient clips & chimes into ``sfx_bus_48k.wav``.
 
-    Enforces deterministic global taste guards before pure-NumPy mixing:
+    Enforces deterministic global taste & audio-hygiene guards before pure-NumPy mixing:
       - ``450 ms`` (21,600 samples @ 48 kHz) refractory spacing between consecutive SFX events
         (a higher-priority cue within 100 ms or a ``chime_ponder`` may supersede a lower-priority
         event rather than being dropped).
       - ``<= 12`` events/minute rolling density cap across non-chime SFX cues.
       - ``1.0 s`` deduplication guard so an explicit ``chime_ponder`` in ``sfx_events.json``
         prevents double-chiming on a ``pause_and_ponder`` beat.
+      - Runtime ``L16d`` ``strip_audio=False`` zero-narration-overlap guard: any
+        ``AmbientAudioClip`` overlapping active spoken narration by ``> 0.05 s`` is forcibly
+        dropped/muted with a clear warning.
     """
     out_path = workspace / "03_audio" / "sfx_bus_48k.wav"
     resolved_sfx_dir = sfx_dir if sfx_dir is not None else resolve_sfx_dir()
 
     candidates: list[_SfxCandidate] = []
+    ambient_candidates: list[_AmbientClipCandidate] = []
+    ambient_clips_total = 0
+    ambient_clips_dropped_overlap = 0
     explicit_chime_samples: list[int] = []
     order_counter = 0
 
-    if enable_sfx:
+    if enable_sfx or enable_ambient_clips:
         for rs in timeline.scenes:
             sid = rs.scene.scene_id
             sfx_json = workspace / "04_scenes" / sid / "sfx_events.json"
@@ -1109,43 +1224,116 @@ def build_sfx_bus_wav(
                 continue
 
             ev_fps = manifest.fps
-            for ev in manifest.events:
-                scaled_frame = (
-                    ev.frame
-                    if ev_fps == timeline.fps
-                    else round(ev.frame * timeline.fps / float(ev_fps))
-                )
-                if scaled_frame < 0 or scaled_frame > rs.scene_frames:
-                    msg = (
-                        f"Skipping out-of-range SFX event {ev.cue_name!r} at frame {ev.frame} "
-                        f"(scaled={scaled_frame}, scene_frames={rs.scene_frames}) in {sid}"
+            if enable_sfx:
+                for ev in manifest.events:
+                    scaled_frame = (
+                        ev.frame
+                        if ev_fps == timeline.fps
+                        else round(ev.frame * timeline.fps / float(ev_fps))
                     )
-                    logger.warning(msg)
-                    timeline.warnings.append(msg)
-                    continue
-                global_sample = (rs.global_start_frame + scaled_frame) * timeline.samples_per_frame
-                if global_sample < 0 or global_sample >= timeline.total_samples:
-                    continue
-                cue_wav = resolved_sfx_dir / f"{ev.cue_name}.wav"
-                if not cue_wav.is_file():
-                    msg = f"Missing bundled SFX WAV for cue {ev.cue_name!r}: {cue_wav}"
-                    logger.warning(msg)
-                    timeline.warnings.append(msg)
-                    continue
-                candidates.append(
-                    _SfxCandidate(
-                        sample_idx=global_sample,
-                        cue_name=ev.cue_name,
-                        volume_db=float(ev.volume_db),
-                        priority=SFX_CUE_PRIORITY.get(ev.cue_name, 3),
-                        source="scene_sfx",
-                        scene_id=sid,
-                        order_idx=order_counter,
+                    if scaled_frame < 0 or scaled_frame > rs.scene_frames:
+                        msg = (
+                            f"Skipping out-of-range SFX event {ev.cue_name!r} at frame {ev.frame} "
+                            f"(scaled={scaled_frame}, scene_frames={rs.scene_frames}) in {sid}"
+                        )
+                        logger.warning(msg)
+                        timeline.warnings.append(msg)
+                        continue
+                    global_sample = (
+                        rs.global_start_frame + scaled_frame
+                    ) * timeline.samples_per_frame
+                    if global_sample < 0 or global_sample >= timeline.total_samples:
+                        continue
+                    cue_wav = resolved_sfx_dir / f"{ev.cue_name}.wav"
+                    if not cue_wav.is_file():
+                        msg = f"Missing bundled SFX WAV for cue {ev.cue_name!r}: {cue_wav}"
+                        logger.warning(msg)
+                        timeline.warnings.append(msg)
+                        continue
+                    candidates.append(
+                        _SfxCandidate(
+                            sample_idx=global_sample,
+                            cue_name=ev.cue_name,
+                            volume_db=float(ev.volume_db),
+                            priority=SFX_CUE_PRIORITY.get(ev.cue_name, 3),
+                            source="scene_sfx",
+                            scene_id=sid,
+                            order_idx=order_counter,
+                        )
                     )
-                )
-                order_counter += 1
-                if ev.cue_name == "chime_ponder":
-                    explicit_chime_samples.append(global_sample)
+                    order_counter += 1
+                    if ev.cue_name == "chime_ponder":
+                        explicit_chime_samples.append(global_sample)
+
+            if enable_ambient_clips and manifest.ambient_clips:
+                spoken_intervals = _collect_scene_spoken_intervals(rs)
+                ev_fps_f = max(1.0, float(ev_fps))
+                for clip in manifest.ambient_clips:
+                    ambient_clips_total += 1
+                    clip_start_s = clip.start_frame / ev_fps_f
+                    clip_end_s = clip.end_frame / ev_fps_f
+
+                    # Runtime L16d zero-narration-overlap guard (> 0.05s -> forcibly drop/mute)
+                    worst_overlap_s = 0.0
+                    worst_beat_id = ""
+                    for sp_start, sp_end, bid in spoken_intervals:
+                        ov = min(clip_end_s, sp_end) - max(clip_start_s, sp_start)
+                        if ov > worst_overlap_s:
+                            worst_overlap_s = ov
+                            worst_beat_id = bid
+                    if worst_overlap_s > AMBIENT_NARRATION_OVERLAP_TOLERANCE_S:
+                        ambient_clips_dropped_overlap += 1
+                        msg = (
+                            f"L16d runtime guard: forcibly muted/dropped ambient_clip "
+                            f"{clip.asset_id!r} in {sid} [{clip_start_s:.3f}s, {clip_end_s:.3f}s] "
+                            f"overlapping spoken narration in beat {worst_beat_id!r} by "
+                            f"{worst_overlap_s:.3f}s (>{AMBIENT_NARRATION_OVERLAP_TOLERANCE_S:.2f}s)."
+                        )
+                        logger.warning(msg)
+                        timeline.warnings.append(msg)
+                        continue
+
+                    wav_p = _resolve_ambient_wav_path(
+                        clip.wav_path, workspace=workspace, scene_id=sid
+                    )
+                    if wav_p is None:
+                        msg = (
+                            f"Missing ambient clip WAV for {clip.asset_id!r} in {sid}: "
+                            f"{clip.wav_path!r}"
+                        )
+                        logger.warning(msg)
+                        timeline.warnings.append(msg)
+                        continue
+
+                    scaled_start = (
+                        clip.start_frame
+                        if ev_fps == timeline.fps
+                        else round(clip.start_frame * timeline.fps / ev_fps_f)
+                    )
+                    scaled_end = (
+                        clip.end_frame
+                        if ev_fps == timeline.fps
+                        else round(clip.end_frame * timeline.fps / ev_fps_f)
+                    )
+                    scaled_start = max(0, min(rs.scene_frames, scaled_start))
+                    scaled_end = max(scaled_start, min(rs.scene_frames, scaled_end))
+                    g_start = (rs.global_start_frame + scaled_start) * timeline.samples_per_frame
+                    g_end = min(
+                        timeline.total_samples,
+                        (rs.global_start_frame + scaled_end) * timeline.samples_per_frame,
+                    )
+                    if g_end <= g_start or g_start >= timeline.total_samples:
+                        continue
+                    ambient_candidates.append(
+                        _AmbientClipCandidate(
+                            sample_start=g_start,
+                            sample_end=g_end,
+                            wav_path=wav_p,
+                            volume_db=float(clip.volume_db),
+                            asset_id=clip.asset_id,
+                            scene_id=sid,
+                        )
+                    )
 
     ponder_chimes_deduped = 0
     chime_wav = resolved_sfx_dir / "chime_ponder.wav"
@@ -1172,7 +1360,7 @@ def build_sfx_bus_wav(
                 )
                 order_counter += 1
 
-    if not candidates:
+    if not candidates and not ambient_candidates:
         out_path.unlink(missing_ok=True)
         return None, {
             "events_total": 0,
@@ -1183,10 +1371,13 @@ def build_sfx_bus_wav(
             "events_dropped_refractory": 0,
             "events_dropped_density": 0,
             "events_dropped_rate_limit": 0,
+            "ambient_clips_total": ambient_clips_total,
+            "ambient_clips_mixed": 0,
+            "ambient_clips_dropped_narration_overlap": ambient_clips_dropped_overlap,
             "sfx_bus_path": None,
         }
 
-    # Deterministic rate-limiter & taste guard
+    # Deterministic rate-limiter & taste guard (applies to micro-SFX hits; ambient clips exempt)
     candidates.sort(key=lambda c: (c.sample_idx, c.priority, c.order_idx))
     accepted: list[_SfxCandidate] = []
     density_window: deque[int] = deque()
@@ -1238,7 +1429,7 @@ def build_sfx_bus_wav(
         logger.warning(msg)
         timeline.warnings.append(msg)
 
-    if not accepted:
+    if not accepted and not ambient_candidates:
         out_path.unlink(missing_ok=True)
         return None, {
             "events_total": len(candidates),
@@ -1249,6 +1440,9 @@ def build_sfx_bus_wav(
             "events_dropped_refractory": events_dropped_refractory,
             "events_dropped_density": events_dropped_density,
             "events_dropped_rate_limit": dropped_rate_limit,
+            "ambient_clips_total": ambient_clips_total,
+            "ambient_clips_mixed": 0,
+            "ambient_clips_dropped_narration_overlap": ambient_clips_dropped_overlap,
             "sfx_bus_path": None,
         }
 
@@ -1264,6 +1458,38 @@ def build_sfx_bus_wav(
             cue_clips[ev.cue_name] = clip
             if clip.ndim == 2:
                 any_stereo = True
+
+    loaded_ambient: list[tuple[_AmbientClipCandidate, Any]] = []
+    for amb in ambient_candidates:
+        try:
+            amb_clip = _load_sfx_wav_float32(amb.wav_path)
+        except (OSError, ValueError, wave.Error) as exc:
+            msg = f"Ignoring unreadable ambient clip WAV {amb.wav_path}: {exc}"
+            logger.warning(msg)
+            timeline.warnings.append(msg)
+            continue
+        if len(amb_clip) == 0:
+            continue
+        if amb_clip.ndim == 2:
+            any_stereo = True
+        loaded_ambient.append((amb, amb_clip))
+
+    if not accepted and not loaded_ambient:
+        out_path.unlink(missing_ok=True)
+        return None, {
+            "events_total": len(candidates),
+            "events_mixed": 0,
+            "scene_sfx_events_mixed": 0,
+            "ponder_chimes_mixed": 0,
+            "ponder_chimes_deduped": ponder_chimes_deduped,
+            "events_dropped_refractory": events_dropped_refractory,
+            "events_dropped_density": events_dropped_density,
+            "events_dropped_rate_limit": dropped_rate_limit,
+            "ambient_clips_total": ambient_clips_total,
+            "ambient_clips_mixed": 0,
+            "ambient_clips_dropped_narration_overlap": ambient_clips_dropped_overlap,
+            "sfx_bus_path": None,
+        }
 
     mix = (
         np.zeros((total_samples, 2), dtype=np.float32)
@@ -1287,6 +1513,35 @@ def build_sfx_bus_wav(
         else:
             mix[s0:s1] += seg
 
+    ambient_clips_mixed = 0
+    for amb, amb_clip in loaded_ambient:
+        s0 = amb.sample_start
+        max_len = min(len(amb_clip), max(0, amb.sample_end - s0), max(0, total_samples - s0))
+        if max_len <= 0:
+            continue
+        s1 = s0 + max_len
+        gain_linear = float(10.0 ** (amb.volume_db / 20.0))
+        seg = (amb_clip[:max_len] * gain_linear).copy()
+        # Short 15ms cosine fade-in / fade-out at ambient clip boundaries to prevent clicks
+        fade_n = min(720, max_len // 4)
+        if fade_n > 1:
+            ramp_in = (
+                0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade_n, dtype=np.float32)))
+            ).astype(np.float32)
+            ramp_out = ramp_in[::-1]
+            if seg.ndim == 2:
+                seg[:fade_n] *= ramp_in[:, None]
+                seg[-fade_n:] *= ramp_out[:, None]
+            else:
+                seg[:fade_n] *= ramp_in
+                seg[-fade_n:] *= ramp_out
+        if any_stereo and seg.ndim == 1:
+            mix[s0:s1, 0] += seg
+            mix[s0:s1, 1] += seg
+        else:
+            mix[s0:s1] += seg
+        ambient_clips_mixed += 1
+
     mix = _soft_clip_float32(mix, knee=0.90, ceiling=0.98)
     _write_sfx_bus_wav(out_path, mix, total_samples)
 
@@ -1302,6 +1557,9 @@ def build_sfx_bus_wav(
         "events_dropped_refractory": events_dropped_refractory,
         "events_dropped_density": events_dropped_density,
         "events_dropped_rate_limit": dropped_rate_limit,
+        "ambient_clips_total": ambient_clips_total,
+        "ambient_clips_mixed": ambient_clips_mixed,
+        "ambient_clips_dropped_narration_overlap": ambient_clips_dropped_overlap,
         "sfx_bus_path": rel_sfx_bus,
     }
 
@@ -2813,18 +3071,40 @@ def _update_project_manifest_after_assembly(
         }
     )
     expected_tier = "final_1080p30" if quality == "final" else "draft_480p15"
-    # Backward-compatible DAG hash guard (v4_plan_verified.md §2.2):
+    # Backward-compatible DAG hash guard (v4_plan_verified.md §2.2 & Spec 2 §5.1):
     # Only include sfx_events_hashes & enable_sfx when at least one scene has sfx_events.json
     # so pre-V4 workspaces preserve bit-identical v1.0 assembly input hashes.
-    sfx_hashes = [
-        (
-            rs.scene.scene_id,
-            schemas.file_sha256_or_none(
-                workspace / "04_scenes" / rs.scene.scene_id / "sfx_events.json"
-            ),
-        )
-        for rs in timeline.scenes
-    ]
+    # When ambient_clips is empty, hash bare sfx_events.json identically to V4/V5.1;
+    # when ambient_clips is non-empty, fold referenced ambient WAV SHA-256s for reactivity.
+    sfx_hashes: list[tuple[str, str | None]] = []
+    for rs in timeline.scenes:
+        sid = rs.scene.scene_id
+        sfx_json = workspace / "04_scenes" / sid / "sfx_events.json"
+        sfx_sha = schemas.file_sha256_or_none(sfx_json)
+        if sfx_sha is not None:
+            try:
+                sfx_man = schemas.SfxEventManifest.model_validate_json(
+                    sfx_json.read_text(encoding="utf-8")
+                )
+                if sfx_man.ambient_clips:
+                    amb_wav_hashes = []
+                    for clip in sfx_man.ambient_clips:
+                        wav_p = _resolve_ambient_wav_path(
+                            clip.wav_path, workspace=workspace, scene_id=sid
+                        )
+                        amb_wav_hashes.append(
+                            [
+                                clip.asset_id,
+                                schemas.file_sha256_or_none(wav_p) if wav_p is not None else None,
+                            ]
+                        )
+                    sfx_sha = schemas.canonical_sha256(
+                        {"sfx_events_json": sfx_sha, "ambient_wavs": amb_wav_hashes}
+                    )
+            except (OSError, ValueError, ValidationError):
+                pass
+        sfx_hashes.append((sid, sfx_sha))
+
     sfx_hash_kwargs: dict[str, Any] = {}
     if any(h is not None for _, h in sfx_hashes):
         sfx_hash_kwargs["sfx_events_hashes"] = sfx_hashes
@@ -2956,12 +3236,12 @@ def assemble_lecture(
         use_soxr=use_soxr,
     )
 
-    # Stage 2: Optional D-minor micro-SFX bus, vocal conditioning, music ducking & ponder chime
-    if enable_sfx:
+    # Stage 2: Optional D-minor micro-SFX & ambient clips bus, vocal conditioning, music ducking
+    if enable_sfx or _workspace_has_ambient_clips(workspace, timeline):
         sfx_bus_path, sfx_stats = build_sfx_bus_wav(
             workspace,
             timeline,
-            enable_sfx=True,
+            enable_sfx=enable_sfx,
             enable_ponder_chime=enable_ponder_chime,
         )
     else:
@@ -2976,6 +3256,9 @@ def assemble_lecture(
             "events_dropped_refractory": 0,
             "events_dropped_density": 0,
             "events_dropped_rate_limit": 0,
+            "ambient_clips_total": 0,
+            "ambient_clips_mixed": 0,
+            "ambient_clips_dropped_narration_overlap": 0,
             "sfx_bus_path": None,
         }
 

@@ -956,3 +956,85 @@ def test_bundled_v5_webscene_assets_detects_missing_template_and_missing_hook(
     warn_res = doctor.check_bundled_v5_webscene_assets(plugin_root=warn_root)
     assert warn_res.status == "warn"
     assert "templates/web_scenes/ directory not yet present" in warn_res.detail
+
+
+def test_v5_postprod_filters_advisory_warn_and_preflight_skip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OPTIONAL_V5_FFMPEG_FILTERS=('lut3d',) is advisory --full-only and never weakens V4 locks."""
+    assert doctor.OPTIONAL_V5_FFMPEG_FILTERS == ("lut3d",)
+    assert doctor.REQUIRED_FFMPEG_FILTERS == (
+        "loudnorm",
+        "sidechaincompress",
+        "eq",
+        "adelay",
+        "acrossfade",
+    )
+    assert doctor.OPTIONAL_V4_FFMPEG_FILTERS == (
+        "lutrgb",
+        "gblur",
+        "blend",
+        "alphamerge",
+        "overlay",
+        "fade",
+        "highpass",
+        "equalizer",
+    )
+
+    # Preflight mode must skip v5_postprod_filters
+    pre = doctor.run_doctor(mode="preflight", plugin_root=tmp_path)
+    pre_ids = {c["id"] for c in pre["checks"]}  # type: ignore[index]
+    assert "v5_postprod_filters" not in pre_ids
+
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    # Missing lut3d -> WARN (never FAIL), mentioning lutrgb fallback
+    monkeypatch.setattr(
+        doctor,
+        "_run_cmd",
+        lambda args, **kw: subprocess.CompletedProcess(
+            args, 0, " loudnorm sidechaincompress eq adelay acrossfade lutrgb\n", ""
+        ),
+    )
+    v5_warn = doctor.check_v5_postprod_filters(system="Linux")
+    assert v5_warn.id == "v5_postprod_filters"
+    assert v5_warn.status == "warn"
+    assert "lut3d" in v5_warn.detail
+    assert "lutrgb" in v5_warn.detail
+
+    # Present lut3d -> PASS
+    monkeypatch.setattr(
+        doctor,
+        "_run_cmd",
+        lambda args, **kw: subprocess.CompletedProcess(args, 0, " TSC lut3d V->V\n", ""),
+    )
+    v5_pass = doctor.check_v5_postprod_filters(system="Linux")
+    assert v5_pass.id == "v5_postprod_filters"
+    assert v5_pass.status == "pass"
+    assert "lut3d" in v5_pass.detail
+
+
+def test_bundled_v5_webscene_assets_verifies_phase2_templates(tmp_path: Path) -> None:
+    """Doctor checks all 6 Phase 1 + 4 Phase 2 bundled WebScene templates (10 total)."""
+    phase2_templates = (
+        "eval_harness_replay.html",
+        "sim_playground_canvas.html",
+        "world_map_flyin.html",
+        "normal_relight_stage.html",
+    )
+    for tpl in phase2_templates:
+        assert tpl in doctor.REQUIRED_V5_WEBSCENE_TEMPLATES
+    assert len(doctor.REQUIRED_V5_WEBSCENE_TEMPLATES) == 10
+
+    _populate_valid_v5_webscene_assets(tmp_path)
+    ok_res = doctor.check_bundled_v5_webscene_assets(plugin_root=tmp_path)
+    assert ok_res.status == "pass", ok_res.detail
+    assert "10 web_scenes templates" in ok_res.detail
+
+    ws_dir = tmp_path / "skills" / "chapter-to-lecture" / "templates" / "web_scenes"
+    (ws_dir / "world_map_flyin.html").unlink()
+    (ws_dir / "normal_relight_stage.html").unlink()
+    fail_res = doctor.check_bundled_v5_webscene_assets(plugin_root=tmp_path)
+    assert fail_res.status == "fail"
+    assert "missing web_scenes template world_map_flyin.html" in fail_res.detail
+    assert "missing web_scenes template normal_relight_stage.html" in fail_res.detail
