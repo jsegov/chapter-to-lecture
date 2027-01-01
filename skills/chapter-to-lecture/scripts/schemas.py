@@ -14,6 +14,9 @@ Single source of truth for all JSON boundaries across Stages 0-6 of the
   - ``visual_bible.json`` (``BookVisualBible``)
   - ``video_overlays.json`` (``VideoOverlayManifest``)
   - ``sfx_events.json`` (``SfxEventManifest``)
+  - ``02_pedagogy/experiments/<exp_id>.json`` (``ExperimentArtifact``)
+  - ``04_scenes/<scene_id>/experiment_refs.json`` (``ExperimentRefsManifest``)
+  - ``ear_check_report.json`` / ``critic_audit_report.json`` (``CriticAuditReport``)
 
 CLI usage:
     python schemas.py validate <kind> <path> [--json]
@@ -35,7 +38,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 # ---------------------------------------------------------------------------
 # Locked Regexes & Annotated String Types
@@ -172,6 +183,10 @@ HtmlMotionTemplate = Literal[
     "data_morph_katex",
     "terminal_notebook_replay",
     "trace_stream_panel",
+    "eval_harness_replay",
+    "sim_playground_canvas",
+    "world_map_flyin",
+    "normal_relight_stage",
 ]
 
 AssetProducer = Literal[
@@ -181,6 +196,8 @@ AssetProducer = Literal[
     "editorial_plate",
     "icon_emblem",
     "html_motion",
+    "omni_video",
+    "normal_relight",
 ]
 
 SfxCueName = Literal[
@@ -247,6 +264,71 @@ WebSceneArchetype = Literal[
     "custom",
 ]
 
+# --- V5 Phase 2 Closed Literals & Validators ---
+
+MusicMode = Literal["legacy_crossfade", "vertical_stems"]
+
+ExperimentSourceType = Literal[
+    "deterministic_python_sim",
+    "local_system_benchmark",
+    "llm_as_system_under_test",
+    "llm_simulated_raters",
+]
+
+WorldArchetype = Literal[
+    "cyclic_lifecycle_campus",
+    "layered_elevation_observatory",
+    "constellation_archipelago",
+]
+
+WorldScopeMode = Literal["full_book", "single_chapter"]
+
+SilhouettePoseName = Literal[
+    "curious",
+    "skeptical",
+    "conflicted",
+    "focused",
+    "eureka",
+    "aligned",
+]
+
+WorldDistrictStatus = Literal["completed", "active", "upcoming"]
+
+CriticStage = Literal[
+    "ear_check_3_5",
+    "draft_tier0",
+    "draft_tier1",
+    "draft_tier2_zoom",
+    "final_sanity",
+]
+
+CriticSeverity = Literal["HIGH", "MED", "LOW", "GREAT"]
+
+CriticCategory = Literal[
+    "audio_defect",
+    "script_phrasing",
+    "text_or_typo",
+    "visual_geometry",
+    "visual_sync",
+    "pedagogy_gap",
+    "visual_honesty",
+    "pacing_advisory",
+    "protected_great",
+]
+
+CriticActionability = Literal[
+    "auto_fix_objective",
+    "hitl_cp2_advisory",
+    "protected_keep",
+]
+
+CriticReportStage = Literal["ear_check", "draft_screen", "final_sanity"]
+
+FORBIDDEN_CHAPTER_LABEL_RE = re.compile(
+    r"\b(?:chapter\s*\d+|ch\.?\s*\d+)\b",
+    re.IGNORECASE,
+)
+
 
 # ---------------------------------------------------------------------------
 # Strict Base Model
@@ -284,6 +366,8 @@ class ProjectConfig(StrictModel):
     # --- V5 additions (Seam A — all defaulted for 100% v1.0-v4 compatibility) ---
     web_scene_workers: int = Field(4, ge=1, le=8)
     enable_web_gate_c: bool = True
+    # --- V5 Phase 2 additions (all defaulted for 100% v1.0-v5.1 compatibility) ---
+    music_mode: MusicMode = "legacy_crossfade"
 
 
 class CheckpointState(StrictModel):
@@ -306,9 +390,22 @@ class StageStates(StrictModel):
     prep: StageRecord = Field(default_factory=StageRecord)
     ingestion: StageRecord = Field(default_factory=StageRecord)
     pedagogy_outline: StageRecord = Field(default_factory=StageRecord)
+    experiments: StageRecord = Field(
+        default_factory=StageRecord,
+        validation_alias=AliasChoices("experiments", "stage_2b_experiments"),
+    )
     storyboard: StageRecord = Field(default_factory=StageRecord)
     assembly_draft: StageRecord = Field(default_factory=StageRecord)
     assembly_final: StageRecord = Field(default_factory=StageRecord)
+
+    @property
+    def stage_2b_experiments(self) -> StageRecord:
+        """Compatibility alias for ``experiments`` (Stage 2b Computed-Truth Lab)."""
+        return self.experiments
+
+    @stage_2b_experiments.setter
+    def stage_2b_experiments(self, value: StageRecord) -> None:
+        self.experiments = value
 
 
 class TtsChunkRecord(StrictModel):
@@ -393,6 +490,22 @@ class TelemetrySummary(StrictModel):
     decision_qa_calls: int = 0
     helium_qa_calls: int = 0
     genmedia_actual_usd: float | None = None
+    # --- V5 Phase 2 additions (Stage 2b experiments — all defaulted) ---
+    experiments_api_calls: int = Field(0, ge=0)
+    experiments_estimated_usd: float = Field(
+        0.0,
+        ge=0.0,
+        validation_alias=AliasChoices("experiments_estimated_usd", "experiments_usd"),
+    )
+
+    @property
+    def experiments_usd(self) -> float:
+        """Compatibility alias for ``experiments_estimated_usd``."""
+        return self.experiments_estimated_usd
+
+    @experiments_usd.setter
+    def experiments_usd(self, value: float) -> None:
+        self.experiments_estimated_usd = value
 
 
 class ProjectManifest(StrictModel):
@@ -782,6 +895,118 @@ class CompletedChapterRecord(StrictModel):
     exported_mp4_path: str | None = None
 
 
+def _validate_norm_point(point: tuple[float, float], *, field_name: str) -> tuple[float, float]:
+    cx, cy = point
+    if not (0.0 <= cx <= 1.0 and 0.0 <= cy <= 1.0):
+        raise ValueError(f"{field_name} coordinates must lie in [0.0, 1.0], got {point!r}")
+    return point
+
+
+def _validate_domain_district_text(value: str, *, field_name: str) -> str:
+    if FORBIDDEN_CHAPTER_LABEL_RE.search(value):
+        raise ValueError(
+            f"{field_name} must use domain-level naming without chapter numbers "
+            f"(no 'Chapter N' / 'Ch. N' leaks): got {value!r}"
+        )
+    return value
+
+
+class WorldDistrictRecord(StrictModel):
+    """Domain-named Story World district coordinate & framing record (zero chapter leaks)."""
+
+    district_id: SlugStr
+    label: str = Field(..., min_length=1)
+    stage_tag: str = Field(..., min_length=1)
+    center_norm: tuple[float, float]
+    zoom_scale: float = Field(2.42, ge=1.0, le=2.75)
+    accent_hex: HexColorStr = "#58C4DD"
+    status: WorldDistrictStatus = "upcoming"
+    skyway_waypoints: list[tuple[float, float]] = Field(default_factory=list)
+    chapter_id: SlugStr | None = None  # Internal linkage ONLY (never rendered on screen!)
+
+    @field_validator("label")
+    @classmethod
+    def _check_label_no_chapter_leak(cls, v: str) -> str:
+        return _validate_domain_district_text(v, field_name="label")
+
+    @field_validator("stage_tag")
+    @classmethod
+    def _check_stage_tag_no_chapter_leak(cls, v: str) -> str:
+        return _validate_domain_district_text(v, field_name="stage_tag")
+
+    @field_validator("center_norm")
+    @classmethod
+    def _check_center_norm(cls, v: tuple[float, float]) -> tuple[float, float]:
+        return _validate_norm_point(v, field_name="center_norm")
+
+    @field_validator("skyway_waypoints")
+    @classmethod
+    def _check_skyway_waypoints(cls, v: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        for idx, pt in enumerate(v):
+            _validate_norm_point(pt, field_name=f"skyway_waypoints[{idx}]")
+        return v
+
+
+WorldDistrictSpec = WorldDistrictRecord
+
+
+class RecurringPropRecord(StrictModel):
+    """Stateful diegetic running-case prop persisted across book chapters."""
+
+    prop_id: SlugStr
+    domain_role: str
+    canonical_plate: str  # Relative to book_dir
+    canonical_sha256: Sha256Str | None = None
+    state_plates: dict[str, str] = Field(default_factory=dict)
+    last_interaction_id: str | None = None
+    last_interaction_at: datetime | None = None
+
+
+WorldPropRecord = RecurringPropRecord
+
+
+class DiegeticMotifEntry(StrictModel):
+    color_name: str  # cyan | emerald | amber | coral | teal | purple
+    hex: HexColorStr
+    conceptual_meaning: str
+    diegetic_material: str
+
+
+class WorldBibleRegistry(StrictModel):
+    """Persistent book-wide Story World registry embedded in ``BookMemory``."""
+
+    world_map_4k_path: str | None = None
+    world_archetype: WorldArchetype = "cyclic_lifecycle_campus"
+    scope_mode: WorldScopeMode = "full_book"
+    districts: dict[str, WorldDistrictRecord] = Field(default_factory=dict)
+    silhouette_pose_dir: str | None = None  # "visual_bible/poses"
+    recurring_case_props: dict[str, RecurringPropRecord] = Field(
+        default_factory=dict,
+        validation_alias=AliasChoices("recurring_case_props", "props"),
+    )
+    diegetic_motif_grammar: dict[str, DiegeticMotifEntry] = Field(default_factory=dict)
+    motif_colors: dict[str, HexColorStr] = Field(default_factory=dict)
+
+    @property
+    def props(self) -> dict[str, RecurringPropRecord]:
+        """Compatibility alias for ``recurring_case_props``."""
+        return self.recurring_case_props
+
+    @model_validator(mode="after")
+    def _validate_registry_keys(self) -> WorldBibleRegistry:
+        for key, dist in self.districts.items():
+            if dist.district_id != key:
+                raise ValueError(
+                    f"districts[{key!r}].district_id mismatch: got {dist.district_id!r}"
+                )
+        for key, prop in self.recurring_case_props.items():
+            if prop.prop_id != key:
+                raise ValueError(
+                    f"recurring_case_props[{key!r}].prop_id mismatch: got {prop.prop_id!r}"
+                )
+        return self
+
+
 class BookMemory(StrictModel):
     schema_version: Literal["1.0"] = "1.0"
     book_id: SlugStr
@@ -793,6 +1018,8 @@ class BookMemory(StrictModel):
     global_symbol_color_ledger: dict[str, SymbolLedgerEntry] = Field(default_factory=dict)
     notation_collisions: list[NotationCollision] = Field(default_factory=list)
     completed_chapters: list[CompletedChapterRecord] = Field(default_factory=list)
+    # --- V5 Phase 2 Story World registry (optional, defaulted for backward compat) ---
+    world_bible: WorldBibleRegistry | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -826,6 +1053,8 @@ class AssetSpec(StrictModel):
     expected_routes: list[str] = Field(default_factory=list)
     width_px: int = Field(1200, ge=400, le=1920)
     dpr: int = Field(3, ge=2, le=4)
+    # --- V5 Phase 2 optional data_ref (defaulted for 100% v1.0-v5.1 compat) ---
+    data_ref: str | None = None
 
 
 class SourceGrounding(StrictModel):
@@ -1188,6 +1417,56 @@ class VisualBibleStyleLock(StrictModel):
     )
 
 
+class SilhouettePoseRecord(StrictModel):
+    """Individual tight-alpha-bbox pose cropped from the 6-pose silhouette sheet."""
+
+    pose: SilhouettePoseName
+    path: str  # "visual_bible/poses/pose_1_curious.png"
+    sha256: Sha256Str
+    rim_hex: HexColorStr
+    width_px: int = Field(..., ge=64)
+    height_px: int = Field(..., ge=64)
+    opaque_fraction: float = Field(..., ge=0.02, le=0.92)
+    tight_bbox: NormalizedBox
+
+
+class WorldKitRecord(StrictModel):
+    """Optional Phase 2 Story World kit attached to ``BookVisualBible``.
+
+    Tracked independently via ``world_kit_sha256`` so initializing the Story World
+    never alters ``BookVisualBible.visual_bible_sha256`` or invalidates cached plates.
+    """
+
+    world_archetype: WorldArchetype = "cyclic_lifecycle_campus"
+    scope_mode: WorldScopeMode = "full_book"
+    world_map_4k_path: str | None = None  # "visual_bible/ref_world_map_4k.png"
+    world_map_4k_sha256: Sha256Str | None = None
+    world_map_preview_path: str | None = None  # "visual_bible/ref_world_map_preview_1080p.png"
+    world_map_dimensions: tuple[int, int] | None = None
+    silhouette_sheet_path: str | None = None  # "visual_bible/silhouette_poses_rgba.png"
+    silhouette_sheet_sha256: Sha256Str | None = None
+    silhouette_poses: dict[SilhouettePoseName, SilhouettePoseRecord] = Field(default_factory=dict)
+    districts: list[WorldDistrictRecord] = Field(default_factory=list)
+    book_lut_cube_path: str | None = None  # "visual_bible/book_unifier.cube" (Milestone 2C)
+    book_lut_cube_sha256: Sha256Str | None = None
+    world_kit_sha256: Sha256Str | None = None
+    approved: bool = False
+
+    @model_validator(mode="after")
+    def _validate_world_kit(self) -> WorldKitRecord:
+        for key, pose_rec in self.silhouette_poses.items():
+            if pose_rec.pose != key:
+                raise ValueError(f"silhouette_poses[{key!r}].pose mismatch: got {pose_rec.pose!r}")
+        if self.world_map_dimensions is not None:
+            w, h = self.world_map_dimensions
+            if w <= 0 or h <= 0:
+                raise ValueError(
+                    f"world_map_dimensions must be positive (width, height), "
+                    f"got {self.world_map_dimensions!r}"
+                )
+        return self
+
+
 class BookVisualBible(StrictModel):
     schema_version: Literal["1.0"] = "1.0"
     book_id: SlugStr
@@ -1203,6 +1482,8 @@ class BookVisualBible(StrictModel):
     created_at: datetime
     updated_at: datetime | None = None
     visual_bible_sha256: Sha256Str
+    # --- V5 Phase 2 Story World kit (optional; excluded from visual_bible_sha256) ---
+    world_kit: WorldKitRecord | None = None
 
     @model_validator(mode="after")
     def _validate_four_canonical_plates(self) -> BookVisualBible:
@@ -1239,6 +1520,8 @@ class VideoOverlaySpec(StrictModel):
     fade_out_frames: int = Field(8, ge=0, le=90)
     apply_saturation_grade: bool = False
     strip_audio: bool = True
+    # --- V5 Phase 2 `.cube` 3D LUT unification (default False for backward compat) ---
+    apply_book_lut: bool = False
 
     @model_validator(mode="after")
     def _validate_bounds(self) -> VideoOverlaySpec:
@@ -1272,11 +1555,157 @@ class SfxEvent(StrictModel):
     beat_id: str | None = None
 
 
+class AmbientAudioClip(StrictModel):
+    """Opt-in silent-pocket ambient audio clip (e.g. cold-open Omni native audio sidecar)."""
+
+    asset_id: str = Field(..., pattern=r"^[a-z0-9][a-z0-9_-]{1,48}$")
+    wav_path: str
+    start_frame: int = Field(..., ge=0)
+    end_frame: int = Field(..., gt=0)
+    volume_db: float = Field(0.0, ge=-36.0, le=6.0)
+    beat_id: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_frame_bounds(self) -> AmbientAudioClip:
+        if self.end_frame <= self.start_frame:
+            raise ValueError(
+                f"end_frame ({self.end_frame}) must be > start_frame ({self.start_frame})"
+            )
+        return self
+
+
 class SfxEventManifest(StrictModel):
     schema_version: Literal["1.0"] = "1.0"
     scene_id: SceneIdStr
     fps: int = Field(30, ge=1, le=120)
     events: list[SfxEvent] = Field(default_factory=list)
+    ambient_clips: list[AmbientAudioClip] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# 13. Stage 2b Computed-Truth Lab (`02_pedagogy/experiments/<exp_id>.json`)
+# ---------------------------------------------------------------------------
+
+
+class ExperimentAssertion(StrictModel):
+    """Single deterministic sanity assertion recorded by a Stage 2b experiment."""
+
+    name: str
+    passed: bool
+    expected: str
+    actual: str
+
+
+class ExperimentCostLedger(StrictModel):
+    """API token & USD accounting for a Stage 2b experiment execution."""
+
+    api_calls: int = Field(0, ge=0)
+    models_used: list[str] = Field(default_factory=list)
+    input_tokens: int = Field(0, ge=0)
+    output_tokens: int = Field(0, ge=0)
+    thinking_tokens: int = Field(0, ge=0)
+    estimated_usd: float = Field(0.0, ge=0.0)
+    wall_time_s: float = Field(0.0, ge=0.0)
+
+
+class ExperimentArtifact(StrictModel):
+    """Immutable SHA-256 computed-truth payload produced by Stage 2b ``run_experiments.py``."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    exp_id: SlugStr = Field(
+        ...,
+        validation_alias=AliasChoices("exp_id", "experiment_id"),
+    )
+    title: str
+    hypothesis: str
+    domain: str
+    source_type: ExperimentSourceType
+    epistemic_disclosure_required: bool = False
+    disclosure_note: str | None = None
+    script_path: str  # "02_pedagogy/experiments/<exp_id>.py" or ".../scripts/<exp_id>.py"
+    script_sha256: Sha256Str
+    seed: int | None = None
+    prompts_sha256: Sha256Str | None = None
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    traces: list[dict[str, Any]] = Field(default_factory=list)
+    series: dict[str, list[Any]] = Field(default_factory=dict)
+    summary_tables: list[dict[str, Any]] = Field(default_factory=list)
+    sanity_assertions: list[ExperimentAssertion] = Field(default_factory=list)
+    cost_ledger: ExperimentCostLedger = Field(default_factory=ExperimentCostLedger)
+    created_at: datetime
+    artifact_sha256: Sha256Str  # canonical_sha256 over deterministic content fields
+
+    @property
+    def experiment_id(self) -> str:
+        """Compatibility alias for ``exp_id``."""
+        return self.exp_id
+
+
+class ExperimentRefEntry(StrictModel):
+    """Single frozen experiment dependency recorded by a rendered scene."""
+
+    exp_id: SlugStr
+    artifact_path: str
+    artifact_sha256: Sha256Str
+
+
+class ExperimentRefsManifest(StrictModel):
+    """Scene sidecar (`04_scenes/<scene_id>/experiment_refs.json`) for N4 invalidation."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    scene_id: SceneIdStr
+    experiments: list[ExperimentRefEntry] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# 14. Multimodal Critic Loop (`ear_check_report.json` & `critic_audit_report.json`)
+# ---------------------------------------------------------------------------
+
+
+class CriticFinding(StrictModel):
+    """Single timestamped multimodal critic finding (Stages 3.5, 4.5, 6)."""
+
+    finding_id: str
+    stage: CriticStage
+    severity: CriticSeverity
+    category: CriticCategory
+    start_s: float = Field(..., ge=0.0)
+    end_s: float = Field(..., ge=0.0)
+    scene_id: str | None = None
+    beat_id: str | None = None
+    summary: str
+    evidence: str
+    verified: bool = True
+    suppressed_reason: str | None = None
+    actionability: CriticActionability
+
+    @model_validator(mode="after")
+    def _validate_time_span(self) -> CriticFinding:
+        if self.end_s < self.start_s:
+            raise ValueError(f"end_s ({self.end_s}) must be >= start_s ({self.start_s})")
+        return self
+
+
+class CriticAuditReport(StrictModel):
+    """Structured multimodal critic audit report (Stages 3.5, 4.5, 6)."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    stage: CriticReportStage
+    media_path: str
+    media_sha256: Sha256Str
+    tier0_decisions: dict[str, float] = Field(default_factory=dict)
+    student_quiz_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    student_quiz_gaps: list[str] = Field(default_factory=list)
+    visual_honesty_decorative_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    ast_zoom_windows: list[dict[str, Any]] = Field(default_factory=list)
+    findings: list[CriticFinding] = Field(default_factory=list)
+    cost_usd: float = Field(0.0, ge=0.0)
+    cached_input_tokens: int = Field(0, ge=0)
+    total_input_tokens: int = Field(0, ge=0)
+    wall_time_s: float = Field(0.0, ge=0.0)
+    cp2_digest_path: str | None = None
+    created_at: datetime
 
 
 # ---------------------------------------------------------------------------
@@ -1451,6 +1880,79 @@ def compute_visual_bible_sha256(
     )
 
 
+def compute_world_kit_sha256(
+    world_kit: WorldKitRecord | Mapping[str, Any],
+) -> str:
+    """Canonical content hash of ``WorldKitRecord`` (excludes ``approved`` & ``world_kit_sha256``)."""
+    data = (
+        world_kit.model_dump(mode="json") if isinstance(world_kit, BaseModel) else dict(world_kit)
+    )
+    poses_raw = data.get("silhouette_poses") or {}
+    pose_digests = {
+        str(k): (v.sha256 if isinstance(v, SilhouettePoseRecord) else str(v["sha256"]))
+        for k, v in sorted(poses_raw.items())
+    }
+    return canonical_sha256(
+        {
+            "schema": "world_kit_v1",
+            "world_archetype": data.get("world_archetype", "cyclic_lifecycle_campus"),
+            "scope_mode": data.get("scope_mode", "full_book"),
+            "world_map_4k_sha256": data.get("world_map_4k_sha256"),
+            "world_map_dimensions": data.get("world_map_dimensions"),
+            "silhouette_sheet_sha256": data.get("silhouette_sheet_sha256"),
+            "silhouette_pose_sha256s": pose_digests,
+            "districts": data.get("districts") or [],
+            "book_lut_cube_sha256": data.get("book_lut_cube_sha256"),
+        }
+    )
+
+
+def compute_experiment_artifact_sha256(
+    artifact: ExperimentArtifact | Mapping[str, Any],
+) -> str:
+    """Canonical SHA-256 over deterministic scientific/provenance fields of ``ExperimentArtifact``.
+
+    Excludes volatile runtime metadata (``created_at``, ``cost_ledger``, and ``artifact_sha256``
+    itself) so deterministic re-runs yield identical content hashes while any tampering of
+    metrics, traces, series, parameters, assertions, script SHA, or disclosures invalidates it.
+    """
+    data = artifact.model_dump(mode="json") if isinstance(artifact, BaseModel) else dict(artifact)
+    exp_id = data.get("exp_id", data.get("experiment_id"))
+    assertions_raw = data.get("sanity_assertions") or []
+    assertions_norm = [
+        item.model_dump(mode="json") if isinstance(item, BaseModel) else dict(item)
+        for item in assertions_raw
+    ]
+    return canonical_sha256(
+        {
+            "schema": "experiment_artifact_v1",
+            "schema_version": data.get("schema_version", "1.0"),
+            "exp_id": exp_id,
+            "title": data["title"],
+            "hypothesis": data["hypothesis"],
+            "domain": data["domain"],
+            "source_type": data["source_type"],
+            "epistemic_disclosure_required": bool(data.get("epistemic_disclosure_required", False)),
+            "disclosure_note": data.get("disclosure_note"),
+            "script_path": data["script_path"],
+            "script_sha256": data["script_sha256"],
+            "seed": data.get("seed"),
+            "prompts_sha256": data.get("prompts_sha256"),
+            "parameters": data.get("parameters") or {},
+            "metrics": data.get("metrics") or {},
+            "traces": data.get("traces") or [],
+            "series": data.get("series") or {},
+            "summary_tables": data.get("summary_tables") or [],
+            "sanity_assertions": assertions_norm,
+        }
+    )
+
+
+def verify_experiment_artifact_sha256(artifact: ExperimentArtifact) -> bool:
+    """Return ``True`` iff ``artifact.artifact_sha256`` matches its canonical content digest."""
+    return artifact.artifact_sha256 == compute_experiment_artifact_sha256(artifact)
+
+
 def load_visual_bible(path: str | Path) -> BookVisualBible:
     """Load and strictly validate ``visual_bible.json`` from a file or book directory."""
     target = _resolve_manifest_path(path, "visual_bible.json")
@@ -1520,15 +2022,17 @@ def compute_storyboard_input_hash(
     knowledge_sha256: str,
     outline_sha256: str | None = None,
     book_memory_sha256: str | None = None,
+    experiments_bundle_sha256: str | None = None,
 ) -> str:
     """Node N2 (`storyboard`): canonical hash over knowledge, CP-1 outline, and book memory."""
-    return canonical_sha256(
-        {
-            "knowledge": knowledge_sha256,
-            "outline": outline_sha256,
-            "book_mem": book_memory_sha256,
-        }
-    )
+    payload: dict[str, Any] = {
+        "knowledge": knowledge_sha256,
+        "outline": outline_sha256,
+        "book_mem": book_memory_sha256,
+    }
+    if experiments_bundle_sha256:
+        payload["experiments_bundle"] = experiments_bundle_sha256
+    return canonical_sha256(payload)
 
 
 def compute_audio_manifest_input_hash(
@@ -1611,6 +2115,7 @@ def compute_asset_spec_hash(
     saturation_boost: float | None = None,
     tokens_sha256: str | None = None,
     vendor_sha256: str | None = None,
+    data_ref_sha256: str | None = None,
 ) -> str:
     """Node N3c (`asset(s, a)`): canonical hash over asset spec, template, palette & fonts."""
     data = asset.model_dump(mode="json") if isinstance(asset, BaseModel) else dict(asset)
@@ -1640,6 +2145,8 @@ def compute_asset_spec_hash(
         payload["tokens_sha256"] = tokens_sha256
     if vendor_sha256:
         payload["vendor_sha256"] = vendor_sha256
+    if data_ref_sha256:
+        payload["data_ref_sha256"] = data_ref_sha256
     return canonical_sha256(payload)
 
 
@@ -1672,6 +2179,8 @@ def compute_render_input_hash(
     web_kit_sha256: str | None = None,
     tokens_sha256: str | None = None,
     data_payload_sha256: str | None = None,
+    experiment_refs_sha256: str | None = None,
+    book_lut_sha256: str | None = None,
 ) -> str:
     """Node N4 (`render(s)`): canonical hash over code, audio manifest, assets & render config."""
     if scene_engine is not None and scene_engine not in ("manim", "web"):
@@ -1720,6 +2229,10 @@ def compute_render_input_hash(
         payload["tokens_sha256"] = tokens_sha256
     if data_payload_sha256 is not None:
         payload["data_payload_sha256"] = data_payload_sha256
+    if experiment_refs_sha256:
+        payload["experiment_refs_sha256"] = experiment_refs_sha256
+    if book_lut_sha256:
+        payload["book_lut_sha256"] = book_lut_sha256
     return canonical_sha256(payload)
 
 
@@ -2140,6 +2653,9 @@ SCHEMA_REGISTRY: dict[str, type[StrictModel]] = {
     "visual_bible": BookVisualBible,
     "video_overlays": VideoOverlayManifest,
     "sfx_events": SfxEventManifest,
+    "experiment_artifact": ExperimentArtifact,
+    "experiment_refs": ExperimentRefsManifest,
+    "critic_audit_report": CriticAuditReport,
 }
 
 

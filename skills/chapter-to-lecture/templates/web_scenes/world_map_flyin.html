@@ -1,0 +1,1055 @@
+{% extends "_base_web_scene.html" %}
+{% block archetype %}world_map_flyin{% endblock %}
+{% block uses_webgl %}false{% endblock %}
+
+{% block extra_css %}
+  .wmf-viewport {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    z-index: 2;
+    background: var(--ctl-bg-void, #06090F);
+  }
+
+  #wmf-camera-rig {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1920px;
+    height: 1080px;
+    transform-origin: 0 0;
+    will-change: transform;
+  }
+
+  #scene-root[data-aspect="portrait"] #wmf-camera-rig {
+    width: 1080px;
+    height: 1920px;
+  }
+
+  #wmf-fallback-canvas,
+  #wmf-map-img {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+  }
+
+  #wmf-map-img {
+    display: none;
+  }
+
+  .wmf-vignette {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    pointer-events: none;
+    background: radial-gradient(
+      ellipse 78% 72% at 50% 48%,
+      rgba(6, 9, 15, 0.0) 44%,
+      rgba(3, 5, 9, 0.78) 100%
+    );
+  }
+
+  /* Skyway Bezier & District Beacon Halos strictly UNDER .pin callouts (z-index 10 < 30) */
+  #wmf-skyway-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 10;
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  .ctl-safe-layer {
+    z-index: 20;
+    justify-content: space-between;
+  }
+
+  .wmf-hud-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    width: 100%;
+  }
+
+  .wmf-title-card {
+    max-width: 920px;
+    padding: 16px 24px;
+    border-radius: 14px;
+    background: rgba(11, 15, 23, 0.88);
+    border: 1.5px solid rgba(48, 54, 61, 0.92);
+  }
+
+  .wmf-zoom-card {
+    padding: 14px 22px;
+    border-radius: 14px;
+    background: rgba(13, 17, 23, 0.90);
+    border: 1.5px solid rgba(88, 196, 221, 0.55);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    min-width: 260px;
+  }
+
+  .wmf-zoom-label {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .wmf-zoom-val {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 34px;
+    font-weight: 700;
+    color: var(--ctl-blue, #58C4DD);
+  }
+
+  .wmf-zoom-sub {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-teal, #5CD0B3);
+    text-transform: uppercase;
+  }
+
+  /* District Pins strictly ABOVE skyway SVG layer */
+  #wmf-pins-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    pointer-events: none;
+  }
+
+  .pin.wmf-pin {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 18px;
+    border-radius: 12px;
+    background: rgba(13, 17, 23, 0.94);
+    border: 1.5px solid var(--ctl-card-border, #30363D);
+    box-shadow: 0 8px 24px rgba(3, 5, 9, 0.72);
+    white-space: nowrap;
+    opacity: 0;
+    z-index: 30;
+  }
+
+  .pin.wmf-pin.status-active {
+    background: rgba(19, 25, 36, 0.96);
+    border-width: 2px;
+  }
+
+  .wmf-pin-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .wmf-pin-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .wmf-pin-stage {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .pin.wmf-pin .callout-label {
+    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.18;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .wmf-ctrl-btn {
+    padding: 7px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--ctl-card-border, #30363D);
+    background: var(--ctl-card-bg, #0D1117);
+    color: var(--ctl-text-primary, #F0F6FC);
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    cursor: pointer;
+  }
+
+  .wmf-ctrl-slider {
+    width: 180px;
+    accent-color: var(--ctl-blue, #58C4DD);
+  }
+{% endblock %}
+
+{% block stage_backdrop %}
+  <div class="wmf-viewport" id="wmf-viewport">
+    <div id="wmf-camera-rig">
+      <canvas id="wmf-fallback-canvas" width="1920" height="1080"></canvas>
+      <img id="wmf-map-img" alt="Discipline World Map" />
+    </div>
+  </div>
+  <div class="wmf-vignette" aria-hidden="true"></div>
+  <svg id="wmf-skyway-svg" viewBox="0 0 1920 1080" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <g id="wmf-skyway-paths"></g>
+    <g id="wmf-beacon-halos"></g>
+    <g id="wmf-leader-ticks"></g>
+    <g id="wmf-packets-layer"></g>
+  </svg>
+{% endblock %}
+
+{% block content %}
+  <div class="wmf-hud-top">
+    <div class="wmf-title-card" id="wmf-hud-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
+      <div class="ctl-kicker" id="wmf-kicker">
+        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('compass'), color=spec.accent_hex | default('#58C4DD'), size=22) }}{% endif %}
+        <span id="wmf-kicker-text">{{ spec.kicker | default('DISCIPLINE WORLD MAP') }}</span>
+      </div>
+      <h1 class="ctl-title" id="wmf-title">{{ spec.title | default('Lifecycle Architecture Overview') }}</h1>
+    </div>
+
+    <div class="wmf-zoom-card" id="wmf-zoom-card" data-hud="true" data-no-overlap="true" data-anchor="zoom_telemetry">
+      <span class="wmf-zoom-label" id="wmf-zoom-label">{{ spec.zoom_label | default('OPTICAL ZOOM') }}</span>
+      <span class="wmf-zoom-val" id="wmf-zoom-val">1.00×</span>
+      <span class="wmf-zoom-sub" id="wmf-focus-name">OVERVIEW</span>
+    </div>
+  </div>
+
+  <div class="ctl-interactive-bar" id="wmf-interactive-bar"></div>
+{% endblock %}
+
+{% block stage_overlay %}
+  <div id="wmf-pins-layer"></div>
+{% endblock %}
+
+{% block scene_script %}
+<script>
+  (function () {
+    var ctl = window.ctl || window.WebLectureKit;
+    var cfg = window.__ctlSceneData();
+    var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 6.0);
+    var SVG_NS = 'http://www.w3.org/2000/svg';
+
+    var rootEl = document.getElementById('scene-root');
+    var isPortrait = rootEl && rootEl.getAttribute('data-aspect') === 'portrait';
+    var STAGE_W = isPortrait ? 1080 : 1920;
+    var STAGE_H = isPortrait ? 1920 : 1080;
+    var SAFE_BOTTOM = isPortrait ? 1580 : 916;
+
+    var cameraRig = document.getElementById('wmf-camera-rig');
+    var fallbackCanvas = document.getElementById('wmf-fallback-canvas');
+    var mapImg = document.getElementById('wmf-map-img');
+    var skywaySvg = document.getElementById('wmf-skyway-svg');
+    var skywayPathsG = document.getElementById('wmf-skyway-paths');
+    var beaconHalosG = document.getElementById('wmf-beacon-halos');
+    var leaderTicksG = document.getElementById('wmf-leader-ticks');
+    var packetsLayerG = document.getElementById('wmf-packets-layer');
+    var pinsLayerEl = document.getElementById('wmf-pins-layer');
+    var hudHeaderEl = document.getElementById('wmf-hud-header');
+    var zoomCardEl = document.getElementById('wmf-zoom-card');
+    var titleEl = document.getElementById('wmf-title');
+    var kickerTextEl = document.getElementById('wmf-kicker-text');
+    var zoomValEl = document.getElementById('wmf-zoom-val');
+    var focusNameEl = document.getElementById('wmf-focus-name');
+
+    skywaySvg.setAttribute('viewBox', '0 0 ' + STAGE_W + ' ' + STAGE_H);
+    fallbackCanvas.width = STAGE_W;
+    fallbackCanvas.height = STAGE_H;
+
+    if (cfg.title && titleEl) titleEl.textContent = String(cfg.title);
+    if (cfg.kicker && kickerTextEl) kickerTextEl.textContent = String(cfg.kicker);
+
+    var paletteCycle = [
+      ctl.color('TEAL', '#5CD0B3'),
+      ctl.color('BLUE', '#58C4DD'),
+      ctl.color('GREEN', '#83C167'),
+      ctl.color('GOLD', '#F0AC5F'),
+      ctl.color('PURPLE', '#9A72AC'),
+    ];
+
+    // Normalize districts from dict (BookMemory.world_bible.districts) or array
+    var defaultDistricts = [
+      {
+        district_id: 'governance_gate',
+        label: 'Governance Gate',
+        stage_tag: 'STAGE 1 · SCOPING',
+        center_norm: [0.22, 0.64],
+        zoom_scale: 2.35,
+        accent_hex: '#5CD0B3',
+        status: 'completed',
+      },
+      {
+        district_id: 'alignment_plaza',
+        label: 'Alignment Plaza',
+        stage_tag: 'STAGE 2 · CALIBRATION',
+        center_norm: [0.46, 0.44],
+        zoom_scale: 2.42,
+        accent_hex: '#58C4DD',
+        status: 'active',
+      },
+      {
+        district_id: 'measure_foundry',
+        label: 'Measure Foundry',
+        stage_tag: 'STAGE 3 · AUTOMATION',
+        center_norm: [0.74, 0.56],
+        zoom_scale: 2.42,
+        accent_hex: '#83C167',
+        status: 'upcoming',
+      },
+      {
+        district_id: 'synthesis_spire',
+        label: 'Synthesis Spire',
+        stage_tag: 'STAGE 4 · PRODUCTION',
+        center_norm: [0.60, 0.28],
+        zoom_scale: 2.38,
+        accent_hex: '#F0AC5F',
+        status: 'upcoming',
+      },
+    ];
+
+    function _normalizeDistricts(raw) {
+      var arr = [];
+      if (Array.isArray(raw) && raw.length > 0) {
+        arr = raw;
+      } else if (raw && typeof raw === 'object') {
+        var keys = Object.keys(raw);
+        for (var i = 0; i < keys.length; i++) {
+          var rec = raw[keys[i]];
+          if (rec && typeof rec === 'object') {
+            var copy = {};
+            var rk = Object.keys(rec);
+            for (var j = 0; j < rk.length; j++) copy[rk[j]] = rec[rk[j]];
+            if (!copy.district_id) copy.district_id = keys[i];
+            arr.push(copy);
+          }
+        }
+      }
+      if (arr.length === 0) arr = defaultDistricts;
+      return arr.map(function (d, idx) {
+        var cn = Array.isArray(d.center_norm) && d.center_norm.length >= 2
+          ? [ctl.clamp(Number(d.center_norm[0]), 0.08, 0.92), ctl.clamp(Number(d.center_norm[1]), 0.14, 0.86)]
+          : [0.22 + (idx % 3) * 0.26, 0.36 + Math.floor(idx / 3) * 0.26];
+        var z = ctl.clamp(Number(d.zoom_scale != null ? d.zoom_scale : 2.42), 1.0, 2.75);
+        return {
+          district_id: String(d.district_id || d.id || ('district_' + idx)),
+          label: String(d.label || ('District ' + (idx + 1))),
+          stage_tag: String(d.stage_tag || ('ZONE ' + (idx + 1))),
+          center_norm: cn,
+          zoom_scale: z,
+          accent_hex: String(d.accent_hex || d.color || paletteCycle[idx % paletteCycle.length]),
+          status: String(d.status || (idx === 1 ? 'active' : idx === 0 ? 'completed' : 'upcoming')).toLowerCase(),
+          skyway_waypoints: Array.isArray(d.skyway_waypoints) ? d.skyway_waypoints : [],
+        };
+      });
+    }
+
+    var districts = _normalizeDistricts(cfg.districts);
+    var directionMode = String(cfg.direction || 'zoom_in').toLowerCase();
+    var routeMode = String(cfg.route_mode || 'district_beacons').toLowerCase();
+
+    function _findActiveIndex(targetId) {
+      if (targetId) {
+        for (var i = 0; i < districts.length; i++) {
+          if (districts[i].district_id === targetId) return i;
+        }
+      }
+      for (var j = 0; j < districts.length; j++) {
+        if (districts[j].status === 'active') return j;
+      }
+      return Math.min(1, districts.length - 1);
+    }
+
+    var activeDistrictIdx = _findActiveIndex(cfg.focus_district_id || cfg.target_district_id || null);
+
+    // Deterministic Obsidian Isometric Vector Fallback Map (zero external assets required)
+    function _drawObsidianFallbackMap() {
+      var c = fallbackCanvas.getContext('2d', { alpha: false });
+      var W = fallbackCanvas.width;
+      var H = fallbackCanvas.height;
+
+      var grad = c.createRadialGradient(W * 0.5, H * 0.46, 40, W * 0.5, H * 0.5, Math.max(W, H) * 0.68);
+      grad.addColorStop(0, '#0B111C');
+      grad.addColorStop(0.58, '#06090F');
+      grad.addColorStop(1, '#030509');
+      c.fillStyle = grad;
+      c.fillRect(0, 0, W, H);
+
+      // Subtle 30-degree isometric campus blueprint grid
+      c.strokeStyle = 'rgba(48, 54, 61, 0.34)';
+      c.lineWidth = 1;
+      var step = 64;
+      for (var x = -H; x < W + H; x += step) {
+        c.beginPath();
+        c.moveTo(x, 0);
+        c.lineTo(x + H * 1.732, H);
+        c.stroke();
+        c.beginPath();
+        c.moveTo(x, H);
+        c.lineTo(x + H * 1.732, 0);
+        c.stroke();
+      }
+
+      // Deterministic obsidian campus topography contours & isometric architectural plinths
+      var rng = ctl.mulberry32(42);
+      for (var ri = 0; ri < 3; ri++) {
+        c.beginPath();
+        c.ellipse(W * 0.5, H * 0.52, W * (0.20 + ri * 0.12), H * (0.16 + ri * 0.11), 0, 0, Math.PI * 2);
+        c.strokeStyle = 'rgba(88, 196, 221, 0.08)';
+        c.lineWidth = 1.5;
+        c.stroke();
+      }
+
+      for (var di = 0; di < districts.length; di++) {
+        var d = districts[di];
+        var cx = d.center_norm[0] * W;
+        var cy = d.center_norm[1] * H;
+        var rx = 128;
+        var ry = 68;
+
+        // Ambient district glow
+        var dGlow = c.createRadialGradient(cx, cy, 8, cx, cy, rx * 1.5);
+        dGlow.addColorStop(0, d.accent_hex);
+        dGlow.addColorStop(1, 'rgba(6, 9, 15, 0.0)');
+        c.save();
+        c.globalAlpha = d.status === 'active' ? 0.22 : 0.11;
+        c.fillStyle = dGlow;
+        c.beginPath();
+        c.ellipse(cx, cy, rx * 1.5, ry * 1.5, 0, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+
+        // Isometric hexagonal obsidian platform
+        c.beginPath();
+        for (var k = 0; k < 6; k++) {
+          var ang = (k / 6) * Math.PI * 2;
+          var px = cx + Math.cos(ang) * rx;
+          var py = cy + Math.sin(ang) * ry;
+          if (k === 0) c.moveTo(px, py);
+          else c.lineTo(px, py);
+        }
+        c.closePath();
+        c.fillStyle = '#0D1117';
+        c.fill();
+        c.lineWidth = 2;
+        c.strokeStyle = d.accent_hex;
+        c.stroke();
+
+        // Inner elevated plinth & minimalist obsidian towers
+        var towerCount = 3;
+        for (var ti = 0; ti < towerCount; ti++) {
+          var ox = (ti - 1) * 34 + (rng() - 0.5) * 10;
+          var oy = (ti === 1 ? -10 : 8) + (rng() - 0.5) * 8;
+          var tw = ti === 1 ? 34 : 24;
+          var th = ti === 1 ? 56 : 34;
+          var bx = cx + ox;
+          var by = cy + oy;
+
+          // Left face
+          c.fillStyle = '#131924';
+          c.beginPath();
+          c.moveTo(bx, by);
+          c.lineTo(bx - tw, by - tw * 0.5);
+          c.lineTo(bx - tw, by - tw * 0.5 - th);
+          c.lineTo(bx, by - th);
+          c.closePath();
+          c.fill();
+
+          // Right face
+          c.fillStyle = '#0B0F17';
+          c.beginPath();
+          c.moveTo(bx, by);
+          c.lineTo(bx + tw, by - tw * 0.5);
+          c.lineTo(bx + tw, by - tw * 0.5 - th);
+          c.lineTo(bx, by - th);
+          c.closePath();
+          c.fill();
+
+          // Top diamond face with accent rim
+          c.fillStyle = '#161B22';
+          c.beginPath();
+          c.moveTo(bx, by - th);
+          c.lineTo(bx - tw, by - tw * 0.5 - th);
+          c.lineTo(bx, by - tw - th);
+          c.lineTo(bx + tw, by - tw * 0.5 - th);
+          c.closePath();
+          c.fill();
+          c.strokeStyle = d.accent_hex;
+          c.lineWidth = 1.6;
+          c.stroke();
+        }
+      }
+    }
+
+    _drawObsidianFallbackMap();
+
+    // Optional external 4K map URL served via https://ctl.local/** (with deterministic fallback)
+    var mapUrl = String(cfg.map_url || cfg.world_map_4k_url || '').trim();
+    var mapLoaded = false;
+    var mapReadyPromise = Promise.resolve(true);
+
+    if (mapUrl) {
+      mapReadyPromise = new Promise(function (resolve) {
+        mapImg.onload = function () {
+          mapLoaded = true;
+          mapImg.style.display = 'block';
+          fallbackCanvas.style.display = 'none';
+          resolve(true);
+        };
+        mapImg.onerror = function () {
+          mapLoaded = false;
+          mapImg.style.display = 'none';
+          fallbackCanvas.style.display = 'block';
+          resolve(false);
+        };
+        mapImg.src = mapUrl;
+        if (mapImg.complete && mapImg.naturalWidth > 0) {
+          mapLoaded = true;
+          mapImg.style.display = 'block';
+          fallbackCanvas.style.display = 'none';
+          resolve(true);
+        }
+      });
+    }
+
+    // Build DOM .pin callouts strictly inside #wmf-pins-layer (z-index: 30)
+    var pinNodes = [];
+    for (var pi = 0; pi < districts.length; pi++) {
+      var dist = districts[pi];
+      var pinEl = document.createElement('div');
+      pinEl.className = 'pin wmf-pin status-' + dist.status;
+      pinEl.setAttribute('data-no-overlap', 'true');
+      pinEl.setAttribute('data-callout', 'true');
+      pinEl.setAttribute('data-anchor', 'pin_' + dist.district_id);
+      pinEl.style.borderColor = dist.accent_hex;
+
+      var dot = document.createElement('span');
+      dot.className = 'wmf-pin-dot';
+      dot.style.background = dist.accent_hex;
+      pinEl.appendChild(dot);
+
+      var txtWrap = document.createElement('div');
+      txtWrap.className = 'wmf-pin-text';
+      var stg = document.createElement('span');
+      stg.className = 'wmf-pin-stage';
+      stg.textContent = dist.stage_tag;
+      var lbl = document.createElement('span');
+      lbl.className = 'callout-label';
+      lbl.textContent = dist.label;
+      txtWrap.appendChild(stg);
+      txtWrap.appendChild(lbl);
+      pinEl.appendChild(txtWrap);
+
+      pinsLayerEl.appendChild(pinEl);
+      pinNodes.push({
+        district: dist,
+        index: pi,
+        el: pinEl,
+      });
+    }
+
+    function _cubicPoint(p0, c1, c2, p1, u) {
+      var m = 1 - u;
+      return {
+        x: m * m * m * p0.x + 3 * m * m * u * c1.x + 3 * m * u * u * c2.x + u * u * u * p1.x,
+        y: m * m * m * p0.y + 3 * m * m * u * c1.y + 3 * m * u * u * c2.y + u * u * u * p1.y,
+      };
+    }
+
+    // Build smooth cubic-bezier skyway segments in screen coordinates (NEVER jagged straight polylines!)
+    function _buildSkywaySegments(screenAnchors) {
+      var segs = [];
+      for (var i = 0; i < screenAnchors.length - 1; i++) {
+        var a = screenAnchors[i];
+        var b = screenAnchors[i + 1];
+        var dx = b.x - a.x;
+        var dy = b.y - a.y;
+        var distLen = Math.hypot(dx, dy);
+        if (distLen < 4) continue;
+        // Perpendicular gentle bow so curve arcs gracefully around campus core
+        var nx = -dy / distLen;
+        var ny = dx / distLen;
+        var bowSign = i % 2 === 0 ? 1 : -1;
+        var bow = Math.min(110, distLen * 0.22) * bowSign;
+
+        var c1 = { x: a.x + dx * 0.32 + nx * bow, y: a.y + dy * 0.32 + ny * bow };
+        var c2 = { x: a.x + dx * 0.68 + nx * bow, y: a.y + dy * 0.68 + ny * bow };
+
+        // Honor explicit district skyway_waypoints when present
+        var wps = districts[i].skyway_waypoints;
+        if (Array.isArray(wps) && wps.length >= 2) {
+          c1 = {
+            x: screenAnchors._tx + Number(wps[0][0]) * STAGE_W * screenAnchors._scale,
+            y: screenAnchors._ty + Number(wps[0][1]) * STAGE_H * screenAnchors._scale,
+          };
+          var wp2 = wps[wps.length - 1];
+          c2 = {
+            x: screenAnchors._tx + Number(wp2[0]) * STAGE_W * screenAnchors._scale,
+            y: screenAnchors._ty + Number(wp2[1]) * STAGE_H * screenAnchors._scale,
+          };
+        }
+
+        var dStr =
+          'M ' + a.x.toFixed(1) + ' ' + a.y.toFixed(1) +
+          ' C ' + c1.x.toFixed(1) + ' ' + c1.y.toFixed(1) +
+          ', ' + c2.x.toFixed(1) + ' ' + c2.y.toFixed(1) +
+          ', ' + b.x.toFixed(1) + ' ' + b.y.toFixed(1);
+
+        var samples = [];
+        for (var k = 1; k <= 20; k++) {
+          samples.push(_cubicPoint(a, c1, c2, b, k / 21));
+        }
+
+        segs.push({
+          fromIdx: i,
+          toIdx: i + 1,
+          p0: a,
+          c1: c1,
+          c2: c2,
+          p1: b,
+          d: dStr,
+          samples: samples,
+          color: districts[i + 1].accent_hex,
+        });
+      }
+      return segs;
+    }
+
+    function _boxesOverlap(a, b, pad) {
+      var p = pad || 0;
+      return !(
+        a.x + a.w + p <= b.x ||
+        b.x + b.w + p <= a.x ||
+        a.y + a.h + p <= b.y ||
+        b.y + b.h + p <= a.y
+      );
+    }
+
+    function _pointInBox(pt, box, pad) {
+      var p = pad || 0;
+      return (
+        pt.x >= box.x - p &&
+        pt.x <= box.x + box.w + p &&
+        pt.y >= box.y - p &&
+        pt.y <= box.y + box.h + p
+      );
+    }
+
+    ctl.sfx('whoosh_in', 0.05, -2.0);
+    ctl.sfx('pop_reveal', DURATION * 0.32, -2.5);
+
+    var activeFocusState = activeDistrictIdx;
+    var activeRouteState = routeMode;
+    var activeZoomOverride = null;
+
+    function renderState(_containerEl, state, _tokens) {
+      var focusIdx = state.focusIndex != null ? ctl.clamp(Math.trunc(Number(state.focusIndex)), 0, districts.length - 1) : activeFocusState;
+      var zoomProgress = ctl.clamp01(Number(state.zoomProgress != null ? state.zoomProgress : 0));
+      var pulsePhase = Number(state.pulsePhase != null ? state.pulsePhase : 0);
+      var rMode = String(state.routeMode || activeRouteState || 'district_beacons').toLowerCase();
+      var dir = String(state.direction || directionMode || 'zoom_in').toLowerCase();
+
+      activeFocusState = focusIdx;
+      activeRouteState = rMode;
+
+      var targetDist = districts[focusIdx];
+      var maxZoom = ctl.clamp(
+        Number(state.maxZoom != null ? state.maxZoom : cfg.zoom_scale != null ? cfg.zoom_scale : targetDist.zoom_scale),
+        1.0,
+        2.75
+      );
+      var scale = state.scaleOverride != null
+        ? ctl.clamp(Number(state.scaleOverride), 1.0, 2.75)
+        : ctl.lerp(1.0, maxZoom, zoomProgress);
+
+      // Keep active district smoothly approaching optical hero center while clamping viewport edges
+      var focusPxX = targetDist.center_norm[0] * STAGE_W;
+      var focusPxY = targetDist.center_norm[1] * STAGE_H;
+      var idealTx = STAGE_W * 0.50 - focusPxX * scale;
+      var idealTy = STAGE_H * 0.50 - focusPxY * scale;
+      var tx = ctl.clamp(idealTx, STAGE_W * (1 - scale), 0);
+      var ty = ctl.clamp(idealTy, STAGE_H * (1 - scale), 0);
+
+      cameraRig.style.transform =
+        'translate3d(' + tx.toFixed(2) + 'px, ' + ty.toFixed(2) + 'px, 0) scale(' + scale.toFixed(5) + ')';
+
+      zoomValEl.textContent = scale.toFixed(2) + '×';
+      focusNameEl.textContent = scale > 1.25 ? targetDist.label.toUpperCase() : 'WORLD OVERVIEW';
+
+      // Project all district centers to screen space
+      var screenAnchors = [];
+      screenAnchors._tx = tx;
+      screenAnchors._ty = ty;
+      screenAnchors._scale = scale;
+      for (var i = 0; i < districts.length; i++) {
+        screenAnchors.push({
+          x: tx + districts[i].center_norm[0] * STAGE_W * scale,
+          y: ty + districts[i].center_norm[1] * STAGE_H * scale,
+        });
+      }
+
+      // 1. Render smooth cubic-bezier skyways (strictly in #wmf-skyway-svg at z-index: 10)
+      skywayPathsG.innerHTML = '';
+      beaconHalosG.innerHTML = '';
+      leaderTicksG.innerHTML = '';
+      packetsLayerG.innerHTML = '';
+
+      var skywaySegs = _buildSkywaySegments(screenAnchors);
+      var showSkyway = rMode === 'skyway_bezier' || dir === 'zoom_out';
+      var activeCurveSamples = [];
+
+      if (showSkyway) {
+        for (var si = 0; si < skywaySegs.length; si++) {
+          var seg = skywaySegs[si];
+          // Soft glow halo underlay
+          var glowPath = document.createElementNS(SVG_NS, 'path');
+          glowPath.setAttribute('d', seg.d);
+          glowPath.setAttribute('fill', 'none');
+          glowPath.setAttribute('stroke', seg.color);
+          glowPath.setAttribute('stroke-width', '8');
+          glowPath.setAttribute('stroke-opacity', '0.18');
+          glowPath.setAttribute('stroke-linecap', 'round');
+          skywayPathsG.appendChild(glowPath);
+
+          // Crisp cubic-bezier skyway track
+          var trackPath = document.createElementNS(SVG_NS, 'path');
+          trackPath.setAttribute('d', seg.d);
+          trackPath.setAttribute('fill', 'none');
+          trackPath.setAttribute('stroke', seg.color);
+          trackPath.setAttribute('stroke-width', '3');
+          trackPath.setAttribute('stroke-opacity', '0.78');
+          trackPath.setAttribute('stroke-dasharray', '10 8');
+          trackPath.setAttribute('stroke-linecap', 'round');
+          skywayPathsG.appendChild(trackPath);
+
+          for (var sp = 0; sp < seg.samples.length; sp++) {
+            activeCurveSamples.push(seg.samples[sp]);
+          }
+        }
+
+        // Animated luminous packets gliding along active -> next skyway segment
+        var packetSeg = skywaySegs[Math.min(focusIdx, Math.max(0, skywaySegs.length - 1))];
+        if (packetSeg) {
+          for (var pk = 0; pk < 3; pk++) {
+            var pu = (pulsePhase * 0.45 + pk * 0.28) % 1.0;
+            var ppt = _cubicPoint(packetSeg.p0, packetSeg.c1, packetSeg.c2, packetSeg.p1, pu);
+            var pkt = document.createElementNS(SVG_NS, 'circle');
+            pkt.setAttribute('cx', ppt.x.toFixed(1));
+            pkt.setAttribute('cy', ppt.y.toFixed(1));
+            pkt.setAttribute('r', '7');
+            pkt.setAttribute('fill', '#83C167');
+            pkt.setAttribute('stroke', '#F0F6FC');
+            pkt.setAttribute('stroke-width', '2');
+            packetsLayerG.appendChild(pkt);
+          }
+        }
+      }
+
+      // 2. Render sequential pulsing isometric elliptical district beacons
+      for (var bi = 0; bi < districts.length; bi++) {
+        var anchor = screenAnchors[bi];
+        if (anchor.x < -80 || anchor.x > STAGE_W + 80 || anchor.y < -80 || anchor.y > STAGE_H + 80) {
+          continue;
+        }
+        var dInfo = districts[bi];
+        var isFocus = bi === focusIdx;
+        var pulse = 0.5 + 0.5 * Math.sin(pulsePhase * Math.PI * 2 - bi * 0.85);
+        var haloRx = (isFocus ? 64 : 42) + pulse * (isFocus ? 18 : 10);
+        var haloRy = haloRx * 0.52;
+
+        var outerHalo = document.createElementNS(SVG_NS, 'ellipse');
+        outerHalo.setAttribute('cx', anchor.x.toFixed(1));
+        outerHalo.setAttribute('cy', anchor.y.toFixed(1));
+        outerHalo.setAttribute('rx', haloRx.toFixed(1));
+        outerHalo.setAttribute('ry', haloRy.toFixed(1));
+        outerHalo.setAttribute('fill', dInfo.accent_hex);
+        outerHalo.setAttribute('fill-opacity', (isFocus ? 0.16 : 0.08).toFixed(3));
+        outerHalo.setAttribute('stroke', dInfo.accent_hex);
+        outerHalo.setAttribute('stroke-width', isFocus ? '2.5' : '1.6');
+        outerHalo.setAttribute('stroke-opacity', (0.35 + 0.55 * (1 - pulse)).toFixed(3));
+        beaconHalosG.appendChild(outerHalo);
+
+        var coreDot = document.createElementNS(SVG_NS, 'circle');
+        coreDot.setAttribute('cx', anchor.x.toFixed(1));
+        coreDot.setAttribute('cy', anchor.y.toFixed(1));
+        coreDot.setAttribute('r', isFocus ? '8' : '6');
+        coreDot.setAttribute('fill', dInfo.accent_hex);
+        coreDot.setAttribute('stroke', '#06090F');
+        coreDot.setAttribute('stroke-width', '2.5');
+        beaconHalosG.appendChild(coreDot);
+      }
+
+      // 3. Deterministic Non-Overlapping Pin Placement (avoiding HUD, sibling pins, skyway curves, caption zone)
+      var hudLeftW = (hudHeaderEl && hudHeaderEl.offsetWidth) || 740;
+      var hudLeftH = (hudHeaderEl && hudHeaderEl.offsetHeight) || 126;
+      var hudRightW = (zoomCardEl && zoomCardEl.offsetWidth) || 280;
+      var hudRightH = (zoomCardEl && zoomCardEl.offsetHeight) || 136;
+      var hudBottomLimit = Math.max(61 + hudLeftH, 61 + hudRightH) + 18;
+
+      var placedBoxes = [
+        { x: 52, y: 44, w: hudLeftW + 34, h: hudLeftH + 34 },
+        { x: STAGE_W - hudRightW - 86, y: 44, w: hudRightW + 36, h: hudRightH + 34 },
+      ];
+
+      // Order pins so active focus district claims placement priority first
+      var order = [focusIdx];
+      for (var oi = 0; oi < pinNodes.length; oi++) {
+        if (oi !== focusIdx) order.push(oi);
+      }
+
+      var visiblePinCount = 0;
+      var pinCurveCollisions = 0;
+      var revealProgress = ctl.clamp01(Number(state.pinReveal != null ? state.pinReveal : 1));
+
+      for (var idxPos = 0; idxPos < order.length; idxPos++) {
+        var pIdx = order[idxPos];
+        var pNode = pinNodes[pIdx];
+        var pAnchor = screenAnchors[pIdx];
+        var pEl = pNode.el;
+
+        var inView =
+          pAnchor.x >= 56 &&
+          pAnchor.x <= STAGE_W - 56 &&
+          pAnchor.y >= 160 &&
+          pAnchor.y <= SAFE_BOTTOM;
+
+        // During deep zoom focus, cleanly hide far-off sibling pins
+        var pVis = inView ? revealProgress : 0;
+        if (!inView || pVis <= 0.05) {
+          pEl.style.opacity = '0';
+          pEl.style.visibility = 'hidden';
+          continue;
+        }
+
+        var pinW = pEl.offsetWidth || 280;
+        var pinH = pEl.offsetHeight || 74;
+
+        // Deterministic candidate ring around (pAnchor.x, pAnchor.y)
+        var candidates = [
+          { dx: -pinW * 0.5, dy: -(pinH + 34) },
+          { dx: -pinW * 0.5, dy: 34 },
+          { dx: 34, dy: -(pinH + 22) },
+          { dx: -(pinW + 34), dy: -(pinH + 22) },
+          { dx: 34, dy: 24 },
+          { dx: -(pinW + 34), dy: 24 },
+          { dx: -pinW * 0.5, dy: -(pinH + 108) },
+          { dx: -pinW * 0.5, dy: 108 },
+          { dx: 120, dy: -pinH * 0.5 },
+          { dx: -(pinW + 120), dy: -pinH * 0.5 },
+          { dx: -pinW * 0.5, dy: -(pinH + 186) },
+          { dx: -pinW * 0.5, dy: 186 },
+        ];
+
+        var bestBox = null;
+        var bestScore = Infinity;
+
+        for (var ci = 0; ci < candidates.length; ci++) {
+          var cand = candidates[ci];
+          var cx = ctl.clamp(pAnchor.x + cand.dx, 74, STAGE_W - 74 - pinW);
+          var cy = ctl.clamp(pAnchor.y + cand.dy, hudBottomLimit, SAFE_BOTTOM - pinH);
+          var box = { x: cx, y: cy, w: pinW, h: pinH };
+
+          var blocked = false;
+          for (var pb = 0; pb < placedBoxes.length; pb++) {
+            if (_boxesOverlap(box, placedBoxes[pb], 16)) {
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) continue;
+
+          // Strongly penalize any skyway bezier curve point intersecting the pin label box
+          var curveHits = 0;
+          for (var cs = 0; cs < activeCurveSamples.length; cs++) {
+            if (_pointInBox(activeCurveSamples[cs], box, 16)) {
+              curveHits += 1;
+            }
+          }
+          var distCost = Math.hypot(cx + pinW * 0.5 - pAnchor.x, cy + pinH * 0.5 - pAnchor.y);
+          var score = curveHits * 10000 + distCost;
+          if (score < bestScore) {
+            bestScore = score;
+            bestBox = box;
+          }
+        }
+
+        if (!bestBox) {
+          pEl.style.opacity = '0';
+          pEl.style.visibility = 'hidden';
+          continue;
+        }
+
+        // Count if any skyway point still touched final box
+        for (var ch = 0; ch < activeCurveSamples.length; ch++) {
+          if (_pointInBox(activeCurveSamples[ch], bestBox, 4)) {
+            pinCurveCollisions += 1;
+            break;
+          }
+        }
+
+        placedBoxes.push(bestBox);
+        visiblePinCount += 1;
+        pEl.style.visibility = 'visible';
+        pEl.style.opacity = String(pVis.toFixed(4));
+        pEl.style.transform = 'translate3d(' + bestBox.x.toFixed(1) + 'px, ' + bestBox.y.toFixed(1) + 'px, 0)';
+
+        // Draw crisp leader tick strictly underneath pin (z-index: 10)
+        var attachX = ctl.clamp(pAnchor.x, bestBox.x + 18, bestBox.x + bestBox.w - 18);
+        var attachY = bestBox.y + bestBox.h < pAnchor.y ? bestBox.y + bestBox.h : bestBox.y;
+        var tick = document.createElementNS(SVG_NS, 'line');
+        tick.setAttribute('x1', pAnchor.x.toFixed(1));
+        tick.setAttribute('y1', pAnchor.y.toFixed(1));
+        tick.setAttribute('x2', attachX.toFixed(1));
+        tick.setAttribute('y2', attachY.toFixed(1));
+        tick.setAttribute('stroke', pNode.district.accent_hex);
+        tick.setAttribute('stroke-width', '2');
+        tick.setAttribute('stroke-opacity', '0.72');
+        tick.setAttribute('stroke-dasharray', '4 4');
+        leaderTicksG.appendChild(tick);
+      }
+
+      window.__ctlMapState = {
+        scale: Number(scale.toFixed(4)),
+        tx: Number(tx.toFixed(2)),
+        ty: Number(ty.toFixed(2)),
+        direction: dir,
+        routeMode: rMode,
+        activeDistrictId: targetDist.district_id,
+        mapLoaded: mapLoaded,
+        visiblePins: visiblePinCount,
+        skywayPathCount: skywayPathsG.querySelectorAll('path').length,
+        polylineCount: skywaySvg.querySelectorAll('polyline').length,
+        pinCurveCollisions: pinCurveCollisions,
+      };
+      return true;
+    }
+
+    async function setTime(tSeconds, _data, _anchors) {
+      await mapReadyPromise;
+      var t = ctl.clamp(Number(tSeconds) || 0, 0, DURATION);
+      var rawU = ctl.progress(t, DURATION * 0.12, DURATION * 0.86, 'in_out_cubic');
+      var zProg = directionMode === 'zoom_out' ? 1.0 - rawU : rawU;
+      var revealP = ctl.progress(t, 0.0, Math.min(0.45, DURATION * 0.20), 'out_cubic');
+      return renderState(
+        rootEl,
+        {
+          focusIndex: activeDistrictIdx,
+          zoomProgress: zProg,
+          pulsePhase: t / Math.max(1.5, DURATION * 0.5),
+          pinReveal: Math.max(0.85, revealP),
+          routeMode: routeMode,
+          direction: directionMode,
+          scaleOverride: activeZoomOverride,
+        },
+        ctl.tokens()
+      );
+    }
+
+    function mountInteractive(containerEl, _opts) {
+      var host = containerEl || document.getElementById('wmf-interactive-bar');
+      if (!host) return;
+      host.innerHTML = '';
+
+      for (var i = 0; i < districts.length; i++) {
+        (function (dIdx, dLabel) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'wmf-ctrl-btn';
+          btn.textContent = dLabel;
+          btn.addEventListener('click', function () {
+            renderState(
+              rootEl,
+              {
+                focusIndex: dIdx,
+                zoomProgress: 1.0,
+                pulsePhase: 0.5,
+                pinReveal: 1.0,
+                routeMode: activeRouteState,
+              },
+              ctl.tokens()
+            );
+          });
+          host.appendChild(btn);
+        })(i, districts[i].label);
+      }
+
+      var slider = document.createElement('input');
+      slider.type = 'range';
+      slider.className = 'wmf-ctrl-slider';
+      slider.min = '1.0';
+      slider.max = '2.42';
+      slider.step = '0.02';
+      slider.value = '1.0';
+      slider.setAttribute('aria-label', 'World map optical zoom');
+      slider.addEventListener('input', function () {
+        renderState(
+          rootEl,
+          {
+            focusIndex: activeFocusState,
+            zoomProgress: (Number(slider.value) - 1.0) / 1.42,
+            scaleOverride: Number(slider.value),
+            pulsePhase: 0.5,
+            pinReveal: 1.0,
+            routeMode: activeRouteState,
+          },
+          ctl.tokens()
+        );
+      });
+      host.appendChild(slider);
+
+      var modeBtn = document.createElement('button');
+      modeBtn.type = 'button';
+      modeBtn.className = 'wmf-ctrl-btn';
+      modeBtn.textContent = 'TOGGLE SKYWAY';
+      modeBtn.addEventListener('click', function () {
+        var nextMode = activeRouteState === 'skyway_bezier' ? 'district_beacons' : 'skyway_bezier';
+        renderState(
+          rootEl,
+          {
+            focusIndex: activeFocusState,
+            zoomProgress: 0.0,
+            pulsePhase: 0.5,
+            pinReveal: 1.0,
+            routeMode: nextMode,
+          },
+          ctl.tokens()
+        );
+      });
+      host.appendChild(modeBtn);
+    }
+
+    var widget = ctl.registerWidget({
+      id: 'world_map_flyin',
+      renderState: renderState,
+      setTime: setTime,
+      mountInteractive: mountInteractive,
+    });
+
+    if (ctl.mode() === 'interactive') {
+      mountInteractive(document.getElementById('wmf-interactive-bar'), {});
+    }
+
+    window.__ctlSceneTick = function (t) {
+      return widget.setTime(t, cfg, ctl.anchors());
+    };
+    window.__ctlSetTime = window.__ctlSceneTick;
+    window.__ctlReady = mapReadyPromise.then(function () {
+      return window.__ctlSceneTick(0);
+    });
+  })();
+</script>
+{% endblock %}

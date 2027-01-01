@@ -1,9 +1,9 @@
-"""100% stdlib AST linter for ManimCE v0.22.1 scenes (`CTL001`–`CTL020`) & WebScene hook dispatch.
+"""100% stdlib AST linter for ManimCE v0.22.1 scenes (`CTL001`–`CTL021`) & WebScene hook dispatch.
 
 Dual-mode tool with zero third-party dependencies (runs via ``uv run --no-project``):
   1. Antigravity ``PostToolUse`` hook mode (``--hook``):
      Reads camelCase protojson from stdin, triggers on
-     ``(^|/)04_scenes/[^/]+/scene\\.py$`` (``CTL001``–``CTL020``) AND
+     ``(^|/)04_scenes/[^/]+/scene\\.py$`` (``CTL001``–``CTL021``) AND
      ``(^|/)04_scenes/[^/]+/scene\\.html$`` (delegated to sibling ``lint_web_scene.py``
      ``WCTL001``–``WCTL008``) resolved against stdin ``cwd``,
      emits ``{}`` when ``error_count == 0`` (warnings never overwrite tool results),
@@ -349,6 +349,80 @@ CTL020_TEXT_METHODS = frozenset(
     }
 )
 CTL020_ASCII_OP_RE = re.compile(r"<->|<=|>=|!=|->|<-|=>")
+
+CTL021_BANNED_NETWORK_TOPS = frozenset(
+    {"requests", "httpx", "aiohttp", "openai", "anthropic", "subprocess"}
+)
+CTL021_LIVE_API_PREFIXES = (
+    "google.genai.",
+    "genai.",
+    "urllib.request.",
+    "requests.",
+    "httpx.",
+    "aiohttp.",
+    "openai.",
+    "anthropic.",
+)
+CTL021_LIVE_API_EXACT = frozenset({"google.genai.Client", "genai.Client", "urlopen"})
+CTL021_SUBPROCESS_FUNCS = frozenset(
+    {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
+)
+CTL021_WRITE_METHODS = frozenset({"write_text", "write_bytes"})
+CTL021_READ_METHODS = frozenset({"read_text", "read_bytes"})
+CTL021_UNSEEDED_RANDOM_FUNCS = frozenset(
+    {
+        "random",
+        "randint",
+        "randrange",
+        "uniform",
+        "choice",
+        "choices",
+        "sample",
+        "shuffle",
+        "gauss",
+        "normalvariate",
+        "betavariate",
+        "expovariate",
+        "gammavariate",
+        "lognormvariate",
+        "triangular",
+        "vonmisesvariate",
+        "paretovariate",
+        "weibullvariate",
+        "randbytes",
+    }
+)
+CTL021_UNSEEDED_NP_RANDOM_FUNCS = frozenset(
+    {
+        "rand",
+        "randn",
+        "randint",
+        "random",
+        "random_sample",
+        "ranf",
+        "sample",
+        "choice",
+        "bytes",
+        "uniform",
+        "normal",
+        "standard_normal",
+        "exponential",
+        "poisson",
+        "binomial",
+        "beta",
+        "gamma",
+        "shuffle",
+        "permutation",
+    }
+)
+CTL021_EXP_JSON_RE = re.compile(r"(?:^|[/\\])experiments[/\\][^/\\]+\.json$", re.IGNORECASE)
+CTL021_DEPTH_PARALLAX_MAX_PX = 6.0
+CTL021_SPOKEN_TAG_RE = re.compile(r"<[^>]+>")
+CTL021_WORD_RE = re.compile(r"[A-Za-z0-9]+")
+CTL021_STAGE2B_HINT = (
+    "Compute data in Stage 2b (`run_experiments.py`) and read frozen JSON via "
+    "`self.load_experiment(exp_id)`."
+)
 
 _SKIP_HELPER_NAMES = frozenset({"construct", "setup", "tear_down", "__init__"})
 _TAINT_PASSTHROUGH_FUNCS = frozenset(
@@ -1352,9 +1426,16 @@ class _SceneLinter(ast.NodeVisitor):
         self.unpinned_headers: set[str] = set()
         self.swap_header_unpinned_var: str | None = None
 
-        # Audio manifest context (CTL009, CTL017, CTL018)
+        # CTL021 read-only scene guard & narration-overlap tracking
+        self.ctl021_import_aliases: dict[str, str] = {}
+        self.current_beat_id: str | None = None
+
+        # Audio manifest context (CTL009, CTL017, CTL018, CTL021)
         self.manifest_beats: set[str] | None = None
         self.manifest_cues: set[str] | None = None
+        self.manifest_cue_times: dict[str, float] = {}
+        self.manifest_beat_info: dict[str, dict[str, Any]] = {}
+        self.manifest_speech_intervals: list[tuple[float, float, str]] = []
         self.total_scene_duration_s: float | None = None
         self.referenced_cues: set[str] = set()
         if isinstance(manifest_data, dict):
@@ -1372,7 +1453,11 @@ class _SceneLinter(ast.NodeVisitor):
                             self.manifest_beats.add(bid)
                         cues = beat.get("cues")
                         if isinstance(cues, dict):
-                            self.manifest_cues.update(k for k in cues if isinstance(k, str))
+                            for k, v in cues.items():
+                                if isinstance(k, str):
+                                    self.manifest_cues.add(k)
+                                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                                        self.manifest_cue_times[k] = float(v)
                         end_s = beat.get("timeline_end_s")
                         if (
                             isinstance(end_s, (int, float))
@@ -1380,6 +1465,75 @@ class _SceneLinter(ast.NodeVisitor):
                             and end_s > max_end
                         ):
                             max_end = float(end_s)
+
+                        raw_words = beat.get("words") if isinstance(beat.get("words"), list) else []
+                        word_spans = [
+                            (float(w["start_s"]), float(w["end_s"]))
+                            for w in raw_words
+                            if isinstance(w, dict)
+                            and isinstance(w.get("start_s"), (int, float))
+                            and not isinstance(w.get("start_s"), bool)
+                            and isinstance(w.get("end_s"), (int, float))
+                            and not isinstance(w.get("end_s"), bool)
+                            and float(w["end_s"]) > float(w["start_s"])
+                            and bool(CTL021_WORD_RE.search(str(w.get("word", w.get("text", "")))))
+                        ]
+                        spoken_raw = beat.get("spoken_text")
+                        has_spoken_text = (
+                            bool(CTL021_WORD_RE.search(CTL021_SPOKEN_TAG_RE.sub(" ", spoken_raw)))
+                            if isinstance(spoken_raw, str)
+                            else None
+                        )
+                        sp_s = beat.get("speech_start_s")
+                        sp_e = beat.get("speech_end_s")
+                        has_sp_bounds = (
+                            isinstance(sp_s, (int, float))
+                            and not isinstance(sp_s, bool)
+                            and isinstance(sp_e, (int, float))
+                            and not isinstance(sp_e, bool)
+                            and float(sp_e) > float(sp_s)
+                        )
+                        is_silent = has_spoken_text is False and not word_spans
+                        beat_lo: float | None = None
+                        beat_hi: float | None = None
+                        if not is_silent:
+                            if has_sp_bounds:
+                                beat_lo, beat_hi = float(sp_s), float(sp_e)
+                            if word_spans:
+                                w_lo = min(s for s, _ in word_spans)
+                                w_hi = max(e for _, e in word_spans)
+                                beat_lo = w_lo if beat_lo is None else min(beat_lo, w_lo)
+                                beat_hi = w_hi if beat_hi is None else max(beat_hi, w_hi)
+                            if beat_lo is None and has_spoken_text is True:
+                                t_s = beat.get("timeline_start_s")
+                                t_e = beat.get("timeline_end_s")
+                                h_s = beat.get("visual_hold_s", 0.0)
+                                if (
+                                    isinstance(t_s, (int, float))
+                                    and not isinstance(t_s, bool)
+                                    and isinstance(t_e, (int, float))
+                                    and not isinstance(t_e, bool)
+                                ):
+                                    hold_val = (
+                                        float(h_s)
+                                        if isinstance(h_s, (int, float))
+                                        and not isinstance(h_s, bool)
+                                        else 0.0
+                                    )
+                                    calc_end = max(float(t_s), float(t_e) - max(0.0, hold_val))
+                                    if calc_end > float(t_s):
+                                        beat_lo, beat_hi = float(t_s), calc_end
+                        if isinstance(bid, str):
+                            has_speech = (not is_silent) and (
+                                beat_lo is not None or has_spoken_text is True or bool(word_spans)
+                            )
+                            self.manifest_beat_info[bid] = {
+                                "has_speech": has_speech,
+                                "speech_start_s": beat_lo,
+                                "speech_end_s": beat_hi,
+                            }
+                            if beat_lo is not None and beat_hi is not None and beat_hi > beat_lo:
+                                self.manifest_speech_intervals.append((beat_lo, beat_hi, bid))
                 if self.total_scene_duration_s is None and max_end > 0.0:
                     self.total_scene_duration_s = max_end
 
@@ -2053,6 +2207,7 @@ class _SceneLinter(ast.NodeVisitor):
             "math_active_in_beat": self.math_active_in_beat,
             "unpinned_headers": set(self.unpinned_headers),
             "swap_header_unpinned_var": self.swap_header_unpinned_var,
+            "current_beat_id": self.current_beat_id,
         }
 
     def _restore_scope(self, saved: dict[str, Any]) -> None:
@@ -2112,6 +2267,7 @@ class _SceneLinter(ast.NodeVisitor):
         self.math_active_in_beat = saved["math_active_in_beat"]
         self.unpinned_headers = set(saved["unpinned_headers"])
         self.swap_header_unpinned_var = saved["swap_header_unpinned_var"]
+        self.current_beat_id = saved["current_beat_id"]
 
     def _clear_single_binding(self, key: str) -> None:
         self.image_vars.discard(key)
@@ -2131,12 +2287,13 @@ class _SceneLinter(ast.NodeVisitor):
 
     def _visit_function_like(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         saved = self._snapshot_scope()
-        # Reset per-method flow tracking so sibling methods don't bleed drift/HUD state
+        # Reset per-method flow tracking so sibling methods don't bleed drift/HUD/beat state
         self.active_micro_drift = {}
         self.active_camera_updater = None
         self.math_active_in_beat = False
         self.unpinned_headers = set()
         self.swap_header_unpinned_var = None
+        self.current_beat_id = None
         _, _, vararg_name, param_defaults = _extract_fn_param_map(node, False)
         self._current_fn_param_defaults = param_defaults
         # Clear shadowed parameter names from inherited bindings and register numeric defaults
@@ -2196,12 +2353,16 @@ class _SceneLinter(ast.NodeVisitor):
         for stmt in node.orelse:
             self.visit(stmt)
 
-    # ---- Imports (CTL001, CTL007, CTL008) ---------------------------------
+    # ---- Imports (CTL001, CTL007, CTL008, CTL021) -------------------------
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             mod = alias.name
             top = mod.split(".")[0]
+            if alias.asname:
+                self.ctl021_import_aliases[alias.asname] = mod
+            else:
+                self.ctl021_import_aliases[top] = top
             if top in BANNED_IMPORTS_CTL001:
                 self._add(
                     "CTL001",
@@ -2225,6 +2386,18 @@ class _SceneLinter(ast.NodeVisitor):
                     node,
                     f"Unsafe import `{mod}` forbidden inside scene scripts",
                     "Keep `scene.py` pure visual choreography; external I/O belongs in plugin scripts.",
+                )
+            if (
+                mod in ("google.genai", "urllib.request")
+                or mod.startswith(("google.genai.", "urllib.request."))
+                or top in CTL021_BANNED_NETWORK_TOPS
+            ):
+                self._add(
+                    "CTL021",
+                    "ERROR",
+                    node,
+                    f"Read-only scene guard: live API/network/subprocess import `{mod}` forbidden inside `scene.py`",
+                    CTL021_STAGE2B_HINT,
                 )
         self.generic_visit(node)
 
@@ -2255,7 +2428,25 @@ class _SceneLinter(ast.NodeVisitor):
                 f"Unsafe import from `{mod}` forbidden inside scene scripts",
                 "Keep `scene.py` pure visual choreography; external I/O belongs in plugin scripts.",
             )
+        ctl021_mod_hit = (
+            mod in ("google.genai", "urllib.request")
+            or mod.startswith(("google.genai.", "urllib.request."))
+            or top in CTL021_BANNED_NETWORK_TOPS
+        )
+        if ctl021_mod_hit:
+            self._add(
+                "CTL021",
+                "ERROR",
+                node,
+                f"Read-only scene guard: live API/network/subprocess import from `{mod}` forbidden inside `scene.py`",
+                CTL021_STAGE2B_HINT,
+            )
         for alias in node.names:
+            local_name = alias.asname or alias.name
+            if local_name != "*":
+                self.ctl021_import_aliases[local_name] = (
+                    f"{mod}.{alias.name}" if mod else alias.name
+                )
             if alias.name in BANNED_NAMES_CTL001:
                 self._add(
                     "CTL001",
@@ -2271,6 +2462,17 @@ class _SceneLinter(ast.NodeVisitor):
                     node,
                     f"Unsafe OS import `from os import {alias.name}` forbidden inside scene scripts",
                     "Scene scripts must not execute shell commands or delete files.",
+                )
+            if not ctl021_mod_hit and (
+                (mod == "google" and alias.name == "genai")
+                or (mod == "urllib" and alias.name == "request")
+            ):
+                self._add(
+                    "CTL021",
+                    "ERROR",
+                    node,
+                    f"Read-only scene guard: live API/network import `from {mod} import {alias.name}` forbidden inside `scene.py`",
+                    CTL021_STAGE2B_HINT,
                 )
         self.generic_visit(node)
 
@@ -2516,14 +2718,35 @@ class _SceneLinter(ast.NodeVisitor):
                 "Use `.shift()`, `.scale()`, `.apply_function()`, or reassign `mob.points = ...`.",
             )
 
+    def _check_ctl021_depth_parallax_assign(
+        self,
+        target: ast.AST,
+        value: ast.AST | None,
+        stmt: ast.AST,
+    ) -> None:
+        key = _static_binding_key(target)
+        if key not in ("depth_parallax_px", "self.depth_parallax_px"):
+            return
+        num = _numeric_const(value, self.num_vars)
+        if num is not None and abs(num) > CTL021_DEPTH_PARALLAX_MAX_PX + 1e-9:
+            self._add(
+                "CTL021",
+                "ERROR",
+                stmt,
+                f"`{key} = {num:g}` exceeds +/-{int(CTL021_DEPTH_PARALLAX_MAX_PX)}px isometric metric-depth warp ceiling",
+                "Keep `abs(depth_parallax_px) <= 6` or use multi-layer `ParallaxDiorama` for camera pans.",
+            )
+
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
             self._check_points_subscript(target, node)
+            self._check_ctl021_depth_parallax_assign(target, node.value, node)
             self._record_binding(target, node.value)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self._check_points_subscript(node.target, node)
+        self._check_ctl021_depth_parallax_assign(node.target, node.value, node)
         self._record_binding(node.target, node.value)
         self.generic_visit(node)
 
@@ -2544,7 +2767,7 @@ class _SceneLinter(ast.NodeVisitor):
             )
         self.generic_visit(node)
 
-    # ---- Calls (CTL001..CTL020) -------------------------------------------
+    # ---- Calls (CTL001..CTL021) -------------------------------------------
 
     def visit_Call(self, node: ast.Call) -> None:
         short = _short_call_name(node.func)
@@ -2571,6 +2794,7 @@ class _SceneLinter(ast.NodeVisitor):
         self._check_ctl018_call(node, short, dotted)
         self._check_ctl019_call(node, short, dotted)
         self._check_ctl020_call(node, short)
+        self._check_ctl021_call(node, short, dotted)
 
         self.generic_visit(node)
 
@@ -3475,6 +3699,244 @@ class _SceneLinter(ast.NodeVisitor):
                     )
                     break
 
+    def _resolve_ctl021_canonical(self, dotted: str) -> str:
+        if not dotted:
+            return ""
+        parts = dotted.split(".")
+        head = parts[0]
+        if head in self.ctl021_import_aliases:
+            mapped = self.ctl021_import_aliases[head]
+            return ".".join([mapped, *parts[1:]]) if len(parts) > 1 else mapped
+        return dotted
+
+    def _expr_targets_experiment_json(self, node: ast.AST | None) -> bool:
+        if node is None:
+            return False
+        fragments: list[str] = []
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                fragments.append(sub.value)
+            elif isinstance(sub, (ast.Name, ast.Attribute)):
+                key = _static_binding_key(sub)
+                if key is not None and key in self.str_vars:
+                    fragments.extend(self.str_vars[key])
+        if any(CTL021_EXP_JSON_RE.search(frag) for frag in fragments):
+            return True
+        has_exp_dir = any(
+            frag.strip("/\\").lower() == "experiments"
+            or "/experiments" in frag.replace("\\", "/").lower()
+            for frag in fragments
+        )
+        has_json_leaf = any(frag.strip().lower().endswith(".json") for frag in fragments)
+        return has_exp_dir and has_json_leaf
+
+    def _check_ctl021_call(self, node: ast.Call, short: str | None, dotted: str) -> None:
+        # Track active lexical beat for mount_video_slot(..., strip_audio=False)
+        if short == "begin_beat":
+            arg0 = node.args[0] if node.args else _get_kwarg(node, "beat_id")
+            if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
+                self.current_beat_id = arg0.value
+            else:
+                self.current_beat_id = "<dynamic_beat>"
+        elif short == "finish_beat":
+            self.current_beat_id = None
+
+        # (f) Isometric metric-depth warp ceiling: abs(depth_parallax_px) <= 6
+        dp_kw = _get_kwarg(node, "depth_parallax_px")
+        if dp_kw is not None:
+            dp_num = _numeric_const(dp_kw, self.num_vars)
+            if dp_num is not None and abs(dp_num) > CTL021_DEPTH_PARALLAX_MAX_PX + 1e-9:
+                self._add(
+                    "CTL021",
+                    "ERROR",
+                    dp_kw,
+                    f"`depth_parallax_px={dp_num:g}` exceeds +/-{int(CTL021_DEPTH_PARALLAX_MAX_PX)}px isometric metric-depth warp ceiling",
+                    "Keep `abs(depth_parallax_px) <= 6` or use multi-layer `ParallaxDiorama` for camera pans.",
+                )
+
+        canonical = self._resolve_ctl021_canonical(dotted)
+        candidates = (canonical, dotted) if canonical and canonical != dotted else (dotted,)
+
+        # (a) Live network / AI API client calls
+        for cand in candidates:
+            if not cand:
+                continue
+            if cand in CTL021_LIVE_API_EXACT or cand.startswith(CTL021_LIVE_API_PREFIXES):
+                self._add(
+                    "CTL021",
+                    "ERROR",
+                    node,
+                    f"Read-only scene guard: live API/network call `{dotted or cand}(...)` forbidden inside `scene.py`",
+                    CTL021_STAGE2B_HINT,
+                )
+                return
+
+        # (b) Subprocess execution (subprocess.run / Popen / call / check_output)
+        for cand in candidates:
+            if cand.startswith("subprocess.") and cand.split(".")[-1] in CTL021_SUBPROCESS_FUNCS:
+                self._add(
+                    "CTL021",
+                    "ERROR",
+                    node,
+                    f"Read-only scene guard: subprocess call `{dotted or cand}(...)` forbidden inside `scene.py`",
+                    CTL021_STAGE2B_HINT,
+                )
+                return
+
+        # (c) File writes (.write_text / .write_bytes / writable open)
+        if isinstance(node.func, ast.Attribute) and node.func.attr in CTL021_WRITE_METHODS:
+            self._add(
+                "CTL021",
+                "ERROR",
+                node,
+                f"Read-only scene guard: file write `.{node.func.attr}(...)` forbidden inside `scene.py`",
+                CTL021_STAGE2B_HINT,
+            )
+            return
+
+        is_builtin_open = short == "open" and isinstance(node.func, ast.Name)
+        is_method_open = isinstance(node.func, ast.Attribute) and node.func.attr == "open"
+        if is_builtin_open or is_method_open:
+            mode_node = (
+                (node.args[1] if len(node.args) >= 2 else _get_kwarg(node, "mode"))
+                if is_builtin_open
+                else (node.args[0] if len(node.args) >= 1 else _get_kwarg(node, "mode"))
+            )
+            is_write_mode = (
+                isinstance(mode_node, ast.Constant)
+                and isinstance(mode_node.value, str)
+                and any(ch in mode_node.value for ch in ("w", "a", "x", "+"))
+            )
+            if is_write_mode:
+                assert isinstance(mode_node, ast.Constant)
+                self._add(
+                    "CTL021",
+                    "ERROR",
+                    node,
+                    f"Read-only scene guard: writable `open(..., {mode_node.value!r})` forbidden inside `scene.py`",
+                    CTL021_STAGE2B_HINT,
+                )
+                return
+            # (d) Direct raw open() of experiments/*.json bypassing self.load_experiment()
+            target_expr = (
+                (node.args[0] if node.args else _get_kwarg(node, "file"))
+                if is_builtin_open
+                else node.func.value
+            )
+            if self._expr_targets_experiment_json(target_expr):
+                self._add(
+                    "CTL021",
+                    "ERROR",
+                    node,
+                    "Direct file read of frozen experiment JSON bypasses SHA-256 verification and DAG tracking",
+                    "Use `self.load_experiment(exp_id)` so `artifact_sha256` is verified and `experiment_refs.json` is recorded.",
+                )
+                return
+
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in CTL021_READ_METHODS
+            and self._expr_targets_experiment_json(node.func.value)
+        ):
+            self._add(
+                "CTL021",
+                "ERROR",
+                node,
+                f"Direct `.{node.func.attr}()` read of frozen experiment JSON bypasses SHA-256 verification and DAG tracking",
+                "Use `self.load_experiment(exp_id)` so `artifact_sha256` is verified and `experiment_refs.json` is recorded.",
+            )
+            return
+
+        # (e) Unseeded RNG calls (random.* / np.random.rand* / unseeded default_rng())
+        for cand in candidates:
+            if not cand:
+                continue
+            if cand.startswith("random.") and cand.split(".")[-1] in CTL021_UNSEEDED_RANDOM_FUNCS:
+                self._add(
+                    "CTL021",
+                    "ERROR",
+                    node,
+                    f"Unseeded RNG call `{dotted or cand}(...)` breaks deterministic scene renders",
+                    "Use explicit seeded `np.random.default_rng(42)` or compute stochastic data in Stage 2b (`run_experiments.py`) and read via `self.load_experiment(exp_id)`.",
+                )
+                return
+            if cand.startswith(("numpy.random.", "np.random.")):
+                fn_name = cand.split(".")[-1]
+                if fn_name in CTL021_UNSEEDED_NP_RANDOM_FUNCS:
+                    self._add(
+                        "CTL021",
+                        "ERROR",
+                        node,
+                        f"Unseeded NumPy RNG call `{dotted or cand}(...)` breaks deterministic scene renders",
+                        "Use explicit seeded `np.random.default_rng(42)` or read frozen Stage 2b data via `self.load_experiment(exp_id)`.",
+                    )
+                    return
+                if fn_name == "default_rng":
+                    seed_arg = node.args[0] if node.args else _get_kwarg(node, "seed")
+                    if seed_arg is None or (
+                        isinstance(seed_arg, ast.Constant) and seed_arg.value is None
+                    ):
+                        self._add(
+                            "CTL021",
+                            "ERROR",
+                            node,
+                            "Unseeded `np.random.default_rng()` without an explicit integer seed breaks deterministic renders",
+                            "Pass a fixed constant integer seed like `np.random.default_rng(42)`.",
+                        )
+                        return
+
+        # (g) mount_video_slot(..., strip_audio=False) overlap with spoken narration
+        if short == "mount_video_slot":
+            strip_kw = _get_kwarg(node, "strip_audio")
+            if isinstance(strip_kw, ast.Constant) and strip_kw.value is False:
+                start_s_kw = _get_kwarg(node, "start_s")
+                start_cue_kw = _get_kwarg(node, "start_cue")
+                dur_kw = _get_kwarg(node, "duration_s")
+                t0: float | None = None
+                if (
+                    isinstance(start_cue_kw, ast.Constant)
+                    and isinstance(start_cue_kw.value, str)
+                    and start_cue_kw.value in self.manifest_cue_times
+                ):
+                    t0 = self.manifest_cue_times[start_cue_kw.value]
+                elif start_s_kw is not None:
+                    t0 = _numeric_const(start_s_kw, self.num_vars)
+                dur = _numeric_const(dur_kw, self.num_vars)
+
+                if t0 is not None and dur is not None and self.manifest_speech_intervals:
+                    t1 = t0 + max(0.0, dur)
+                    for sp_start, sp_end, bid in self.manifest_speech_intervals:
+                        if min(t1, sp_end) - max(t0, sp_start) > 1e-6:
+                            self._add(
+                                "CTL021",
+                                "ERROR",
+                                node,
+                                f"`mount_video_slot(..., strip_audio=False)` interval [{t0:.2f}s, {t1:.2f}s] overlaps spoken narration in beat `{bid}` [{sp_start:.2f}s, {sp_end:.2f}s]",
+                                "Keep default `strip_audio=True` during narrated beats; `strip_audio=False` is allowed ONLY in silent cold opens or stingers.",
+                            )
+                            return
+                    return
+
+                if self.current_beat_id is not None:
+                    beat_info = self.manifest_beat_info.get(self.current_beat_id)
+                    if beat_info is not None:
+                        if beat_info.get("has_speech"):
+                            self._add(
+                                "CTL021",
+                                "ERROR",
+                                node,
+                                f"`mount_video_slot(..., strip_audio=False)` called inside narrated beat `{self.current_beat_id}`",
+                                "Keep default `strip_audio=True` during narrated beats; `strip_audio=False` is allowed ONLY in silent cold opens or stingers.",
+                            )
+                    else:
+                        self._add(
+                            "CTL021",
+                            "WARNING",
+                            node,
+                            f"`mount_video_slot(..., strip_audio=False)` called inside beat `{self.current_beat_id}` without a verified silent audio manifest",
+                            "Verify beat has 0.0s spoken narration (cold open / silent stinger) or keep default `strip_audio=True`.",
+                        )
+
     def finalize(self) -> None:
         if self.manifest_cues is not None:
             for cue in sorted(self.manifest_cues - self.referenced_cues):
@@ -3613,7 +4075,7 @@ def lint_source(
     audio_manifest: str | Path | None = None,
     math_engine: str | None = None,
 ) -> LintReport:
-    """Lint Python scene source text against AST rules ``CTL001``–``CTL020``."""
+    """Lint Python scene source text against AST rules ``CTL001``–``CTL021``."""
     resolved_engine = math_engine or os.environ.get("CTL_MATH_ENGINE", "typst")
     report = LintReport(path=str(path), math_engine=resolved_engine)
     try:
@@ -3722,7 +4184,7 @@ def _extract_hook_target_path(payload: dict[str, Any]) -> tuple[Path | None, str
 def handle_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Process one Antigravity ``PostToolUse`` stdin JSON payload.
 
-    Matches both ``04_scenes/<scene_id>/scene.py`` (`CTL001`–`CTL020`) and
+    Matches both ``04_scenes/<scene_id>/scene.py`` (`CTL001`–`CTL021`) and
     ``04_scenes/<scene_id>/scene.html`` (`WCTL001`–`WCTL008` via sibling ``lint_web_scene.py``).
     Returns ``{}`` on fast-exit, non-scene files, or ``error_count == 0``, and
     returns ``{"overwriteResult": "..."}`` (single key only) when ``error_count >= 1``.
@@ -3810,7 +4272,7 @@ def run_hook() -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lint_scene.py",
-        description="Stdlib-only AST linter for ManimCE v0.22.1 lecture scenes (CTL001-CTL020).",
+        description="Stdlib-only AST linter for ManimCE v0.22.1 lecture scenes (CTL001-CTL021).",
     )
     parser.add_argument(
         "scene_path",

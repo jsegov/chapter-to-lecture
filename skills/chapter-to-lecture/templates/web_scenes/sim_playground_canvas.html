@@ -1,0 +1,919 @@
+{% extends "_base_web_scene.html" %}
+{% block archetype %}sim_playground_canvas{% endblock %}
+{% block uses_webgl %}false{% endblock %}
+
+{% block vendor_styles %}
+  <link rel="stylesheet" href="https://ctl.local/vendor/katex/katex.min.css" />
+{% endblock %}
+
+{% block extra_css %}
+  .sim-grid {
+    display: grid;
+    grid-template-columns: 1.36fr 0.64fr;
+    gap: 24px;
+    margin-top: 18px;
+    flex: 1;
+    min-height: 0;
+  }
+
+  #scene-root[data-aspect="portrait"] .sim-grid {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1.05fr 0.95fr;
+  }
+
+  .sim-canvas-panel {
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .sim-side-col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-height: 0;
+  }
+
+  .sim-param-panel {
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+
+  .sim-formula-panel {
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+
+  .sim-readouts-panel {
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .sim-subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ctl-blue, #58C4DD);
+    flex-shrink: 0;
+  }
+
+  .sim-subhead-muted {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .sim-canvas-box {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    border-radius: 12px;
+    background: var(--ctl-card-bg-bottom, #0B0F17);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    overflow: hidden;
+  }
+
+  #sim-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .sim-legend-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px 22px;
+    flex-shrink: 0;
+  }
+
+  .sim-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .sim-legend-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+
+  .sim-param-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .sim-param-val {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 44px;
+    font-weight: 700;
+    color: var(--ctl-yellow, #FFFF00);
+  }
+
+  .sim-param-track {
+    width: 100%;
+    height: 14px;
+    border-radius: 999px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    overflow: hidden;
+  }
+
+  .sim-param-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--ctl-blue, #58C4DD) 0%, var(--ctl-teal, #5CD0B3) 100%);
+    border-radius: 999px;
+  }
+
+  #sim-katex-host {
+    min-height: 76px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 30px;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .sim-note {
+    font-size: 24px;
+    line-height: 1.34;
+    color: var(--ctl-text-muted, #9BA3B0);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .sim-readout-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .sim-readout-card {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--ctl-card-bg-elevated, #161B22);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+  }
+
+  .sim-readout-lbl {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .sim-readout-val {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 32px;
+    font-weight: 700;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .sim-slider-label {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    color: var(--ctl-text-primary, #F0F6FC);
+    white-space: nowrap;
+  }
+
+  .sim-slider-input {
+    flex: 1;
+    min-width: 180px;
+    accent-color: var(--ctl-blue, #58C4DD);
+  }
+
+  .sim-mode-btn {
+    padding: 6px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--ctl-card-border, #30363D);
+    background: var(--ctl-card-bg, #0D1117);
+    color: var(--ctl-text-primary, #F0F6FC);
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    cursor: pointer;
+  }
+{% endblock %}
+
+{% block content %}
+  <div class="ctl-hud-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
+    <div class="ctl-hud-title-wrap">
+      <div class="ctl-kicker" id="sim-kicker">
+        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('sliders'), color=spec.accent_hex | default('#58C4DD'), size=22) }}{% endif %}
+        <span id="sim-kicker-text">{{ spec.kicker | default('COMPUTED SIMULATION WORKBENCH') }}</span>
+      </div>
+      <h1 class="ctl-title" id="sim-title">{{ spec.title | default('Parameter Sweep Simulation') }}</h1>
+    </div>
+    <div class="ctl-pill" id="sim-domain-pill" style="background: rgba(92, 208, 179, 0.16); color: #5CD0B3; border: 1px solid #5CD0B3;">
+      {{ spec.domain_label | default('PARAMETER SWEEP') }}
+    </div>
+  </div>
+
+  <div class="sim-grid">
+    <div class="ctl-panel sim-canvas-panel" data-no-overlap="true" data-anchor="sim_canvas_panel">
+      <div class="sim-subhead">
+        <span id="sim-plot-title">{{ spec.plot_title | default('EMPIRICAL RESPONSE SURFACE') }}</span>
+        <span class="sim-subhead-muted" id="sim-frame-meta">STEP 0 / 0</span>
+      </div>
+      <div class="sim-canvas-box">
+        <canvas id="sim-canvas" width="1080" height="540"></canvas>
+      </div>
+      <div class="sim-legend-row" id="sim-legend-row"></div>
+      <div class="ctl-interactive-bar" id="sim-interactive-bar"></div>
+    </div>
+
+    <div class="sim-side-col">
+      <div class="ctl-panel sim-param-panel" data-no-overlap="true" data-anchor="param_panel">
+        <div class="sim-param-top">
+          <div class="sim-subhead" id="sim-param-label">{{ spec.param_name | default('PREVALENCE p') }}</div>
+          <div class="sim-param-val" id="sim-param-val">0.50</div>
+        </div>
+        <div class="sim-param-track">
+          <div class="sim-param-fill" id="sim-param-fill"></div>
+        </div>
+        <p class="sim-note" id="sim-annotation"></p>
+      </div>
+
+      <div class="ctl-panel sim-formula-panel" data-no-overlap="true" data-anchor="formula_panel">
+        <div class="sim-subhead"><span>ANALYTICAL LAW</span></div>
+        <div id="sim-katex-host"></div>
+      </div>
+
+      <div class="ctl-panel sim-readouts-panel" data-no-overlap="true" data-anchor="readouts_panel">
+        <div class="sim-subhead"><span>COMPUTED READOUTS</span></div>
+        <div class="sim-readout-grid" id="sim-readout-grid"></div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block vendor_scripts %}
+  <script src="https://ctl.local/vendor/d3/d3.min.js"></script>
+  <script src="https://ctl.local/vendor/katex/katex.min.js"></script>
+{% endblock %}
+
+{% block scene_script %}
+<script>
+  (function () {
+    var ctl = window.ctl || window.WebLectureKit;
+    var cfg = window.__ctlSceneData();
+    var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 6.0);
+
+    var titleEl = document.getElementById('sim-title');
+    var kickerTextEl = document.getElementById('sim-kicker-text');
+    var domainPillEl = document.getElementById('sim-domain-pill');
+    var plotTitleEl = document.getElementById('sim-plot-title');
+    var frameMetaEl = document.getElementById('sim-frame-meta');
+    var paramLabelEl = document.getElementById('sim-param-label');
+    var paramValEl = document.getElementById('sim-param-val');
+    var paramFillEl = document.getElementById('sim-param-fill');
+    var annotationEl = document.getElementById('sim-annotation');
+    var katexHostEl = document.getElementById('sim-katex-host');
+    var legendRowEl = document.getElementById('sim-legend-row');
+    var readoutGridEl = document.getElementById('sim-readout-grid');
+    var canvas = document.getElementById('sim-canvas');
+    var ctx = canvas.getContext('2d', { alpha: false });
+
+    if (cfg.title && titleEl) titleEl.textContent = String(cfg.title);
+    if (cfg.kicker && kickerTextEl) kickerTextEl.textContent = String(cfg.kicker);
+    if (cfg.domain_label && domainPillEl) domainPillEl.textContent = String(cfg.domain_label);
+    if (cfg.plot_title && plotTitleEl) plotTitleEl.textContent = String(cfg.plot_title);
+    if (cfg.param_name && paramLabelEl) paramLabelEl.textContent = String(cfg.param_name);
+
+    var paletteCycle = [
+      ctl.color('BLUE', '#58C4DD'),
+      ctl.color('GOLD', '#F0AC5F'),
+      ctl.color('GREEN', '#83C167'),
+      ctl.color('RED', '#FC6255'),
+      ctl.color('TEAL', '#5CD0B3'),
+      ctl.color('PURPLE', '#9A72AC'),
+    ];
+
+    var formulaTex = String(
+      cfg.formula_tex ||
+        '\\kappa(p) = \\frac{P_o - \\left(p^2 + (1-p)^2\\right)}{1 - \\left(p^2 + (1-p)^2\\right)}'
+    );
+    ctl.renderMath(katexHostEl, formulaTex, { displayMode: true });
+
+    // Normalize series[] or ExperimentArtifact.series dict into canonical array of { name, color, x[], y[] }
+    function _buildDefaultSkewSeries() {
+      var xs = [];
+      var kappas = [];
+      var peVals = [];
+      var poFixed = 0.90;
+      for (var i = 0; i <= 48; i++) {
+        var p = 0.50 + (i / 48) * 0.48;
+        var pe = p * p + (1 - p) * (1 - p);
+        var kap = (poFixed - pe) / Math.max(1e-6, 1 - pe);
+        xs.push(Number(p.toFixed(4)));
+        kappas.push(Number(ctl.clamp(kap, 0, 1).toFixed(4)));
+        peVals.push(Number(pe.toFixed(4)));
+      }
+      return [
+        { name: "Cohen's κ", color: paletteCycle[0], x: xs, y: kappas },
+        { name: 'Chance Pₑ', color: paletteCycle[1], x: xs, y: peVals },
+      ];
+    }
+
+    function _normalizeSeries(raw) {
+      if (Array.isArray(raw) && raw.length > 0) {
+        return raw.map(function (s, idx) {
+          var ptsX = [];
+          var ptsY = [];
+          if (Array.isArray(s.points)) {
+            for (var i = 0; i < s.points.length; i++) {
+              var pt = s.points[i];
+              ptsX.push(Array.isArray(pt) ? Number(pt[0]) : Number(pt.x != null ? pt.x : i));
+              ptsY.push(Array.isArray(pt) ? Number(pt[1]) : Number(pt.y != null ? pt.y : 0));
+            }
+          } else {
+            ptsY = Array.isArray(s.y) ? s.y.map(Number) : Array.isArray(s.values) ? s.values.map(Number) : [];
+            ptsX = Array.isArray(s.x)
+              ? s.x.map(Number)
+              : ptsY.map(function (_v, k) {
+                  return ptsY.length > 1 ? k / (ptsY.length - 1) : 0;
+                });
+          }
+          return {
+            name: String(s.name || s.label || ('Series ' + (idx + 1))),
+            color: String(s.color || paletteCycle[idx % paletteCycle.length]),
+            x: ptsX,
+            y: ptsY,
+          };
+        });
+      }
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        var keys = Object.keys(raw);
+        var xKey = null;
+        for (var k = 0; k < keys.length; k++) {
+          if (keys[k] === 'x' || keys[k] === 'p' || keys[k] === 'step' || keys[k] === 't') {
+            xKey = keys[k];
+            break;
+          }
+        }
+        var sharedX = xKey && Array.isArray(raw[xKey]) ? raw[xKey].map(Number) : null;
+        var out = [];
+        var cIdx = 0;
+        for (var m = 0; m < keys.length; m++) {
+          var key = keys[m];
+          if (key === xKey) continue;
+          if (!Array.isArray(raw[key]) || raw[key].length === 0) continue;
+          var vals = raw[key].map(Number);
+          var xs =
+            sharedX && sharedX.length === vals.length
+              ? sharedX
+              : vals.map(function (_v, idx) {
+                  return vals.length > 1 ? idx / (vals.length - 1) : 0;
+                });
+          out.push({
+            name: key.replace(/_/g, ' '),
+            color: paletteCycle[cIdx % paletteCycle.length],
+            x: xs,
+            y: vals,
+          });
+          cIdx += 1;
+        }
+        if (out.length > 0) return out;
+      }
+      return _buildDefaultSkewSeries();
+    }
+
+    var frames = Array.isArray(cfg.frames) && cfg.frames.length > 0 ? cfg.frames : null;
+    var seriesList = _normalizeSeries(cfg.series);
+    var chartMode = String(
+      cfg.chart_mode ||
+        (frames && frames[0] && Array.isArray(frames[0].bars)
+          ? 'distribution'
+          : frames && frames[0] && Array.isArray(frames[0].points)
+            ? 'scatter'
+            : 'curve')
+    ).toLowerCase();
+
+    // Compute exact global domain from data (zero hardcoded domain clips when data dictates range)
+    var xMin = Infinity;
+    var xMax = -Infinity;
+    var yMin = Infinity;
+    var yMax = -Infinity;
+
+    function _expandBounds(xs, ys) {
+      for (var i = 0; i < xs.length; i++) {
+        if (Number.isFinite(xs[i])) {
+          if (xs[i] < xMin) xMin = xs[i];
+          if (xs[i] > xMax) xMax = xs[i];
+        }
+      }
+      for (var j = 0; j < ys.length; j++) {
+        if (Number.isFinite(ys[j])) {
+          if (ys[j] < yMin) yMin = ys[j];
+          if (ys[j] > yMax) yMax = ys[j];
+        }
+      }
+    }
+
+    if (frames) {
+      for (var fi = 0; fi < frames.length; fi++) {
+        var fr = frames[fi];
+        if (Array.isArray(fr.bars)) {
+          _expandBounds(
+            fr.bars.map(function (_b, bi) { return bi; }),
+            fr.bars.map(function (b) { return typeof b === 'number' ? b : Number(b.value != null ? b.value : b.y || 0); })
+          );
+        }
+        if (Array.isArray(fr.points)) {
+          _expandBounds(
+            fr.points.map(function (p) { return Array.isArray(p) ? Number(p[0]) : Number(p.x || 0); }),
+            fr.points.map(function (p) { return Array.isArray(p) ? Number(p[1]) : Number(p.y || 0); })
+          );
+        }
+        if (Array.isArray(fr.series)) {
+          var nf = _normalizeSeries(fr.series);
+          for (var si = 0; si < nf.length; si++) _expandBounds(nf[si].x, nf[si].y);
+        }
+      }
+    }
+    for (var sIdx = 0; sIdx < seriesList.length; sIdx++) {
+      _expandBounds(seriesList[sIdx].x, seriesList[sIdx].y);
+    }
+
+    if (!Number.isFinite(xMin) || !Number.isFinite(xMax) || xMax <= xMin) {
+      xMin = 0;
+      xMax = 1;
+    }
+    if (!Number.isFinite(yMin) || !Number.isFinite(yMax) || yMax <= yMin) {
+      yMin = 0;
+      yMax = 1;
+    } else {
+      var yPad = (yMax - yMin) * 0.08;
+      yMin = Math.min(0, yMin - yPad * 0.25);
+      yMax = yMax + yPad;
+    }
+    if (typeof cfg.y_min === 'number') yMin = cfg.y_min;
+    if (typeof cfg.y_max === 'number') yMax = cfg.y_max;
+
+    // Render series legend
+    function _renderLegend(activeSeries) {
+      legendRowEl.innerHTML = '';
+      for (var i = 0; i < activeSeries.length; i++) {
+        var s = activeSeries[i];
+        var item = document.createElement('div');
+        item.className = 'sim-legend-item';
+        var sw = document.createElement('span');
+        sw.className = 'sim-legend-swatch';
+        sw.style.background = s.color;
+        var nm = document.createElement('span');
+        nm.textContent = s.name;
+        item.appendChild(sw);
+        item.appendChild(nm);
+        legendRowEl.appendChild(item);
+      }
+    }
+    _renderLegend(seriesList);
+
+    var paramDecimals = Number(cfg.param_decimals != null ? cfg.param_decimals : 2);
+    var paramSuffix = String(cfg.param_suffix || '');
+    var xAxisLabel = String(cfg.x_label || cfg.param_name || 'Parameter');
+    var yAxisLabel = String(cfg.y_label || 'Value');
+
+    function _interpSeriesAtX(s, targetX) {
+      var xs = s.x;
+      var ys = s.y;
+      if (xs.length === 0) return 0;
+      if (targetX <= xs[0]) return ys[0];
+      if (targetX >= xs[xs.length - 1]) return ys[ys.length - 1];
+      for (var i = 0; i < xs.length - 1; i++) {
+        if (targetX >= xs[i] && targetX <= xs[i + 1]) {
+          var span = xs[i + 1] - xs[i];
+          var u = span > 1e-9 ? (targetX - xs[i]) / span : 0;
+          return ctl.lerp(ys[i], ys[i + 1], u);
+        }
+      }
+      return ys[ys.length - 1];
+    }
+
+    function _drawGridAndAxes(xScale, yScale, padL, padR, padT, padB, W, H) {
+      ctx.fillStyle = '#0B0F17';
+      ctx.fillRect(0, 0, W, H);
+
+      var yTicks = yScale.ticks(5);
+      var xTicks = xScale.ticks(6);
+
+      ctx.strokeStyle = '#161B22';
+      ctx.lineWidth = 1.5;
+      ctx.font = '600 18px JetBrainsMonoNL, monospace';
+      ctx.fillStyle = '#9BA3B0';
+
+      for (var yi = 0; yi < yTicks.length; yi++) {
+        var yy = yScale(yTicks[yi]);
+        ctx.beginPath();
+        ctx.moveTo(padL, yy);
+        ctx.lineTo(W - padR, yy);
+        ctx.stroke();
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(Number(yTicks[yi]).toFixed(2), padL - 12, yy);
+      }
+
+      for (var xi = 0; xi < xTicks.length; xi++) {
+        var xx = xScale(xTicks[xi]);
+        ctx.beginPath();
+        ctx.moveTo(xx, padT);
+        ctx.lineTo(xx, H - padB);
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(Number(xTicks[xi]).toFixed(2), xx, H - padB + 10);
+      }
+
+      // Crisp axis borders
+      ctx.strokeStyle = '#30363D';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(padL, padT);
+      ctx.lineTo(padL, H - padB);
+      ctx.lineTo(W - padR, H - padB);
+      ctx.stroke();
+
+      // Axis labels
+      ctx.fillStyle = '#DDDDDD';
+      ctx.font = '600 19px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(xAxisLabel, (padL + W - padR) * 0.5, H - 6);
+
+      ctx.save();
+      ctx.translate(22, (padT + H - padB) * 0.5);
+      ctx.rotate(-Math.PI / 2);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(yAxisLabel, 0, 0);
+      ctx.restore();
+    }
+
+    function _renderReadouts(items) {
+      readoutGridEl.innerHTML = '';
+      var capped = items.slice(0, 4);
+      for (var i = 0; i < capped.length; i++) {
+        var item = capped[i];
+        var card = document.createElement('div');
+        card.className = 'sim-readout-card';
+        var lbl = document.createElement('span');
+        lbl.className = 'sim-readout-lbl';
+        lbl.textContent = String(item.label);
+        var val = document.createElement('span');
+        val.className = 'sim-readout-val';
+        val.style.color = String(item.color || paletteCycle[i % paletteCycle.length]);
+        val.textContent = String(item.display);
+        card.appendChild(lbl);
+        card.appendChild(val);
+        readoutGridEl.appendChild(card);
+      }
+    }
+
+    ctl.sfx('whoosh_in', 0.05, -2.0);
+    ctl.sfx('bloom_formula', DURATION * 0.42, -2.0);
+
+    var currentSweepU = 0.0;
+    var currentMode = chartMode;
+
+    function renderState(_containerEl, state, _tokens) {
+      var u = ctl.clamp01(Number(state.sweepProgress != null ? state.sweepProgress : 0));
+      var modeNow = String(state.chartMode || currentMode || 'curve').toLowerCase();
+      currentSweepU = u;
+      currentMode = modeNow;
+
+      var W = canvas.width;
+      var H = canvas.height;
+      var padL = 94;
+      var padR = 36;
+      var padT = 28;
+      var padB = 64;
+
+      var xScale = window.d3.scaleLinear().domain([xMin, xMax]).range([padL, W - padR]);
+      var yScale = window.d3.scaleLinear().domain([yMin, yMax]).range([H - padB, padT]);
+
+      _drawGridAndAxes(xScale, yScale, padL, padR, padT, padB, W, H);
+
+      var readoutItems = [];
+      var activeParamVal = ctl.lerp(xMin, xMax, u);
+      var activeNote = String(
+        cfg.annotation || 'Sweeping parameter continuously reveals non-linear regime shifts.'
+      );
+
+      if (frames && frames.length > 0) {
+        var fPos = u * (frames.length - 1);
+        var idx0 = Math.floor(fPos);
+        var idx1 = Math.min(frames.length - 1, idx0 + 1);
+        var alpha = fPos - idx0;
+        var fr0 = frames[idx0];
+        var fr1 = frames[idx1];
+
+        frameMetaEl.textContent = 'FRAME ' + (idx0 + 1) + ' / ' + frames.length;
+        if (typeof fr0.param_value === 'number' && typeof fr1.param_value === 'number') {
+          activeParamVal = ctl.lerp(fr0.param_value, fr1.param_value, alpha);
+        } else if (fr0.t_label) {
+          activeParamVal = Number(fr0.param_value != null ? fr0.param_value : activeParamVal);
+        }
+        if (fr0.annotation) activeNote = String(fr0.annotation);
+
+        // Draw frame bars (distribution / histogram mode)
+        if (Array.isArray(fr0.bars) && fr0.bars.length > 0) {
+          var nBars = fr0.bars.length;
+          var barSlotW = (W - padL - padR) / Math.max(1, nBars);
+          for (var bi = 0; bi < nBars; bi++) {
+            var v0 = typeof fr0.bars[bi] === 'number' ? fr0.bars[bi] : Number(fr0.bars[bi].value || 0);
+            var v1 =
+              Array.isArray(fr1.bars) && fr1.bars[bi] != null
+                ? typeof fr1.bars[bi] === 'number'
+                  ? fr1.bars[bi]
+                  : Number(fr1.bars[bi].value || 0)
+                : v0;
+            var bv = ctl.lerp(v0, v1, alpha);
+            var bx = padL + bi * barSlotW + 8;
+            var bw = Math.max(6, barSlotW - 16);
+            var by = yScale(bv);
+            var baseY = yScale(Math.max(yMin, 0));
+            ctx.fillStyle = paletteCycle[bi % paletteCycle.length];
+            ctx.globalAlpha = 0.78;
+            ctx.fillRect(bx, Math.min(by, baseY), bw, Math.abs(baseY - by));
+            ctx.globalAlpha = 1.0;
+            ctx.strokeStyle = paletteCycle[bi % paletteCycle.length];
+            ctx.lineWidth = 2;
+            ctx.strokeRect(bx, Math.min(by, baseY), bw, Math.abs(baseY - by));
+          }
+        }
+
+        // Draw frame scatter points (Monte Carlo / trial cloud mode)
+        if (Array.isArray(fr0.points) && fr0.points.length > 0) {
+          for (var pi = 0; pi < fr0.points.length; pi++) {
+            var p0 = fr0.points[pi];
+            var p1 = Array.isArray(fr1.points) && fr1.points[pi] ? fr1.points[pi] : p0;
+            var px0 = Array.isArray(p0) ? Number(p0[0]) : Number(p0.x || 0);
+            var py0 = Array.isArray(p0) ? Number(p0[1]) : Number(p0.y || 0);
+            var px1 = Array.isArray(p1) ? Number(p1[0]) : Number(p1.x || 0);
+            var py1 = Array.isArray(p1) ? Number(p1[1]) : Number(p1.y || 0);
+            var sx = xScale(ctl.lerp(px0, px1, alpha));
+            var sy = yScale(ctl.lerp(py0, py1, alpha));
+            ctx.beginPath();
+            ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+            ctx.fillStyle = String((p0 && p0.color) || paletteCycle[pi % paletteCycle.length]);
+            ctx.globalAlpha = 0.85;
+            ctx.fill();
+            ctx.globalAlpha = 1.0;
+          }
+        }
+
+        // Extract interpolated readouts from frame metrics
+        if (fr0.metrics && typeof fr0.metrics === 'object') {
+          var mKeys = Object.keys(fr0.metrics);
+          for (var mk = 0; mk < mKeys.length; mk++) {
+            var key = mKeys[mk];
+            var mv0 = fr0.metrics[key];
+            var mv1 = fr1.metrics && fr1.metrics[key] !== undefined ? fr1.metrics[key] : mv0;
+            var disp =
+              typeof mv0 === 'number' && typeof mv1 === 'number'
+                ? ctl.lerp(mv0, mv1, alpha).toFixed(3)
+                : String(mv0);
+            readoutItems.push({
+              label: key.replace(/_/g, ' '),
+              display: disp,
+              color: paletteCycle[mk % paletteCycle.length],
+            });
+          }
+        }
+      }
+
+      // Draw continuous series curves (always rendered in curve mode or alongside frames if series present)
+      if (!frames || modeNow === 'curve') {
+        var cursorX = ctl.lerp(xMin, xMax, u);
+        var totalPts = seriesList[0] ? seriesList[0].x.length : 0;
+        if (!frames) {
+          frameMetaEl.textContent = 'STEP ' + Math.round(u * Math.max(1, totalPts - 1)) + ' / ' + Math.max(1, totalPts - 1);
+        }
+
+        for (var si = 0; si < seriesList.length; si++) {
+          var s = seriesList[si];
+          if (s.x.length === 0) continue;
+
+          // Subtle full-range ghost curve so viewer sees global shape ahead
+          ctx.beginPath();
+          for (var gi = 0; gi < s.x.length; gi++) {
+            var gx = xScale(s.x[gi]);
+            var gy = yScale(s.y[gi]);
+            if (gi === 0) ctx.moveTo(gx, gy);
+            else ctx.lineTo(gx, gy);
+          }
+          ctx.strokeStyle = s.color;
+          ctx.globalAlpha = 0.22;
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+          ctx.globalAlpha = 1.0;
+
+          // Revealed active curve up to cursorX
+          ctx.beginPath();
+          var started = false;
+          var lastX = xScale(s.x[0]);
+          var lastY = yScale(s.y[0]);
+          for (var ri = 0; ri < s.x.length; ri++) {
+            if (s.x[ri] <= cursorX + 1e-9) {
+              lastX = xScale(s.x[ri]);
+              lastY = yScale(s.y[ri]);
+              if (!started) {
+                ctx.moveTo(lastX, lastY);
+                started = true;
+              } else {
+                ctx.lineTo(lastX, lastY);
+              }
+            }
+          }
+          var yAtCursor = _interpSeriesAtX(s, cursorX);
+          var cxPx = xScale(cursorX);
+          var cyPx = yScale(yAtCursor);
+          if (!started) {
+            ctx.moveTo(cxPx, cyPx);
+          } else {
+            ctx.lineTo(cxPx, cyPx);
+          }
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 4.5;
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          ctx.stroke();
+
+          // Soft fill under primary series
+          if (si === 0) {
+            ctx.lineTo(cxPx, H - padB);
+            ctx.lineTo(xScale(s.x[0]), H - padB);
+            ctx.closePath();
+            ctx.fillStyle = s.color;
+            ctx.globalAlpha = 0.12;
+            ctx.fill();
+            ctx.globalAlpha = 1.0;
+          }
+
+          // Active point beacon
+          ctx.beginPath();
+          ctx.arc(cxPx, cyPx, 9, 0, Math.PI * 2);
+          ctx.fillStyle = '#06090F';
+          ctx.fill();
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = s.color;
+          ctx.stroke();
+
+          if (readoutItems.length < 4) {
+            readoutItems.push({
+              label: s.name,
+              display: yAtCursor.toFixed(3),
+              color: s.color,
+            });
+          }
+        }
+
+        // Crisp vertical sweep cursor line
+        var curLineX = xScale(cursorX);
+        ctx.save();
+        ctx.setLineDash([7, 7]);
+        ctx.strokeStyle = '#FFFF00';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(curLineX, padT);
+        ctx.lineTo(curLineX, H - padB);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Append any extra frozen top-level metrics if space remains
+      if (readoutItems.length < 4 && cfg.metrics && typeof cfg.metrics === 'object') {
+        var topKeys = Object.keys(cfg.metrics);
+        for (var tk = 0; tk < topKeys.length && readoutItems.length < 4; tk++) {
+          var kName = topKeys[tk];
+          var valRaw = cfg.metrics[kName];
+          if (typeof valRaw === 'number' || typeof valRaw === 'string') {
+            readoutItems.push({
+              label: kName.replace(/_/g, ' '),
+              display: typeof valRaw === 'number' ? valRaw.toFixed(3) : valRaw,
+              color: paletteCycle[readoutItems.length % paletteCycle.length],
+            });
+          }
+        }
+      }
+
+      paramValEl.textContent = activeParamVal.toFixed(paramDecimals) + paramSuffix;
+      paramFillEl.style.width = (u * 100).toFixed(2) + '%';
+      annotationEl.textContent = activeNote;
+      _renderReadouts(readoutItems);
+      return true;
+    }
+
+    function setTime(tSeconds, _data, _anchors) {
+      var t = ctl.clamp(Number(tSeconds) || 0, 0, DURATION);
+      var sweepStart = DURATION * 0.08;
+      var sweepEnd = DURATION * 0.88;
+      var u = ctl.progress(t, sweepStart, sweepEnd, 'in_out_cubic');
+      return renderState(
+        document.getElementById('scene-root'),
+        { sweepProgress: u, chartMode: chartMode },
+        ctl.tokens()
+      );
+    }
+
+    function mountInteractive(containerEl, opts) {
+      var host = containerEl || document.getElementById('sim-interactive-bar');
+      if (!host) return;
+      host.innerHTML = '';
+
+      var lbl = document.createElement('label');
+      lbl.className = 'sim-slider-label';
+      lbl.textContent = String((opts && opts.label) || cfg.param_name || 'Sweep');
+
+      var slider = document.createElement('input');
+      slider.type = 'range';
+      slider.className = 'sim-slider-input';
+      slider.min = '0';
+      slider.max = '1';
+      slider.step = '0.01';
+      slider.value = String(currentSweepU.toFixed(2));
+      slider.addEventListener('input', function () {
+        renderState(
+          document.getElementById('scene-root'),
+          { sweepProgress: Number(slider.value), chartMode: currentMode },
+          ctl.tokens()
+        );
+      });
+
+      host.appendChild(lbl);
+      host.appendChild(slider);
+
+      if (frames) {
+        var toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'sim-mode-btn';
+        toggleBtn.textContent = 'TOGGLE VIEW';
+        toggleBtn.addEventListener('click', function () {
+          var nextMode = currentMode === 'curve' ? chartMode : 'curve';
+          renderState(
+            document.getElementById('scene-root'),
+            { sweepProgress: Number(slider.value), chartMode: nextMode },
+            ctl.tokens()
+          );
+        });
+        host.appendChild(toggleBtn);
+      }
+    }
+
+    var widget = ctl.registerWidget({
+      id: 'sim_playground_canvas',
+      renderState: renderState,
+      setTime: setTime,
+      mountInteractive: mountInteractive,
+    });
+
+    if (ctl.mode() === 'interactive') {
+      mountInteractive(document.getElementById('sim-interactive-bar'), {});
+    }
+
+    window.__ctlSceneTick = function (t) {
+      return widget.setTime(t, cfg, ctl.anchors());
+    };
+    window.__ctlSetTime = window.__ctlSceneTick;
+    window.__ctlSceneTick(0);
+    window.__ctlReady = Promise.resolve(true);
+  })();
+</script>
+{% endblock %}

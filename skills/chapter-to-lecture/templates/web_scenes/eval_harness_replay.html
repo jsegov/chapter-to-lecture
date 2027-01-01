@@ -1,0 +1,948 @@
+{% extends "_base_web_scene.html" %}
+{% block archetype %}eval_harness_replay{% endblock %}
+{% block uses_webgl %}false{% endblock %}
+
+{% block vendor_styles %}
+  <link rel="stylesheet" href="https://ctl.local/vendor/katex/katex.min.css" />
+{% endblock %}
+
+{% block extra_css %}
+  .ehr-header-right {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+
+  .ehr-disclosure-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 18px;
+    border-radius: 999px;
+    background: rgba(240, 172, 95, 0.16);
+    border: 1.5px solid var(--ctl-gold, #F0AC5F);
+    color: var(--ctl-gold, #F0AC5F);
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+  }
+
+  .ehr-disclosure-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--ctl-gold, #F0AC5F);
+    flex-shrink: 0;
+  }
+
+  .ehr-grid {
+    display: grid;
+    grid-template-columns: 1.18fr 0.82fr;
+    gap: 24px;
+    margin-top: 18px;
+    flex: 1;
+    min-height: 0;
+  }
+
+  #scene-root[data-aspect="portrait"] .ehr-grid {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1.05fr 0.95fr;
+  }
+
+  .ehr-left-col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-height: 0;
+  }
+
+  .ehr-feed-panel {
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .ehr-clash-panel {
+    padding: 16px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 158px;
+    flex-shrink: 0;
+    overflow: hidden;
+    border-left: 4px solid var(--ctl-gold, #F0AC5F);
+  }
+
+  .ehr-metrics-panel {
+    padding: 18px 24px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .ehr-subhead {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ctl-blue, #58C4DD);
+    flex-shrink: 0;
+  }
+
+  .ehr-subhead-muted {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .ehr-cards-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .ehr-trace-card {
+    padding: 14px 18px;
+    border-radius: 12px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1.5px solid var(--ctl-card-border, #30363D);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .ehr-trace-card.is-latest {
+    background: var(--ctl-card-bg-elevated, #161B22);
+    border-color: var(--ctl-blue, #58C4DD);
+  }
+
+  .ehr-trace-card.status-pass { border-left: 5px solid #83C167; }
+  .ehr-trace-card.status-fail { border-left: 5px solid #FC6255; }
+  .ehr-trace-card.status-split { border-left: 5px solid #F0AC5F; }
+
+  .ehr-trace-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .ehr-trace-id {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 19px;
+    font-weight: 700;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .ehr-status-badge {
+    padding: 4px 13px;
+    border-radius: 999px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    font-weight: 700;
+    color: #010101;
+    text-transform: uppercase;
+  }
+
+  .ehr-status-badge.status-pass { background: #83C167; }
+  .ehr-status-badge.status-fail { background: #FC6255; }
+  .ehr-status-badge.status-split { background: #F0AC5F; }
+
+  .ehr-excerpt {
+    font-size: 24px;
+    line-height: 1.32;
+    color: var(--ctl-text-primary, #F0F6FC);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .ehr-clash-mark {
+    background: rgba(240, 172, 95, 0.24);
+    color: #FFFF00;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-weight: 600;
+  }
+
+  .ehr-raters {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .ehr-clash-body {
+    font-size: 24px;
+    line-height: 1.34;
+    color: var(--ctl-text-primary, #F0F6FC);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .ehr-gauge-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+
+  #ehr-gauge-svg {
+    width: 420px;
+    height: 214px;
+    display: block;
+  }
+
+  .ehr-band-legend {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px 14px;
+  }
+
+  .ehr-band-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .ehr-band-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+
+  #ehr-katex-box {
+    min-height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 26px;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .ehr-kpi-row {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+
+  .ehr-kpi-box {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--ctl-card-bg-elevated, #161B22);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    text-align: center;
+  }
+
+  .ehr-kpi-label {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-text-muted, #9BA3B0);
+    letter-spacing: 0.05em;
+  }
+
+  .ehr-kpi-num {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 30px;
+    font-weight: 700;
+    margin-top: 2px;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .ehr-tally-row {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+  }
+
+  .ehr-tally-box {
+    padding: 8px 8px;
+    border-radius: 10px;
+    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-card-border, #30363D);
+    text-align: center;
+  }
+
+  .ehr-tally-label {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .ehr-tally-num {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 24px;
+    font-weight: 700;
+    margin-top: 2px;
+  }
+
+  .ehr-band-pill {
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    font-weight: 700;
+    color: #010101;
+    background: var(--ctl-blue, #58C4DD);
+    white-space: nowrap;
+  }
+
+  .ehr-ctrl-btn {
+    padding: 6px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--ctl-card-border, #30363D);
+    background: var(--ctl-card-bg, #0D1117);
+    color: var(--ctl-text-primary, #F0F6FC);
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    cursor: pointer;
+  }
+
+  .ehr-ctrl-slider {
+    width: 190px;
+    accent-color: var(--ctl-blue, #58C4DD);
+  }
+{% endblock %}
+
+{% block content %}
+  <div class="ctl-hud-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
+    <div class="ctl-hud-title-wrap">
+      <div class="ctl-kicker" id="ehr-kicker">
+        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('shield-check'), color=spec.accent_hex | default('#58C4DD'), size=22) }}{% endif %}
+        <span id="ehr-kicker-text">{{ spec.kicker | default('COMPUTED-TRUTH EVAL HARNESS') }}</span>
+      </div>
+      <h1 class="ctl-title" id="ehr-title">{{ spec.title | default('Multi-Model Evaluation Replay') }}</h1>
+    </div>
+    <div class="ehr-header-right">
+      <div class="ehr-disclosure-badge" id="ehr-disclosure-badge" data-anchor="disclosure_badge">
+        <span class="ehr-disclosure-dot" aria-hidden="true"></span>
+        <span id="ehr-disclosure-text">{{ spec.disclosure_label | default('Simulated Multi-Model Eval') }}</span>
+      </div>
+      <div class="ctl-pill" id="ehr-counter-pill" style="background: rgba(88, 196, 221, 0.16); color: #58C4DD; border: 1px solid #58C4DD;">
+        0 / 0 TRACES
+      </div>
+    </div>
+  </div>
+
+  <div class="ehr-grid">
+    <div class="ehr-left-col">
+      <div class="ctl-panel ehr-feed-panel" data-no-overlap="true" data-anchor="trace_feed">
+        <div class="ehr-subhead">
+          <span>STREAMING EVALUATION TRACES</span>
+          <span class="ehr-subhead-muted" id="ehr-window-label">ALL VERDICTS</span>
+        </div>
+        <div class="ehr-cards-stack" id="ehr-cards-stack"></div>
+        <div class="ctl-interactive-bar" id="ehr-interactive-bar"></div>
+      </div>
+
+      <div class="ctl-panel ehr-clash-panel" data-no-overlap="true" data-anchor="clash_spotlight">
+        <div class="ehr-subhead">
+          <span style="color: #F0AC5F;">QUOTE-CLASH SPOTLIGHT</span>
+          <span class="ehr-subhead-muted" id="ehr-clash-trace-id">AWAITING TRACE</span>
+        </div>
+        <p class="ehr-clash-body" id="ehr-clash-body">Streaming evaluation trace verdicts from frozen experiment artifact.</p>
+      </div>
+    </div>
+
+    <div class="ctl-panel ehr-metrics-panel" data-no-overlap="true" data-anchor="metrics_panel">
+      <div class="ehr-subhead">
+        <span id="ehr-metric-name">{{ spec.metric_name | default("COHEN'S KAPPA GAUGE") }}</span>
+        <span class="ehr-band-pill" id="ehr-band-pill">CALIBRATING</span>
+      </div>
+
+      <div class="ehr-gauge-wrap">
+        <svg id="ehr-gauge-svg" viewBox="0 0 420 214" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div class="ehr-band-legend" id="ehr-band-legend"></div>
+      </div>
+
+      <div id="ehr-katex-box"></div>
+
+      <div class="ehr-kpi-row">
+        <div class="ehr-kpi-box">
+          <div class="ehr-kpi-label" id="ehr-kpi-primary-lbl">KAPPA</div>
+          <div class="ehr-kpi-num" id="ehr-kpi-kappa" style="color: #58C4DD;">0.00</div>
+        </div>
+        <div class="ehr-kpi-box">
+          <div class="ehr-kpi-label">PRECISION</div>
+          <div class="ehr-kpi-num" id="ehr-kpi-precision" style="color: #83C167;">0.0%</div>
+        </div>
+        <div class="ehr-kpi-box">
+          <div class="ehr-kpi-label">FPR</div>
+          <div class="ehr-kpi-num" id="ehr-kpi-fpr" style="color: #FC6255;">0.0%</div>
+        </div>
+      </div>
+
+      <div class="ehr-tally-row">
+        <div class="ehr-tally-box">
+          <div class="ehr-tally-label">PASS</div>
+          <div class="ehr-tally-num" id="ehr-cnt-pass" style="color: #83C167;">0</div>
+        </div>
+        <div class="ehr-tally-box">
+          <div class="ehr-tally-label">SPLIT</div>
+          <div class="ehr-tally-num" id="ehr-cnt-split" style="color: #F0AC5F;">0</div>
+        </div>
+        <div class="ehr-tally-box">
+          <div class="ehr-tally-label">FAIL</div>
+          <div class="ehr-tally-num" id="ehr-cnt-fail" style="color: #FC6255;">0</div>
+        </div>
+        <div class="ehr-tally-box">
+          <div class="ehr-tally-label">AGREE</div>
+          <div class="ehr-tally-num" id="ehr-cnt-agree" style="color: #5CD0B3;">0%</div>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endblock %}
+
+{% block vendor_scripts %}
+  <script src="https://ctl.local/vendor/d3/d3.min.js"></script>
+  <script src="https://ctl.local/vendor/katex/katex.min.js"></script>
+{% endblock %}
+
+{% block scene_script %}
+<script>
+  (function () {
+    var ctl = window.ctl || window.WebLectureKit;
+    var cfg = window.__ctlSceneData();
+    var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 6.0);
+
+    var titleEl = document.getElementById('ehr-title');
+    var kickerTextEl = document.getElementById('ehr-kicker-text');
+    var disclosureTextEl = document.getElementById('ehr-disclosure-text');
+    var counterPillEl = document.getElementById('ehr-counter-pill');
+    var windowLabelEl = document.getElementById('ehr-window-label');
+    var cardsStackEl = document.getElementById('ehr-cards-stack');
+    var clashIdEl = document.getElementById('ehr-clash-trace-id');
+    var clashBodyEl = document.getElementById('ehr-clash-body');
+    var metricNameEl = document.getElementById('ehr-metric-name');
+    var bandPillEl = document.getElementById('ehr-band-pill');
+    var bandLegendEl = document.getElementById('ehr-band-legend');
+    var katexBoxEl = document.getElementById('ehr-katex-box');
+    var kpiPrimaryLblEl = document.getElementById('ehr-kpi-primary-lbl');
+    var kpiKappaEl = document.getElementById('ehr-kpi-kappa');
+    var kpiPrecEl = document.getElementById('ehr-kpi-precision');
+    var kpiFprEl = document.getElementById('ehr-kpi-fpr');
+    var cntPassEl = document.getElementById('ehr-cnt-pass');
+    var cntSplitEl = document.getElementById('ehr-cnt-split');
+    var cntFailEl = document.getElementById('ehr-cnt-fail');
+    var cntAgreeEl = document.getElementById('ehr-cnt-agree');
+
+    if (cfg.title && titleEl) titleEl.textContent = String(cfg.title);
+    if (cfg.kicker && kickerTextEl) kickerTextEl.textContent = String(cfg.kicker);
+    if (cfg.metric_name && metricNameEl) metricNameEl.textContent = String(cfg.metric_name);
+    if (cfg.metric_label && kpiPrimaryLblEl) kpiPrimaryLblEl.textContent = String(cfg.metric_label);
+
+    // Mandatory epistemic disclosure badge (storyboard disclosure_label or ExperimentArtifact fallback)
+    var resolvedDisclosure = String(
+      cfg.disclosure_label ||
+        (cfg.disclosure_note && String(cfg.disclosure_note).length <= 44 ? cfg.disclosure_note : '') ||
+        'Simulated Multi-Model Eval'
+    );
+    if (disclosureTextEl) disclosureTextEl.textContent = resolvedDisclosure;
+
+    var formulaTex = String(cfg.formula_tex || '\\kappa = \\frac{P_o - P_e}{1 - P_e}');
+    ctl.renderMath(katexBoxEl, formulaTex, { displayMode: false });
+
+    // Storyboard-parameterized operational gauge bands (never hardcoded domain constants when supplied)
+    var defaultBands = [
+      { label: 'Draft', short_label: 'DRAFT', min: 0.0, max: 0.5, color: ctl.color('RED', '#FC6255') },
+      { label: 'Floor', short_label: 'FLOOR', min: 0.5, max: 0.65, color: ctl.color('GOLD', '#F0AC5F') },
+      { label: 'Aligned', short_label: 'ALIGNED', min: 0.65, max: 0.8, color: ctl.color('BLUE', '#58C4DD') },
+      { label: 'High Stakes', short_label: 'HIGH', min: 0.8, max: 1.0, color: ctl.color('GREEN', '#83C167') },
+    ];
+    var rawBands =
+      (Array.isArray(cfg.bands) && cfg.bands.length > 0 && cfg.bands) ||
+      (Array.isArray(cfg.scale_bands) && cfg.scale_bands.length > 0 && cfg.scale_bands) ||
+      defaultBands;
+
+    var gaugeMin = Number(cfg.gauge_min != null ? cfg.gauge_min : rawBands[0].min);
+    var gaugeMax = Number(cfg.gauge_max != null ? cfg.gauge_max : rawBands[rawBands.length - 1].max);
+    var gaugeSpan = Math.max(1e-6, gaugeMax - gaugeMin);
+
+    var defaultTraces = [
+      {
+        id: 'T01',
+        status: 'PASS',
+        excerpt: 'Filtered duplex listings cleanly against stated investment cap.',
+        clash: '',
+        raters: ['M1: PASS', 'M2: PASS', 'M3: PASS'],
+        kappa: 0.52,
+        precision: 0.88,
+        fpr: 0.14,
+      },
+      {
+        id: 'T02',
+        status: 'SPLIT',
+        excerpt: 'Included backyard lifestyle note on a strictly cash-flow investor query.',
+        clash: 'backyard lifestyle note',
+        raters: ['M1: PASS', 'M2: FAIL', 'M3: PASS'],
+        kappa: 0.43,
+        precision: 0.72,
+        fpr: 0.28,
+      },
+      {
+        id: 'T03',
+        status: 'FAIL',
+        excerpt: 'Hallucinated HOA exemption absent from source property record.',
+        clash: 'Hallucinated HOA exemption',
+        raters: ['M1: FAIL', 'M2: FAIL', 'M3: FAIL'],
+        kappa: 0.64,
+        precision: 0.81,
+        fpr: 0.18,
+      },
+      {
+        id: 'T04',
+        status: 'PASS',
+        excerpt: 'Applied strict exclusion clause and cited verified unit breakdown.',
+        clash: '',
+        raters: ['M1: PASS', 'M2: PASS', 'M3: PASS'],
+        kappa: 0.74,
+        precision: 0.89,
+        fpr: 0.11,
+      },
+    ];
+    var traces = Array.isArray(cfg.traces) && cfg.traces.length > 0 ? cfg.traces : defaultTraces;
+    var frozenMetrics = cfg.metrics && typeof cfg.metrics === 'object' ? cfg.metrics : {};
+
+    // Build D3 segmented operational-band semi-circular gauge
+    var svg = window.d3.select('#ehr-gauge-svg');
+    var gaugeG = svg.append('g').attr('transform', 'translate(210, 178)');
+    var innerR = 112;
+    var outerR = 148;
+
+    function _valToAngle(v) {
+      var u = ctl.clamp01((Number(v) - gaugeMin) / gaugeSpan);
+      return -Math.PI / 2 + Math.PI * u;
+    }
+
+    // Background band segments
+    bandLegendEl.innerHTML = '';
+    for (var bi = 0; bi < rawBands.length; bi++) {
+      var b = rawBands[bi];
+      var bCol = String(b.color || ctl.color('BLUE', '#58C4DD'));
+      var segArc = window.d3
+        .arc()
+        .innerRadius(innerR)
+        .outerRadius(outerR)
+        .startAngle(_valToAngle(b.min))
+        .endAngle(_valToAngle(b.max))
+        .padAngle(0.014)
+        .cornerRadius(4);
+      gaugeG
+        .append('path')
+        .attr('d', segArc())
+        .attr('fill', bCol)
+        .attr('fill-opacity', 0.24)
+        .attr('stroke', bCol)
+        .attr('stroke-width', 1.5);
+
+      var tickAng = _valToAngle(b.max) - Math.PI / 2;
+      if (bi < rawBands.length - 1) {
+        var tx = Math.cos(tickAng) * (outerR + 24);
+        var ty = Math.sin(tickAng) * (outerR + 24);
+        gaugeG
+          .append('text')
+          .attr('x', tx.toFixed(1))
+          .attr('y', (ty + 5).toFixed(1))
+          .attr('text-anchor', 'middle')
+          .attr('fill', '#9BA3B0')
+          .attr('font-family', 'JetBrainsMonoNL, monospace')
+          .attr('font-size', '17px')
+          .text(Number(b.max).toFixed(2));
+      }
+
+      var chip = document.createElement('span');
+      chip.className = 'ehr-band-chip';
+      var sw = document.createElement('span');
+      sw.className = 'ehr-band-swatch';
+      sw.style.background = bCol;
+      var txt = document.createElement('span');
+      txt.textContent = String(b.short_label || b.label || '') + ' ' + Number(b.min).toFixed(2) + '–' + Number(b.max).toFixed(2);
+      chip.appendChild(sw);
+      chip.appendChild(txt);
+      bandLegendEl.appendChild(chip);
+    }
+
+    var fgArcGen = window.d3
+      .arc()
+      .innerRadius(innerR + 6)
+      .outerRadius(outerR - 6)
+      .startAngle(-Math.PI / 2)
+      .cornerRadius(6);
+    var fgArcPath = gaugeG.append('path').attr('fill', ctl.color('BLUE', '#58C4DD'));
+
+    var needleLine = gaugeG
+      .append('line')
+      .attr('x1', 0)
+      .attr('y1', -(innerR - 6))
+      .attr('x2', 0)
+      .attr('y2', -(outerR + 10))
+      .attr('stroke', '#F0F6FC')
+      .attr('stroke-width', 4.5)
+      .attr('stroke-linecap', 'round');
+
+    var gaugeValueText = gaugeG
+      .append('text')
+      .attr('text-anchor', 'middle')
+      .attr('y', -36)
+      .attr('fill', '#F0F6FC')
+      .attr('font-family', 'JetBrainsMonoNL, monospace')
+      .attr('font-size', '46px')
+      .attr('font-weight', '700')
+      .text('0.00');
+
+    var gaugeCaptionText = gaugeG
+      .append('text')
+      .attr('text-anchor', 'middle')
+      .attr('y', -6)
+      .attr('fill', '#9BA3B0')
+      .attr('font-family', 'JetBrainsMonoNL, monospace')
+      .attr('font-size', '18px')
+      .text(String(cfg.gauge_caption || 'RUNNING KAPPA'));
+
+    function _renderHighlightedText(container, text, highlight) {
+      container.innerHTML = '';
+      var full = String(text || '');
+      var sub = String(highlight || '');
+      if (!sub || full.indexOf(sub) === -1) {
+        container.textContent = full;
+        return;
+      }
+      var idx = full.indexOf(sub);
+      container.appendChild(document.createTextNode(full.slice(0, idx)));
+      var mark = document.createElement('mark');
+      mark.className = 'ehr-clash-mark';
+      mark.textContent = full.slice(idx, idx + sub.length);
+      container.appendChild(mark);
+      container.appendChild(document.createTextNode(full.slice(idx + sub.length)));
+    }
+
+    function _findBand(val) {
+      for (var i = 0; i < rawBands.length; i++) {
+        var b = rawBands[i];
+        if (val >= Number(b.min) - 1e-6 && (val < Number(b.max) || i === rawBands.length - 1)) {
+          return b;
+        }
+      }
+      return rawBands[0];
+    }
+
+    function _resolveTraceTime(tr, idx, total) {
+      if (typeof tr.at_s === 'number') return tr.at_s;
+      if (tr.word_cue) {
+        return ctl.wordTime(String(tr.word_cue), {
+          fallbackS: ((idx + 0.35) / Math.max(1, total)) * DURATION * 0.84,
+        });
+      }
+      if (tr.cue_id) {
+        return ctl.at(String(tr.cue_id), ((idx + 0.35) / Math.max(1, total)) * DURATION * 0.84);
+      }
+      return ((idx + 0.25) / Math.max(1, total)) * DURATION * 0.84;
+    }
+
+    var scheduledTimes = traces.map(function (tr, idx) {
+      return _resolveTraceTime(tr, idx, traces.length);
+    });
+
+    ctl.sfx('whoosh_in', 0.05, -2.0);
+    for (var si = 0; si < traces.length; si++) {
+      var stL = String(traces[si].status || traces[si].verdict || 'PASS').toLowerCase();
+      ctl.sfx(stL === 'split' || stL === 'fail' ? 'thud_alert' : 'tick_soft', scheduledTimes[si], -2.5);
+    }
+
+    var decimals = Number(cfg.metric_decimals != null ? cfg.metric_decimals : 2);
+    var activeFilter = 'ALL';
+    var activeCountState = 0;
+
+    function _resolveFinalMetric(keys, fallbackVal) {
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (typeof frozenMetrics[k] === 'number') return Number(frozenMetrics[k]);
+        if (typeof cfg[k] === 'number') return Number(cfg[k]);
+      }
+      return fallbackVal;
+    }
+
+    var finalKappa = _resolveFinalMetric(['cohens_kappa', 'kappa', 'score'], null);
+    var finalPrecision = _resolveFinalMetric(['precision'], null);
+    var finalFpr = _resolveFinalMetric(['fpr', 'false_positive_rate'], null);
+
+    function renderState(_containerEl, state, _tokens) {
+      var visibleCount = Math.max(0, Math.min(traces.length, Math.trunc(Number(state.visibleCount || 0))));
+      var filterStatus = state.filterStatus ? String(state.filterStatus).toUpperCase() : 'ALL';
+      activeFilter = filterStatus;
+      activeCountState = visibleCount;
+
+      counterPillEl.textContent = visibleCount + ' / ' + traces.length + ' TRACES';
+      windowLabelEl.textContent = filterStatus === 'ALL' ? 'ALL VERDICTS' : 'FILTER: ' + filterStatus;
+
+      var passN = 0;
+      var splitN = 0;
+      var failN = 0;
+      var filtered = [];
+      var latestClashTrace = null;
+
+      for (var i = 0; i < visibleCount; i++) {
+        var tr = traces[i];
+        var st = String(tr.status || tr.verdict || 'PASS').toUpperCase();
+        if (st === 'PASS') passN += 1;
+        else if (st === 'FAIL') failN += 1;
+        else splitN += 1;
+
+        if (tr.clash || tr.quote_highlight || st === 'SPLIT' || st === 'FAIL') {
+          latestClashTrace = tr;
+        }
+        if (filterStatus === 'ALL' || st === filterStatus) {
+          filtered.push(tr);
+        }
+      }
+
+      cntPassEl.textContent = String(passN);
+      cntSplitEl.textContent = String(splitN);
+      cntFailEl.textContent = String(failN);
+      var agreePct = visibleCount > 0 ? Math.round(((passN + failN) / visibleCount) * 100) : 0;
+      cntAgreeEl.textContent = agreePct + '%';
+
+      // Sliding window of latest 3 traces guarantees zero overflow past 925px caption safe zone
+      var windowCards = filtered.slice(Math.max(0, filtered.length - 3));
+      cardsStackEl.innerHTML = '';
+      for (var j = 0; j < windowCards.length; j++) {
+        var item = windowCards[j];
+        var statusUpper = String(item.status || item.verdict || 'PASS').toUpperCase();
+        var statusSlug = statusUpper.toLowerCase();
+        var card = document.createElement('div');
+        card.className = 'ehr-trace-card status-' + statusSlug + (j === windowCards.length - 1 ? ' is-latest' : '');
+
+        var top = document.createElement('div');
+        top.className = 'ehr-trace-top';
+        var idSpan = document.createElement('span');
+        idSpan.className = 'ehr-trace-id';
+        idSpan.textContent = String(item.id || item.trace_id || ('T' + String(j + 1).padStart(2, '0')));
+        var badge = document.createElement('span');
+        badge.className = 'ehr-status-badge status-' + statusSlug;
+        badge.textContent = statusUpper;
+        top.appendChild(idSpan);
+        top.appendChild(badge);
+        card.appendChild(top);
+
+        var ex = document.createElement('p');
+        ex.className = 'ehr-excerpt';
+        _renderHighlightedText(
+          ex,
+          item.excerpt || item.text || item.summary || '',
+          item.clash || item.quote_highlight || item.disagreement_quote || ''
+        );
+        card.appendChild(ex);
+
+        var ratersArr = Array.isArray(item.raters)
+          ? item.raters
+          : Array.isArray(item.votes)
+            ? item.votes
+            : [];
+        if (ratersArr.length > 0) {
+          var rEl = document.createElement('div');
+          rEl.className = 'ehr-raters';
+          rEl.textContent = ratersArr.join('  ·  ');
+          card.appendChild(rEl);
+        }
+        cardsStackEl.appendChild(card);
+      }
+
+      // Update quote-clash spotlight panel
+      if (latestClashTrace) {
+        clashIdEl.textContent =
+          String(latestClashTrace.id || latestClashTrace.trace_id || 'TRACE') +
+          ' · ' +
+          String(latestClashTrace.status || latestClashTrace.verdict || 'SPLIT').toUpperCase();
+        _renderHighlightedText(
+          clashBodyEl,
+          latestClashTrace.excerpt || latestClashTrace.text || latestClashTrace.summary || '',
+          latestClashTrace.clash || latestClashTrace.quote_highlight || latestClashTrace.disagreement_quote || ''
+        );
+      } else if (visibleCount > 0) {
+        var curTr = traces[visibleCount - 1];
+        clashIdEl.textContent = String(curTr.id || curTr.trace_id || 'TRACE') + ' · CONSENSUS';
+        clashBodyEl.textContent = String(curTr.excerpt || curTr.text || 'All raters aligned on active trace.');
+      } else {
+        clashIdEl.textContent = 'READY';
+        clashBodyEl.textContent = String(
+          cfg.hypothesis || 'Streaming frozen evaluation verdicts and live agreement metrics.'
+        );
+      }
+
+      // Compute running kappa, precision, FPR strictly from frozen payload (no hardcoded constants)
+      var frac = traces.length > 0 ? visibleCount / traces.length : 0;
+      var runKappa = gaugeMin;
+      var runPrec = 0.0;
+      var runFpr = 0.0;
+
+      if (visibleCount > 0) {
+        var lastTr = traces[visibleCount - 1];
+        if (typeof lastTr.kappa === 'number') {
+          runKappa = Number(lastTr.kappa);
+        } else if (typeof lastTr.score === 'number') {
+          runKappa = Number(lastTr.score);
+        } else if (finalKappa !== null) {
+          runKappa = ctl.lerp(gaugeMin, finalKappa, frac);
+        } else {
+          runKappa = ctl.clamp((passN + failN) / visibleCount, gaugeMin, gaugeMax);
+        }
+
+        if (typeof lastTr.precision === 'number') {
+          runPrec = Number(lastTr.precision);
+        } else if (finalPrecision !== null) {
+          runPrec = finalPrecision * frac;
+        } else {
+          runPrec = passN / Math.max(1, passN + splitN);
+        }
+
+        if (typeof lastTr.fpr === 'number') {
+          runFpr = Number(lastTr.fpr);
+        } else if (finalFpr !== null) {
+          runFpr = finalFpr * frac;
+        } else {
+          runFpr = splitN / Math.max(1, visibleCount);
+        }
+      }
+
+      if (typeof state.overrideMetric === 'number') {
+        runKappa = Number(state.overrideMetric);
+      }
+
+      var clampedK = ctl.clamp(runKappa, gaugeMin, gaugeMax);
+      var activeBand = _findBand(clampedK);
+      var bandColor = String((activeBand && activeBand.color) || ctl.color('BLUE', '#58C4DD'));
+
+      fgArcPath.attr('d', fgArcGen.endAngle(_valToAngle(clampedK))()).attr('fill', bandColor);
+      var needleAng = _valToAngle(clampedK) - Math.PI / 2;
+      needleLine
+        .attr('x1', (Math.cos(needleAng) * (innerR - 6)).toFixed(1))
+        .attr('y1', (Math.sin(needleAng) * (innerR - 6)).toFixed(1))
+        .attr('x2', (Math.cos(needleAng) * (outerR + 10)).toFixed(1))
+        .attr('y2', (Math.sin(needleAng) * (outerR + 10)).toFixed(1))
+        .attr('stroke', '#F0F6FC');
+
+      gaugeValueText.text(clampedK.toFixed(decimals));
+      bandPillEl.textContent = String((activeBand && activeBand.label) || 'BAND').toUpperCase();
+      bandPillEl.style.background = bandColor;
+
+      kpiKappaEl.textContent = clampedK.toFixed(decimals);
+      kpiKappaEl.style.color = bandColor;
+      kpiPrecEl.textContent = (ctl.clamp01(runPrec) * 100).toFixed(1) + '%';
+      kpiFprEl.textContent = (ctl.clamp01(runFpr) * 100).toFixed(1) + '%';
+      kpiFprEl.style.color = runFpr > 0.25 ? '#FC6255' : runFpr > 0.12 ? '#F0AC5F' : '#83C167';
+      return true;
+    }
+
+    function setTime(tSeconds, _data, _anchors) {
+      var t = ctl.clamp(Number(tSeconds) || 0, 0, DURATION);
+      var count = 0;
+      for (var i = 0; i < scheduledTimes.length; i++) {
+        if (t >= scheduledTimes[i] - 1e-6) {
+          count = i + 1;
+        }
+      }
+      return renderState(
+        document.getElementById('scene-root'),
+        { visibleCount: count, filterStatus: 'ALL' },
+        ctl.tokens()
+      );
+    }
+
+    function mountInteractive(containerEl, _opts) {
+      var host = containerEl || document.getElementById('ehr-interactive-bar');
+      if (!host) return;
+      host.innerHTML = '';
+
+      var filters = ['ALL', 'PASS', 'SPLIT', 'FAIL'];
+      for (var i = 0; i < filters.length; i++) {
+        (function (lbl) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ehr-ctrl-btn';
+          btn.textContent = lbl;
+          btn.addEventListener('click', function () {
+            renderState(
+              document.getElementById('scene-root'),
+              { visibleCount: Math.max(1, activeCountState || traces.length), filterStatus: lbl },
+              ctl.tokens()
+            );
+          });
+          host.appendChild(btn);
+        })(filters[i]);
+      }
+
+      var slider = document.createElement('input');
+      slider.type = 'range';
+      slider.className = 'ehr-ctrl-slider';
+      slider.min = '0';
+      slider.max = String(traces.length);
+      slider.step = '1';
+      slider.value = String(traces.length);
+      slider.setAttribute('aria-label', 'Trace replay step');
+      slider.addEventListener('input', function () {
+        renderState(
+          document.getElementById('scene-root'),
+          { visibleCount: Number(slider.value), filterStatus: activeFilter },
+          ctl.tokens()
+        );
+      });
+      host.appendChild(slider);
+    }
+
+    var widget = ctl.registerWidget({
+      id: 'eval_harness_replay',
+      renderState: renderState,
+      setTime: setTime,
+      mountInteractive: mountInteractive,
+    });
+
+    if (ctl.mode() === 'interactive') {
+      mountInteractive(document.getElementById('ehr-interactive-bar'), {});
+    }
+
+    window.__ctlSceneTick = function (t) {
+      return widget.setTime(t, cfg, ctl.anchors());
+    };
+    window.__ctlSetTime = window.__ctlSceneTick;
+    window.__ctlSceneTick(0);
+    window.__ctlReady = Promise.resolve(true);
+  })();
+</script>
+{% endblock %}

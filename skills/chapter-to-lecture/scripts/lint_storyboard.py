@@ -1,6 +1,6 @@
 """Stage 2 deterministic pre-render storyboard linter (`lint_storyboard.py`).
 
-Enforces all 15 deterministic v4/v5 rules (`L01`-`L15`) at $0 API cost before Stage 3 TTS begins:
+Enforces all 16 deterministic v4/v5 rules (`L01`-`L16`) at $0 API cost before Stage 3 TTS begins:
   - L01: Schema, Provenance & Silent `omitted_topics[]` Ref Integrity (`DirectorStoryboard`, `omitted_topics[]`, `chapter_knowledge.json`)
   - L02: Empirical 3b1b WPM, Per-Beat Sanity, Pause-Tier & Silence Budget (165-185 overall, 175-205 active, 8-14% silence)
   - L03: Spoken-Math, Vocal-Tag Presence & TTS Tag Hygiene (bans LaTeX, Unicode math, SSML, `<long pause>`, caption leaks)
@@ -11,11 +11,12 @@ Enforces all 15 deterministic v4/v5 rules (`L01`-`L15`) at $0 API cost before St
   - L08: Audio <-> Visual Anchor & Asset Parity (strict 1:1 `<anchor/>` <-> `anchor:`, asset refs/anchors)
   - L09: Visual Design, Anti-Slide-Deck Caps & Copyright Policy (`<= 4` colors, `RESERVED_EMPTY`, `redraw_first`, HTML card caps & two-tier overlap)
   - L10: TeX-Free Math Dry-Run Gate (`tex2typst` + `typst.compile()` when `math_engine == "typst"`)
-  - L11: Standalone YouTube Self-Containment Gate (zero handout/study-sheet mentions, zero spoken/visual book/page/chapter/figure/further-reading plugs anywhere including final beat, internal IDs guard, unclosed sibling crowding guard, muted `source_citation` allowance)
+  - L11: Standalone YouTube Self-Containment Gate (zero handout/study-sheet mentions, zero spoken/visual book/page/chapter/next-video/figure/further-reading plugs anywhere including final beat; explicitly permits domain-level world-map visuals/outros without chapter or next-video plugs; internal IDs & unclosed sibling crowding guards; muted `source_citation` allowance)
   - L12: Visual-Cadence & Shot Rhythm Guard (legacy V1-V4: WARNING-only; V5 mode: ERROR with >20s static window, shot/camera diversity, editorial_plate parallax/rack-focus)
   - L13: Transition Continuity & Object Permanence (V5 mode ERROR: >=40% carry_morph, <=20% fade_clear, zero consecutive fade_clear, carry_objects[] continuity)
   - L14: Anti-Slide-Deck Composition Cap (V5 mode ERROR: <=20% SPLIT_STAGE_COMPARE, zero consecutive splits, <=2 boxed assets/containers per beat w/ single act7 exception)
   - L15: Concrete-Before-Abstraction (V5 mode WARNING, ERROR w/ --strict: first primary eq_id intro requires CONCRETE_TO_SYMBOL_MORPH / LIVE_PARAM_EXPLORER or concrete preceding carry_objects[]; exempts rewrites/callbacks/act7)
+  - L16: Computed-Truth Epistemic Honesty, Artifact Integrity, Runtime Cap & Omni Audio Hygiene (`L16a` artifact SHA-256 + `llm_simulated_raters` disclosure, `L16b` <=35% demo runtime cap WARNING / ERROR w/ --strict, `L16c` no orphaned `experiment_ref`, `L16d` `omni_video` `strip_audio: false` zero-narration-overlap guard)
 
 CLI usage:
     python lint_storyboard.py --workspace <chapter_dir> [--v5] [--strict] [--json]
@@ -36,6 +37,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from run_experiments import (
+    ExperimentIntegrityError,
+    load_and_verify_experiment,
+    resolve_experiment_artifact_path,
+)
 from schemas import (
     ACT_ORDER,
     ANCHOR_TAG_RE,
@@ -43,6 +49,7 @@ from schemas import (
     OPENING_ACTS,
     ChapterKnowledge,
     DirectorStoryboard,
+    ExperimentArtifact,
     StrictModel,
     load_project_manifest,
     save_json_atomic,
@@ -127,13 +134,17 @@ _L11_BOOK_PUNT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# L11c: Chapter-index framing — ERROR everywhere (titles/headers/markers/beats; exempt ONLY in spec.source_citation)
+# L11c: Chapter-index & sequel-video framing — ERROR everywhere (titles/headers/markers/beats; exempt ONLY in spec.source_citation)
+# Explicitly allows domain-framed world-map visuals/outros (e.g. "Automated Judges" tower, "next engineering puzzle")
+# while strictly banning "Chapter N", "next chapter", "next video", "click here for ...", etc.
 _L11_CHAPTER_FRAMING_RE = re.compile(
     rf"\b(?:"
     rf"(?:welcome\s+to|in|from|read|open|next|last|previous|this)\s+chapter\b"
     rf"|chapter\s+{_SPOKEN_NUM_PAT}\b"
     rf"|the\s+chapter(?:'s|’s)?\b"
     rf"|ch\.\s*\d+\b"
+    rf"|(?:next|previous|last)\s+(?:video|episode|lecture|installment)\b"
+    rf"|click\s+(?:here|below|above|the\s+link)\s+(?:for|to\s+(?:watch|see|open))\b"
     rf")",
     re.IGNORECASE,
 )
@@ -202,6 +213,28 @@ _L14_BOX_CTOR_RE = re.compile(
     r"\b(?:GlassCard|MetricStatCard|CalloutBanner|EditorialFrame)\b",
 )
 _L15_CONCRETE_SHOTS: frozenset[str] = frozenset({"CONCRETE_TO_SYMBOL_MORPH", "LIVE_PARAM_EXPLORER"})
+
+# L16: Computed-Truth epistemic honesty, runtime cap & omni_video audio hygiene
+_L16_DEMO_RUNTIME_CAP: float = 0.35
+_L16_SIMULATED_DISCLOSURE_RE = re.compile(
+    r"\b(?:"
+    r"simulated|synthetic|multi[-\s]?model|llm(?:s|\s+(?:raters?|judges?|models?|reviewers?))?"
+    r"|(?:two|three|four|five|multiple|language|ai)\s+models?"
+    r"|(?:ai|model)\s+(?:raters?|judges?|reviewers?|personas?)"
+    r"|models"
+    r")\b",
+    re.IGNORECASE,
+)
+_L16_DECEPTIVE_HUMAN_CLAIM_RE = re.compile(
+    r"(?:"
+    r"\b(?:(?:two|three|four|five|\d+|our|real|actual)\s+)?(?:real\s+)?human\s+"
+    r"(?:engineers?|annotators?|reviewers?|raters?|experts?|team|graders?)\s+"
+    r"(?:graded|scored|labeled|labelled|rated|evaluated|judged|reviewed)\b"
+    r"|(?<!\bnot\s)\b(?:graded|scored|labeled|labelled|rated|evaluated)\s+by\s+"
+    r"(?:(?:two|three|four|five|\d+|real|actual)\s+)?humans?\b"
+    r")",
+    re.IGNORECASE,
+)
 
 # Metadata / structural / duplicate keys skipped when counting rendered html_card words
 _SPEC_NON_TEXT_KEYS: frozenset[str] = frozenset(
@@ -362,6 +395,7 @@ class LintMetrics(StrictModel):
     max_html_card_words: int = 0
     cadence_warning_count: int = 0
     v5_motion_mode: bool = False
+    computed_truth_runtime_ratio: float = 0.0
 
 
 class StoryboardLintReport(StrictModel):
@@ -1599,6 +1633,53 @@ def _check_l10_math_dry_run(
                     )
 
 
+def _extract_visible_motion_spec_texts(spec: dict[str, Any]) -> str:
+    """Extract user-visible strings from ``html_motion`` / ``web_scene_spec`` (excl. internal IDs)."""
+    parts: list[str] = []
+    for key in (
+        "title",
+        "act_label",
+        "subtitle",
+        "eyebrow",
+        "badge",
+        "caption",
+        "before_badge",
+        "after_badge",
+        "before_text",
+        "after_text",
+        "outro_label",
+        "horizon_label",
+        "target_label",
+        "disclosure_label",
+    ):
+        val = spec.get(key)
+        if isinstance(val, str) and val.strip():
+            parts.append(val.strip())
+    hunks = spec.get("hunks")
+    if isinstance(hunks, list):
+        for hunk in hunks:
+            if isinstance(hunk, dict):
+                for key in ("section_title", "before", "after"):
+                    val = hunk.get(key)
+                    if isinstance(val, str) and val.strip():
+                        parts.append(val.strip())
+    # World-map districts / pins (domain labels & stage tags ONLY — never internal chapter_id)
+    for container_key in ("districts", "pins"):
+        container = spec.get(container_key)
+        entries = (
+            list(container.values())
+            if isinstance(container, dict)
+            else (container if isinstance(container, list) else [])
+        )
+        for item in entries:
+            if isinstance(item, dict):
+                for key in ("label", "stage_tag", "subtitle", "caption", "title"):
+                    val = item.get(key)
+                    if isinstance(val, str) and val.strip():
+                        parts.append(val.strip())
+    return " ".join(parts)
+
+
 def _extract_asset_l11_texts(asset: Any) -> tuple[str, str | None]:
     """Extract ``(body_text, source_citation_or_none)`` from an ``AssetSpec`` for L11 scanning."""
     spec = asset.spec
@@ -1625,28 +1706,7 @@ def _extract_asset_l11_texts(asset: Any) -> tuple[str, str | None]:
                             parts.append(val.strip())
         return " ".join(parts), citation
     if asset.producer == "html_motion":
-        parts = []
-        for key in (
-            "title",
-            "act_label",
-            "subtitle",
-            "before_badge",
-            "after_badge",
-            "before_text",
-            "after_text",
-        ):
-            val = spec.get(key)
-            if isinstance(val, str) and val.strip():
-                parts.append(val.strip())
-        hunks = spec.get("hunks")
-        if isinstance(hunks, list):
-            for hunk in hunks:
-                if isinstance(hunk, dict):
-                    for key in ("section_title", "before", "after"):
-                        val = hunk.get(key)
-                        if isinstance(val, str) and val.strip():
-                            parts.append(val.strip())
-        return " ".join(parts), citation
+        return _extract_visible_motion_spec_texts(spec), citation
     if asset.producer in ("editorial_plate", "icon_emblem"):
         # Scan ONLY user-visible fallback_card text (never spec["prompt"] / layer descriptions).
         parts = []
@@ -1689,7 +1749,13 @@ def _check_l11_standalone_self_containment(
     storyboard: DirectorStoryboard,
     findings: list[LintFinding],
 ) -> int:
-    """Enforce V3 Rule L11 (`L11a`-`L11g`) Standalone YouTube Self-Containment Gate."""
+    """Enforce V3/V5 Rule L11 (`L11a`-`L11g`) Standalone YouTube Self-Containment Gate.
+
+    Explicitly permits domain-framed Story World map visuals/outros (e.g. lighting up an
+    "Automated Judges" district tower or posing a domain-level curiosity bridge) while
+    strictly banning "Chapter N", "next chapter", "next video", "see the book", and
+    "Further Reading".
+    """
     before = len(findings)
 
     def _scan_title_or_card_body(
@@ -1740,7 +1806,7 @@ def _check_l11_standalone_self_containment(
             sub_rule="L11c",
             severity="ERROR",
             surface=surface,
-            detail="Chapter-index framing leak",
+            detail="Chapter-index / sequel-video framing leak",
             scene_id=scene_id,
             beat_id=beat_id,
         )
@@ -1792,7 +1858,18 @@ def _check_l11_standalone_self_containment(
         ):
             _scan_title_or_card_body(text_val, surface=field_name, scene_id=scene.scene_id)
 
-        # Scene assets (html_card, d2_diagram, mpl_chart)
+        # Optional V5 WebScene spec visible labels (e.g. world_map_flyin districts/pins)
+        if isinstance(scene.web_scene_spec, dict):
+            web_spec_text = _extract_visible_motion_spec_texts(scene.web_scene_spec)
+            if web_spec_text:
+                _scan_title_or_card_body(
+                    web_spec_text,
+                    surface="scene.web_scene_spec",
+                    scene_id=scene.scene_id,
+                    check_l11f=False,
+                )
+
+        # Scene assets (html_card, d2_diagram, mpl_chart, html_motion)
         for asset in scene.assets:
             body_text, citation = _extract_asset_l11_texts(asset)
             if citation:
@@ -2482,6 +2559,377 @@ def _check_l15_concrete_before_abstraction(
             prev_beat = beat
 
 
+def _is_experiment_data_ref(raw_ref: str) -> bool:
+    """Return True when a ``data_ref`` string targets a Stage 2b experiment artifact."""
+    ref = raw_ref.strip()
+    if not ref:
+        return False
+    norm = ref.replace("\\", "/")
+    if "/experiments/" in norm or norm.startswith("experiments/"):
+        return True
+    return "/" not in norm and "." not in norm
+
+
+def _resolve_storyboard_exp_path(workspace: Path, raw_ref: str) -> Path:
+    """Resolve slug, ``experiments/<id>.json``, workspace-relative, or absolute artifact path."""
+    ref = raw_ref.strip()
+    cand_path = Path(ref)
+    if cand_path.is_absolute():
+        return cand_path
+    norm = ref.replace("\\", "/")
+    if norm.startswith("experiments/"):
+        cand_ped = workspace / "02_pedagogy" / ref
+        if cand_ped.is_file():
+            return cand_ped
+        cand_direct = workspace / ref
+        if cand_direct.is_file():
+            return cand_direct
+        return cand_ped
+    return resolve_experiment_artifact_path(workspace, ref)
+
+
+def _normalize_exp_key(raw_ref: str) -> str:
+    """Normalize any experiment path or slug into its canonical ``exp_id`` stem."""
+    ref = raw_ref.strip().replace("\\", "/")
+    p = Path(ref)
+    return p.stem if p.suffix.lower() == ".json" else p.name
+
+
+def _as_optional_float(val: Any) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    return None
+
+
+def _check_l16_computed_truth_and_media_guards(
+    storyboard: DirectorStoryboard,
+    workspace: Path | None,
+    total_time_s: float,
+    findings: list[LintFinding],
+    *,
+    strict: bool = False,
+) -> float:
+    """Enforce Phase 2 Rule L16 (`L16a`-`L16d`) for Computed-Truth & Omni video audio hygiene."""
+    artifact_cache: dict[Path, ExperimentArtifact | Exception] = {}
+
+    def _load_cached(exp_path: Path) -> ExperimentArtifact | Exception:
+        key = exp_path.resolve() if exp_path.exists() else exp_path
+        if key not in artifact_cache:
+            try:
+                artifact_cache[key] = load_and_verify_experiment(
+                    exp_path,
+                    require_assertions_passed=True,
+                )
+            except (FileNotFoundError, ExperimentIntegrityError, ValueError, OSError) as exc:
+                artifact_cache[key] = exc
+        return artifact_cache[key]
+
+    demo_time_s = 0.0
+
+    for scene in storyboard.scenes:
+        scene_exp_refs: list[tuple[str, str, str | None]] = []
+        asset_exp_keys: dict[str, set[str]] = {}
+        web_spec_exp_keys: set[str] = set()
+
+        if scene.experiment_ref and scene.experiment_ref.strip():
+            scene_exp_refs.append((scene.experiment_ref.strip(), "scene.experiment_ref", None))
+
+        if isinstance(scene.web_scene_spec, dict):
+            raw_ws_data = scene.web_scene_spec.get("data_ref")
+            if isinstance(raw_ws_data, str) and _is_experiment_data_ref(raw_ws_data):
+                cleaned = raw_ws_data.strip()
+                scene_exp_refs.append((cleaned, "scene.web_scene_spec.data_ref", None))
+                web_spec_exp_keys.add(_normalize_exp_key(cleaned))
+            raw_ws_exp = scene.web_scene_spec.get("experiment_ref")
+            if isinstance(raw_ws_exp, str) and raw_ws_exp.strip():
+                cleaned = raw_ws_exp.strip()
+                scene_exp_refs.append((cleaned, "scene.web_scene_spec.experiment_ref", None))
+                web_spec_exp_keys.add(_normalize_exp_key(cleaned))
+
+        for asset in scene.assets:
+            keys_for_asset: set[str] = set()
+            if asset.data_ref and _is_experiment_data_ref(asset.data_ref):
+                cleaned = asset.data_ref.strip()
+                scene_exp_refs.append((cleaned, f"asset[{asset.asset_id!r}].data_ref", None))
+                keys_for_asset.add(_normalize_exp_key(cleaned))
+            raw_spec_data = asset.spec.get("data_ref")
+            if isinstance(raw_spec_data, str) and _is_experiment_data_ref(raw_spec_data):
+                cleaned = raw_spec_data.strip()
+                scene_exp_refs.append((cleaned, f"asset[{asset.asset_id!r}].spec.data_ref", None))
+                keys_for_asset.add(_normalize_exp_key(cleaned))
+            raw_spec_exp = asset.spec.get("experiment_ref")
+            if isinstance(raw_spec_exp, str) and raw_spec_exp.strip():
+                cleaned = raw_spec_exp.strip()
+                scene_exp_refs.append(
+                    (cleaned, f"asset[{asset.asset_id!r}].spec.experiment_ref", None)
+                )
+                keys_for_asset.add(_normalize_exp_key(cleaned))
+            if keys_for_asset:
+                asset_exp_keys[asset.asset_id] = keys_for_asset
+
+        beat_exp_keys: set[str] = set()
+        for beat in scene.beats:
+            b_exp = beat.visual_track.experiment_ref
+            if b_exp and b_exp.strip():
+                cleaned = b_exp.strip()
+                scene_exp_refs.append((cleaned, "beat.visual_track.experiment_ref", beat.beat_id))
+                beat_exp_keys.add(_normalize_exp_key(cleaned))
+
+        # L16a: Verify existence, SHA-256 integrity, assertions & llm_simulated_raters disclosure
+        verified_in_scene: dict[str, ExperimentArtifact] = {}
+        reported_ref_errors: set[tuple[str, str | None]] = set()
+        if workspace is not None:
+            for raw_ref, surface, beat_id in scene_exp_refs:
+                exp_path = _resolve_storyboard_exp_path(workspace, raw_ref)
+                loaded = _load_cached(exp_path)
+                if isinstance(loaded, Exception):
+                    err_key = (raw_ref, beat_id)
+                    if err_key in reported_ref_errors:
+                        continue
+                    reported_ref_errors.add(err_key)
+                    if isinstance(loaded, FileNotFoundError):
+                        _add(
+                            findings,
+                            "L16",
+                            "ERROR",
+                            f"[L16a] Referenced experiment artifact {raw_ref!r} ({surface}) "
+                            f"not found at {exp_path}; run Stage 2b run_experiments.py before "
+                            "compiling the storyboard.",
+                            scene_id=scene.scene_id,
+                            beat_id=beat_id,
+                        )
+                    else:
+                        _add(
+                            findings,
+                            "L16",
+                            "ERROR",
+                            f"[L16a] Referenced experiment artifact {raw_ref!r} ({surface}) "
+                            f"failed SHA-256 / assertion verification: {loaded}",
+                            scene_id=scene.scene_id,
+                            beat_id=beat_id,
+                        )
+                else:
+                    verified_in_scene[loaded.exp_id] = loaded
+
+        for exp_id, artifact in sorted(verified_in_scene.items()):
+            if (
+                artifact.source_type == "llm_simulated_raters"
+                or artifact.epistemic_disclosure_required
+            ):
+                spoken_parts: list[str] = []
+                for beat in scene.beats:
+                    spoken_clean = strip_spoken_tags(beat.audio_track.spoken_text)
+                    caption = beat.audio_track.caption_text
+                    spoken_parts.append(spoken_clean)
+                    for field_name, text_val in (
+                        ("spoken_text", spoken_clean),
+                        ("caption_text", caption),
+                    ):
+                        match = _L16_DECEPTIVE_HUMAN_CLAIM_RE.search(text_val)
+                        if match:
+                            _add(
+                                findings,
+                                "L16",
+                                "ERROR",
+                                f"[L16a] Scene references llm_simulated_raters experiment "
+                                f"{exp_id!r} but {field_name} falsely claims human annotators "
+                                f"({match.group(0)!r}); disclose simulated LLM raters "
+                                "transparently.",
+                                scene_id=scene.scene_id,
+                                beat_id=beat.beat_id,
+                            )
+                combined_spoken = " ".join(spoken_parts)
+                if not _L16_SIMULATED_DISCLOSURE_RE.search(combined_spoken):
+                    _add(
+                        findings,
+                        "L16",
+                        "ERROR",
+                        f"[L16a] Scene references llm_simulated_raters experiment {exp_id!r} "
+                        "without transparent disclosure wording in narration; explicitly state "
+                        "that simulated/synthetic LLM models (not human annotators) produced "
+                        "the ratings.",
+                        scene_id=scene.scene_id,
+                    )
+
+        # L16c: If scene.experiment_ref is declared, verify at least one beat/asset/web binds it
+        if scene.experiment_ref and scene.experiment_ref.strip():
+            scene_exp_key = _normalize_exp_key(scene.experiment_ref)
+            bound_by_beat = scene_exp_key in beat_exp_keys
+            bound_by_asset = any(scene_exp_key in keys for keys in asset_exp_keys.values())
+            bound_by_web = scene.scene_engine == "web" and (
+                bool(scene.web_scene_template) or scene_exp_key in web_spec_exp_keys
+            )
+            if not (bound_by_beat or bound_by_asset or bound_by_web):
+                _add(
+                    findings,
+                    "L16",
+                    "ERROR",
+                    f"[L16c] Scene declares experiment_ref={scene.experiment_ref!r} but no beat "
+                    "(visual_track.experiment_ref), scene asset (data_ref), or WebScene template "
+                    "displays/binds it (orphaned experiment).",
+                    scene_id=scene.scene_id,
+                )
+
+        # L16b accumulation: Computed-Truth demo beats runtime
+        scene_demo_beats: list[Any] = []
+        for beat in scene.beats:
+            vt = beat.visual_track
+            beat_uses_exp = bool(vt.experiment_ref and vt.experiment_ref.strip()) or any(
+                aid in asset_exp_keys for aid in vt.asset_refs
+            )
+            if not beat_uses_exp:
+                beat_uses_exp = any(
+                    ev.target_asset in asset_exp_keys
+                    for ev in vt.visual_events
+                    if ev.target_asset is not None
+                )
+            if beat_uses_exp:
+                scene_demo_beats.append(beat)
+        if (
+            not scene_demo_beats
+            and scene.scene_engine == "web"
+            and (bool(scene.experiment_ref and scene.experiment_ref.strip()) or web_spec_exp_keys)
+        ):
+            scene_demo_beats = list(scene.beats)
+
+        for beat in scene_demo_beats:
+            demo_time_s += float(beat.audio_track.estimated_speech_sec) + float(
+                beat.audio_track.visual_hold_s
+            )
+
+        # L16d: omni_video with strip_audio: false MUST have 0.0s overlap with spoken narration
+        beat_windows: list[tuple[Any, float, float, float, bool]] = []
+        cur_t = 0.0
+        for beat in scene.beats:
+            sp_s = float(beat.audio_track.estimated_speech_sec)
+            hold_s = float(beat.audio_track.visual_hold_s)
+            has_speech = count_spoken_words(beat.audio_track.spoken_text) > 0
+            b_start = cur_t
+            sp_end = (cur_t + sp_s) if has_speech else cur_t
+            b_end = cur_t + sp_s + hold_s
+            beat_windows.append((beat, b_start, sp_end, b_end, has_speech))
+            cur_t = b_end
+
+        for asset in scene.assets:
+            if asset.producer != "omni_video":
+                continue
+            if asset.spec.get("strip_audio") is not False:
+                continue
+
+            explicit_start = _as_optional_float(asset.spec.get("start_s"))
+            explicit_end = _as_optional_float(asset.spec.get("end_s"))
+            explicit_dur = _as_optional_float(asset.spec.get("duration_s"))
+            reported_overlap_beats: set[str] = set()
+
+            if explicit_start is not None:
+                slot_start = explicit_start
+                if explicit_end is not None:
+                    slot_end = explicit_end
+                elif explicit_dur is not None:
+                    slot_end = slot_start + max(0.0, explicit_dur)
+                else:
+                    slot_end = slot_start
+                for b, b_start, sp_end, _, has_sp in beat_windows:
+                    if not has_sp:
+                        continue
+                    overlap = min(slot_end, sp_end) - max(slot_start, b_start)
+                    if overlap > 1e-6:
+                        reported_overlap_beats.add(b.beat_id)
+                        _add(
+                            findings,
+                            "L16",
+                            "ERROR",
+                            f"[L16d] omni_video asset {asset.asset_id!r} with strip_audio=False "
+                            f"spans [{slot_start:.2f}s, {slot_end:.2f}s], overlapping spoken "
+                            f"narration in beat {b.beat_id!r} [{b_start:.2f}s, {sp_end:.2f}s] by "
+                            f"{overlap:.2f}s; strip_audio=False is allowed ONLY on silent cold "
+                            "opens or stingers.",
+                            scene_id=scene.scene_id,
+                            beat_id=b.beat_id,
+                        )
+                continue
+
+            referencing_windows = [
+                win
+                for win in beat_windows
+                if asset.asset_id in win[0].visual_track.asset_refs
+                or any(
+                    ev.target_asset == asset.asset_id for ev in win[0].visual_track.visual_events
+                )
+            ]
+            if not referencing_windows:
+                if all(has_sp for _, _, _, _, has_sp in beat_windows):
+                    _add(
+                        findings,
+                        "L16",
+                        "ERROR",
+                        f"[L16d] omni_video asset {asset.asset_id!r} sets strip_audio=False in "
+                        f"scene {scene.scene_id!r}, which has no silent cold-open or stinger beat.",
+                        scene_id=scene.scene_id,
+                    )
+                continue
+
+            for beat, _, _, _, has_speech in referencing_windows:
+                if not has_speech or beat.beat_id in reported_overlap_beats:
+                    continue
+                ref_evs = [
+                    ev
+                    for ev in beat.visual_track.visual_events
+                    if ev.target_asset == asset.asset_id
+                ]
+                hold_s = float(beat.audio_track.visual_hold_s)
+                if ref_evs and all(ev.trigger == "speech_end" for ev in ref_evs) and hold_s > 0.0:
+                    ev_durs = [
+                        float(ev.duration_hint_sec)
+                        for ev in ref_evs
+                        if ev.duration_hint_sec is not None
+                    ]
+                    clip_dur = (
+                        max(ev_durs)
+                        if ev_durs
+                        else (explicit_dur if explicit_dur is not None else 0.0)
+                    )
+                    if clip_dur <= hold_s + 1e-6:
+                        continue
+                    _add(
+                        findings,
+                        "L16",
+                        "ERROR",
+                        f"[L16d] omni_video asset {asset.asset_id!r} with strip_audio=False "
+                        f"on speech_end ({clip_dur:.2f}s) exceeds silent visual_hold_s "
+                        f"({hold_s:.2f}s) in beat {beat.beat_id!r}; strip_audio=False must have "
+                        "0.0s narration overlap.",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+                else:
+                    _add(
+                        findings,
+                        "L16",
+                        "ERROR",
+                        f"[L16d] omni_video asset {asset.asset_id!r} sets strip_audio=False on "
+                        f"narrated beat {beat.beat_id!r} (non-empty spoken_text); "
+                        "strip_audio=False is allowed ONLY on silent cold-open/stinger beats or "
+                        "pure silent holds.",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+
+    demo_ratio = (demo_time_s / total_time_s) if total_time_s > 0.0 else 0.0
+    if demo_time_s > 0.0 and demo_ratio > _L16_DEMO_RUNTIME_CAP + 1e-9:
+        l16b_severity: Literal["ERROR", "WARNING"] = "ERROR" if strict else "WARNING"
+        _add(
+            findings,
+            "L16",
+            l16b_severity,
+            f"[L16b] Computed-Truth demo beats account for {demo_ratio * 100:.1f}% of total "
+            f"chapter runtime ({demo_time_s:.1f}s / {total_time_s:.1f}s > 35.0% cap); keep "
+            "empirical demos to <= 35% so the lecture stays conceptually driven.",
+        )
+
+    return demo_ratio
+
+
 def lint_storyboard_data(
     raw_data: Any,
     *,
@@ -2489,7 +2937,7 @@ def lint_storyboard_data(
     strict: bool = False,
     strict_v5: bool = False,
 ) -> StoryboardLintReport:
-    """Run all 15 deterministic rules (`L01`-`L15`) over parsed storyboard JSON."""
+    """Run all 16 deterministic rules (`L01`-`L16`) over parsed storyboard JSON."""
     findings: list[LintFinding] = []
     knowledge, figure_policy, math_engine = _load_workspace_context(workspace, findings)
 
@@ -2548,6 +2996,14 @@ def lint_storyboard_data(
         _check_l14_anti_slide_deck(storyboard, findings)
         _check_l15_concrete_before_abstraction(storyboard, findings, strict=strict)
 
+    computed_truth_runtime_ratio = _check_l16_computed_truth_and_media_guards(
+        storyboard,
+        workspace,
+        total_time_s,
+        findings,
+        strict=strict,
+    )
+
     error_count = sum(1 for f in findings if f.severity == "ERROR")
     warning_count = sum(1 for f in findings if f.severity == "WARNING")
     passed = (error_count == 0) and (not strict or warning_count == 0)
@@ -2577,6 +3033,7 @@ def lint_storyboard_data(
         max_html_card_words=max_html_card_words,
         cadence_warning_count=cadence_warning_count,
         v5_motion_mode=is_v5,
+        computed_truth_runtime_ratio=round(computed_truth_runtime_ratio, 4),
     )
 
     return StoryboardLintReport(
@@ -2625,7 +3082,7 @@ def lint_workspace(
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lint_storyboard.py",
-        description="Stage 2 deterministic storyboard linter (rules L01-L15).",
+        description="Stage 2 deterministic storyboard linter (rules L01-L16).",
     )
     parser.add_argument(
         "--workspace",
@@ -2647,7 +3104,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Fail with exit code 1 on warnings as well as errors (and upgrade L15 to ERROR).",
+        help=(
+            "Fail with exit code 1 on warnings as well as errors (and upgrade L15 & L16b to ERROR)."
+        ),
     )
     parser.add_argument(
         "--json",

@@ -38,6 +38,7 @@ import json
 import math
 import os
 import re
+import sys
 import textwrap
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -3992,6 +3993,7 @@ class ParallaxDiorama(Group):
 _DIGIT_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
 _APOSTROPHE_RE = re.compile(r"['\u2019]")
 _WORD_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?|[^\W_]+", re.UNICODE)
+_TAG_STRIP_RE = re.compile(r"<[^>]+>")
 
 
 def _normalize_word_tokens(text: str) -> list[str]:
@@ -4057,6 +4059,69 @@ class AudioTimeline:
         self._beat_records: dict[str, dict[str, Any]] = {}
         self._beat_order: list[str] = []
         self._virtual_time: float = 0.0
+
+    def spoken_intervals(self) -> list[tuple[float, float, str]]:
+        """Return active spoken-narration ``(start_s, end_s, beat_id)`` intervals across beats."""
+        intervals: list[tuple[float, float, str]] = []
+        for beat in self.manifest.get("beats", []):
+            if not isinstance(beat, Mapping):
+                continue
+            bid = str(beat.get("beat_id", ""))
+            raw_words = self._beat_words.get(bid, [])
+            word_spans = [
+                (float(w["start_s"]), float(w["end_s"]))
+                for w in raw_words
+                if float(w.get("end_s", 0.0)) > float(w.get("start_s", 0.0))
+                and bool(_normalize_word_tokens(str(w.get("word", ""))))
+            ]
+            spoken_raw = beat.get("spoken_text")
+            has_spoken_text = (
+                bool(_normalize_word_tokens(_TAG_STRIP_RE.sub(" ", str(spoken_raw))))
+                if isinstance(spoken_raw, str)
+                else None
+            )
+            raw_sp_start = beat.get("speech_start_s")
+            raw_sp_end = beat.get("speech_end_s")
+            has_speech_bounds = (
+                isinstance(raw_sp_start, (int, float))
+                and not isinstance(raw_sp_start, bool)
+                and isinstance(raw_sp_end, (int, float))
+                and not isinstance(raw_sp_end, bool)
+                and float(raw_sp_end) > float(raw_sp_start)
+            )
+
+            # Explicitly silent beat (empty spoken_text and zero word timings)
+            if has_spoken_text is False and not word_spans:
+                continue
+
+            beat_lo: float | None = None
+            beat_hi: float | None = None
+            if has_speech_bounds:
+                beat_lo = float(raw_sp_start)
+                beat_hi = float(raw_sp_end)
+            if word_spans:
+                w_lo = min(s for s, _ in word_spans)
+                w_hi = max(e for _, e in word_spans)
+                beat_lo = w_lo if beat_lo is None else min(beat_lo, w_lo)
+                beat_hi = w_hi if beat_hi is None else max(beat_hi, w_hi)
+            if beat_lo is None and has_spoken_text is True:
+                t_start = beat.get("timeline_start_s")
+                t_end = beat.get("timeline_end_s")
+                hold_s = float(beat.get("visual_hold_s", 0.0) or 0.0)
+                if (
+                    isinstance(t_start, (int, float))
+                    and not isinstance(t_start, bool)
+                    and isinstance(t_end, (int, float))
+                    and not isinstance(t_end, bool)
+                ):
+                    sp_end = max(float(t_start), float(t_end) - max(0.0, hold_s))
+                    if sp_end > float(t_start):
+                        beat_lo = float(t_start)
+                        beat_hi = sp_end
+
+            if beat_lo is not None and beat_hi is not None and beat_hi > beat_lo:
+                intervals.append((beat_lo, beat_hi, bid))
+        return intervals
 
     def snap(self, t: float) -> float:
         return round(float(t) * self.fps) / self.fps
@@ -4428,6 +4493,9 @@ class LectureScene(MovingCameraScene):
         self._active_header: HeaderBar | None = None
         self._video_overlays: list[dict[str, Any]] = []
         self._sfx_events: list[dict[str, Any]] = []
+        self._ambient_clips: list[dict[str, Any]] = []
+        self._experiment_refs: list[dict[str, str]] = []
+        self._loaded_experiments: list[tuple[str, str]] = []
         self._last_sfx_time_s: float = -1e9
         self._diorama_drift_active: bool = False
         self._active_drift_dioramas: set[int] = set()
@@ -4709,6 +4777,89 @@ class LectureScene(MovingCameraScene):
         self.stage.register(register_as or asset_id, diorama)
         diorama._ctl_plane = "diorama"
         return diorama
+
+    def _resolve_workspace_root(self) -> Path:
+        """Resolve the chapter workspace root from ``self.scene_dir``."""
+        scene_dir = self.scene_dir.resolve()
+        if scene_dir.parent.name == "04_scenes" and len(scene_dir.parents) >= 2:
+            return scene_dir.parents[1]
+        if (scene_dir / "02_pedagogy" / "experiments").is_dir():
+            return scene_dir
+        if len(scene_dir.parents) >= 2:
+            return scene_dir.parents[1]
+        return scene_dir
+
+    def load_experiment(
+        self,
+        exp_id: str,
+        *,
+        require_assertions_passed: bool = True,
+    ) -> dict[str, Any]:
+        """Read-only loader for frozen Stage 2b ``ExperimentArtifact`` JSON ($0 re-renders).
+
+        Resolves ``02_pedagogy/experiments/<exp_id>.json`` relative to the chapter
+        workspace, verifies ``ExperimentArtifact`` schema + ``artifact_sha256`` integrity
+        (and sanity assertions when ``require_assertions_passed=True``) via
+        ``run_experiments.load_and_verify_experiment()``, and records ``exp_id`` +
+        ``artifact_sha256`` so ``tear_down()`` writes ``experiment_refs.json`` atomically.
+        """
+        raw_ref = str(exp_id).strip()
+        if not raw_ref:
+            raise ValueError("exp_id must be a non-empty experiment identifier or path")
+
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import run_experiments
+
+        ws_root = self._resolve_workspace_root()
+        ref_path = Path(raw_ref)
+        if ref_path.is_absolute():
+            artifact_path = ref_path
+        else:
+            artifact_path = run_experiments.resolve_experiment_artifact_path(ws_root, raw_ref)
+            if not artifact_path.is_file() and raw_ref.replace("\\", "/").startswith(
+                "experiments/"
+            ):
+                alt = ws_root / "02_pedagogy" / raw_ref
+                if alt.is_file():
+                    artifact_path = alt
+
+        artifact = run_experiments.load_and_verify_experiment(
+            artifact_path,
+            require_assertions_passed=require_assertions_passed,
+        )
+
+        artifact_rel = artifact_path.as_posix()
+        with contextlib.suppress(ValueError):
+            artifact_rel = artifact_path.resolve().relative_to(ws_root.resolve()).as_posix()
+
+        if not hasattr(self, "_experiment_refs"):
+            self._experiment_refs = []
+        if not hasattr(self, "_loaded_experiments"):
+            self._loaded_experiments = []
+
+        entry = {
+            "exp_id": artifact.exp_id,
+            "artifact_path": artifact_rel,
+            "artifact_sha256": artifact.artifact_sha256,
+        }
+        existing_idx = next(
+            (
+                i
+                for i, item in enumerate(self._experiment_refs)
+                if item["exp_id"] == artifact.exp_id
+            ),
+            None,
+        )
+        if existing_idx is None:
+            self._experiment_refs.append(entry)
+            self._loaded_experiments.append((artifact.exp_id, artifact.artifact_sha256))
+        else:
+            self._experiment_refs[existing_idx] = entry
+            self._loaded_experiments[existing_idx] = (artifact.exp_id, artifact.artifact_sha256)
+
+        return artifact.model_dump(mode="json")
 
     def _detach_hud_updater(self, mobj: Mobject) -> None:
         updater = getattr(mobj, "_ctl_hud_updater", None)
@@ -5075,16 +5226,19 @@ class LectureScene(MovingCameraScene):
         fade_out_s: float = 0.25,
         apply_saturation_grade: bool = False,
         strip_audio: bool = True,
+        apply_book_lut: bool | None = None,
         register_as: str | None = None,
         bezel: bool | None = None,
     ) -> Group:
-        """Mount a pre-rendered ``html_motion`` video slot (keyframe in draft, bezel/pass-through + sidecar in final)."""
+        """Mount a pre-rendered ``html_motion`` / ``omni_video`` slot (keyframe in draft, sidecar in final)."""
         quality = os.environ.get("CTL_RENDER_QUALITY", "draft").strip().lower()
         is_final = quality.startswith("final")
         effective_bezel = (zone != FULL_BLEED) if bezel is None else bool(bezel)
-        png_path, anchors_path, mp4_path, _, workspace_root = self._resolve_asset_paths(asset_id)
+        png_path, anchors_path, mp4_path, index_entry, workspace_root = self._resolve_asset_paths(
+            asset_id
+        )
 
-        # Also check anchors.json for mp4_path if not already found
+        # Also check anchors.json for mp4_path & producer metadata if available
         anchors_data: dict[str, Any] = {}
         if anchors_path.is_file():
             with contextlib.suppress(OSError, json.JSONDecodeError, ValueError, TypeError):
@@ -5095,6 +5249,38 @@ class LectureScene(MovingCameraScene):
                     )
                     if resolved_mp4 is not None:
                         mp4_path = resolved_mp4
+
+        producer = str(
+            anchors_data.get("producer")
+            or (index_entry.get("producer") if isinstance(index_entry, Mapping) else "")
+            or ""
+        )
+        effective_apply_book_lut = (
+            (producer == "omni_video") if apply_book_lut is None else bool(apply_book_lut)
+        )
+
+        # Runtime L16d guard: strip_audio=False is allowed ONLY in silent cold opens / stingers
+        if not strip_audio:
+            if start_cue is not None:
+                if start_cue not in self.timeline._cues:
+                    raise KeyError(
+                        f"Unknown start_cue {start_cue!r} in mount_video_slot({asset_id!r})"
+                    )
+                guard_t0 = float(self.timeline._cues[start_cue])
+            elif start_s is not None:
+                guard_t0 = float(start_s)
+            else:
+                guard_t0 = self.timeline.now()
+            guard_t1 = guard_t0 + max(0.0, float(duration_s))
+            for sp_start, sp_end, bid in self.timeline.spoken_intervals():
+                overlap = min(guard_t1, sp_end) - max(guard_t0, sp_start)
+                if overlap > 1e-6:
+                    raise ValueError(
+                        f"mount_video_slot({asset_id!r}, strip_audio=False) slot "
+                        f"[{guard_t0:.3f}s, {guard_t1:.3f}s] overlaps active spoken narration "
+                        f"in beat {bid!r} [{sp_start:.3f}s, {sp_end:.3f}s] by {overlap:.3f}s; "
+                        "strip_audio=False is allowed ONLY during silent cold opens/stingers."
+                    )
 
         if not is_final or not mp4_path.is_file():
             if not effective_bezel:
@@ -5397,8 +5583,40 @@ class LectureScene(MovingCameraScene):
                 "fade_out_frames": fade_out_frames,
                 "apply_saturation_grade": bool(apply_saturation_grade),
                 "strip_audio": bool(strip_audio),
+                "apply_book_lut": bool(effective_apply_book_lut),
             }
         )
+
+        if not strip_audio:
+            ambient_wav: Path | None = None
+            raw_amb = anchors_data.get("ambient_wav_path")
+            if isinstance(raw_amb, str) and raw_amb.strip():
+                ambient_wav = _resolve_layer_file(
+                    raw_amb, anchors_path, workspace_root=workspace_root
+                )
+            if ambient_wav is None:
+                cand_wav = mp4_path.with_name(f"{asset_id}_ambient.wav")
+                if cand_wav.is_file():
+                    ambient_wav = cand_wav
+            if ambient_wav is not None:
+                wav_rel = ambient_wav.as_posix()
+                if workspace_root is not None:
+                    with contextlib.suppress(ValueError):
+                        wav_rel = (
+                            ambient_wav.resolve().relative_to(workspace_root.resolve()).as_posix()
+                        )
+                if not hasattr(self, "_ambient_clips"):
+                    self._ambient_clips = []
+                self._ambient_clips.append(
+                    {
+                        "asset_id": asset_id,
+                        "wav_path": wav_rel,
+                        "start_frame": start_frame,
+                        "end_frame": end_frame,
+                        "volume_db": 0.0,
+                        "beat_id": self.timeline._active_beat_id,
+                    }
+                )
 
         def _noop_ken_burns(dur: float | None = None, *, scale: float = 1.04) -> Animation:
             _ = scale
@@ -5628,14 +5846,26 @@ class LectureScene(MovingCameraScene):
                 },
             )
 
-        if self._sfx_events:
+        ambient_clips = getattr(self, "_ambient_clips", [])
+        if self._sfx_events or ambient_clips:
+            sfx_payload: dict[str, Any] = {
+                "schema_version": "1.0",
+                "scene_id": self.timeline.scene_id,
+                "fps": fps_val,
+                "events": self._sfx_events,
+            }
+            if ambient_clips:
+                sfx_payload["ambient_clips"] = ambient_clips
+            save_json_atomic(self.scene_dir / "sfx_events.json", sfx_payload)
+
+        experiment_refs = getattr(self, "_experiment_refs", [])
+        if experiment_refs:
             save_json_atomic(
-                self.scene_dir / "sfx_events.json",
+                self.scene_dir / "experiment_refs.json",
                 {
                     "schema_version": "1.0",
                     "scene_id": self.timeline.scene_id,
-                    "fps": fps_val,
-                    "events": self._sfx_events,
+                    "experiments": experiment_refs,
                 },
             )
 

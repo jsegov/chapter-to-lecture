@@ -1,0 +1,748 @@
+{% extends "_base_web_scene.html" %}
+{% block archetype %}normal_relight_stage{% endblock %}
+{% block uses_webgl %}false{% endblock %}
+
+{% block vendor_styles %}
+  <link rel="stylesheet" href="https://ctl.local/vendor/katex/katex.min.css" />
+{% endblock %}
+
+{% block extra_css %}
+  #nrs-canvas {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    display: block;
+    z-index: 2;
+  }
+
+  #scene-root[data-aspect="portrait"] #nrs-canvas {
+    width: 1080px;
+    height: 1920px;
+  }
+
+  .nrs-vignette {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    pointer-events: none;
+    background: radial-gradient(
+      ellipse 78% 72% at 50% 48%,
+      rgba(6, 9, 15, 0.0) 46%,
+      rgba(3, 5, 9, 0.74) 100%
+    );
+  }
+
+  .ctl-safe-layer {
+    z-index: 12;
+    justify-content: space-between;
+  }
+
+  .nrs-hud-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    width: 100%;
+  }
+
+  .nrs-title-card {
+    max-width: 960px;
+    padding: 16px 24px;
+    border-radius: 14px;
+    background: rgba(11, 15, 23, 0.86);
+    border: 1.5px solid rgba(48, 54, 61, 0.90);
+  }
+
+  .nrs-light-hud {
+    padding: 14px 22px;
+    border-radius: 14px;
+    background: rgba(13, 17, 23, 0.90);
+    border: 1.5px solid rgba(88, 196, 221, 0.55);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    min-width: 320px;
+  }
+
+  .nrs-hud-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .nrs-hud-sub {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-text-muted, #9BA3B0);
+  }
+
+  .nrs-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1.5px solid #F0F6FC;
+    background: #58C4DD;
+    flex-shrink: 0;
+  }
+
+  .nrs-bottom-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+  }
+
+  .nrs-callout-strip {
+    padding: 16px 24px;
+    border-radius: 14px;
+    background: rgba(11, 15, 23, 0.88);
+    border: 1.5px solid rgba(48, 54, 61, 0.92);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 28px;
+  }
+
+  .nrs-callout-left {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .nrs-callout-tag {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ctl-blue, #58C4DD);
+  }
+
+  .nrs-callout-body {
+    font-size: 24px;
+    line-height: 1.35;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  #nrs-katex-box {
+    font-size: 26px;
+    color: var(--ctl-text-primary, #F0F6FC);
+    flex-shrink: 0;
+  }
+
+  .nrs-ctrl-label {
+    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-size: 17px;
+    color: var(--ctl-text-primary, #F0F6FC);
+  }
+
+  .nrs-ctrl-slider {
+    width: 170px;
+    accent-color: var(--ctl-blue, #58C4DD);
+  }
+{% endblock %}
+
+{% block stage_backdrop %}
+  <canvas id="nrs-canvas" width="960" height="540"></canvas>
+  <div class="nrs-vignette" aria-hidden="true"></div>
+{% endblock %}
+
+{% block content %}
+  <div class="nrs-hud-top">
+    <div class="nrs-title-card" id="nrs-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
+      <div class="ctl-kicker" id="nrs-kicker">
+        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('sparkles'), color=spec.accent_hex | default('#58C4DD'), size=22) }}{% endif %}
+        <span id="nrs-kicker-text">{{ spec.kicker | default('3D NORMAL SPOTLIGHT STAGE') }}</span>
+      </div>
+      <h1 class="ctl-title" id="nrs-title">{{ spec.title | default('Virtual Spotlight Surface Relighting') }}</h1>
+    </div>
+
+    <div class="nrs-light-hud" id="nrs-light-hud" data-hud="true" data-no-overlap="true" data-anchor="light_hud">
+      <div class="nrs-hud-row">
+        <span class="nrs-swatch" id="nrs-tint-swatch"></span>
+        <span id="nrs-light-vec">L = (0.00, 0.50, 0.87)</span>
+      </div>
+      <span class="nrs-hud-sub" id="nrs-ambient-readout">AMB FLOOR 0.80 · SPECULAR ACTIVE</span>
+    </div>
+  </div>
+
+  <div class="nrs-bottom-wrap">
+    <div class="nrs-callout-strip" id="nrs-callout-strip" data-no-overlap="true" data-anchor="relight_callout">
+      <div class="nrs-callout-left">
+        <span class="nrs-callout-tag" id="nrs-callout-tag">SPOTLIGHT FOCUS</span>
+        <p class="nrs-callout-body" id="nrs-callout-body">Deterministic camera-space normal map relighting with preserved obsidian floor.</p>
+      </div>
+      <div id="nrs-katex-box"></div>
+    </div>
+    <div class="ctl-interactive-bar" id="nrs-interactive-bar"></div>
+  </div>
+{% endblock %}
+
+{% block vendor_scripts %}
+  <script src="https://ctl.local/vendor/katex/katex.min.js"></script>
+{% endblock %}
+
+{% block scene_script %}
+<script>
+  (function () {
+    var ctl = window.ctl || window.WebLectureKit;
+    var cfg = window.__ctlSceneData();
+    var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 5.0);
+    var MIN_AMBIENT_FLOOR = 0.78;
+
+    var rootEl = document.getElementById('scene-root');
+    var canvas = document.getElementById('nrs-canvas');
+    var ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    var titleEl = document.getElementById('nrs-title');
+    var kickerTextEl = document.getElementById('nrs-kicker-text');
+    var lightVecEl = document.getElementById('nrs-light-vec');
+    var ambientReadoutEl = document.getElementById('nrs-ambient-readout');
+    var tintSwatchEl = document.getElementById('nrs-tint-swatch');
+    var calloutTagEl = document.getElementById('nrs-callout-tag');
+    var calloutBodyEl = document.getElementById('nrs-callout-body');
+    var katexBoxEl = document.getElementById('nrs-katex-box');
+
+    if (cfg.title && titleEl) titleEl.textContent = String(cfg.title);
+    if (cfg.kicker && kickerTextEl) kickerTextEl.textContent = String(cfg.kicker);
+
+    var formulaTex = String(
+      cfg.formula_tex ||
+        'I = \\max(a_0,\\, a_0 + k_d(\\mathbf{N}\\cdot\\mathbf{L})) + k_s(\\mathbf{N}\\cdot\\mathbf{H})^\\alpha'
+    );
+    ctl.renderMath(katexBoxEl, formulaTex, { displayMode: false });
+
+    var W = canvas.width;
+    var H = canvas.height;
+    var PIXEL_COUNT = W * H;
+
+    var baseR = new Float32Array(PIXEL_COUNT);
+    var baseG = new Float32Array(PIXEL_COUNT);
+    var baseB = new Float32Array(PIXEL_COUNT);
+    var normX = new Float32Array(PIXEL_COUNT);
+    var normY = new Float32Array(PIXEL_COUNT);
+    var normZ = new Float32Array(PIXEL_COUNT);
+    var outImg = ctx.createImageData(W, H);
+    var outBytes = outImg.data;
+    var sourceMode = 'procedural_sphere';
+
+    // Exact camera-space normal map decoder: N = normalize(1 - 2*R, 2*G - 1, 2*B - 1)
+    function _decodeNormalBuffer(rgbaBytes) {
+      for (var i = 0; i < PIXEL_COUNT; i++) {
+        var o = i * 4;
+        var r = rgbaBytes[o] / 255.0;
+        var g = rgbaBytes[o + 1] / 255.0;
+        var b = rgbaBytes[o + 2] / 255.0;
+        var nx = 1.0 - 2.0 * r;
+        var ny = 2.0 * g - 1.0;
+        var nz = 2.0 * b - 1.0;
+        var mag = Math.hypot(nx, ny, nz);
+        if (mag > 1e-6) {
+          normX[i] = nx / mag;
+          normY[i] = ny / mag;
+          normZ[i] = nz / mag;
+        } else {
+          normX[i] = 0.0;
+          normY[i] = 0.0;
+          normZ[i] = 1.0;
+        }
+      }
+    }
+
+    function _loadBaseBuffer(rgbaBytes) {
+      for (var i = 0; i < PIXEL_COUNT; i++) {
+        var o = i * 4;
+        baseR[i] = rgbaBytes[o];
+        baseG[i] = rgbaBytes[o + 1];
+        baseB[i] = rgbaBytes[o + 2];
+      }
+    }
+
+    // Crisp deterministic procedural obsidian normal-sphere + twin angled monoliths fallback
+    function _buildProceduralNormalStage() {
+      var baseRgba = new Uint8ClampedArray(PIXEL_COUNT * 4);
+      var normRgba = new Uint8ClampedArray(PIXEL_COUNT * 4);
+
+      var cx = W * 0.50;
+      var cy = H * 0.46;
+      var sphereR = H * 0.255;
+      var leftX0 = W * 0.16;
+      var leftX1 = W * 0.29;
+      var rightX0 = W * 0.71;
+      var rightX1 = W * 0.84;
+      var monoY0 = H * 0.26;
+      var monoY1 = H * 0.66;
+
+      for (var py = 0; py < H; py++) {
+        for (var px = 0; px < W; px++) {
+          var idx = py * W + px;
+          var o = idx * 4;
+
+          // Subtle obsidian studio backdrop with deterministic grid
+          var dxCenter = (px - cx) / (W * 0.55);
+          var dyCenter = (py - cy) / (H * 0.55);
+          var radFade = ctl.clamp01(1.0 - Math.hypot(dxCenter, dyCenter) * 0.75);
+          var gridHit = px % 48 === 0 || py % 48 === 0 ? 1 : 0;
+
+          var bgR = 6 + radFade * 9 + gridHit * 4;
+          var bgG = 9 + radFade * 13 + gridHit * 6;
+          var bgB = 15 + radFade * 20 + gridHit * 9;
+          var br = bgR;
+          var bg = bgG;
+          var bb = bgB;
+          var nx = 0.0;
+          var ny = 0.0;
+          var nz = 1.0;
+
+          // Center frosted obsidian geodesic sphere with smooth analytic anti-aliasing
+          var sx = (px - cx) / sphereR;
+          var sy = -(py - cy) / sphereR;
+          var rDist = Math.hypot(sx, sy);
+          if (rDist <= 1.015) {
+            var cov = ctl.smoothstep(1.015, 0.985, rDist);
+            var rClamped = Math.min(1.0, rDist);
+            var scaleBack = rDist > 1.0 ? 1.0 / rDist : 1.0;
+            var sxc = sx * scaleBack;
+            var syc = sy * scaleBack;
+            var sz = Math.sqrt(Math.max(0.0, 1.0 - rClamped * rClamped));
+            var latBand = Math.sin(syc * 10.0) * 0.05;
+            var lonBand = Math.sin(Math.atan2(sxc, sz) * 8.0) * 0.05;
+            var magS = Math.hypot(sxc + lonBand, syc + latBand, sz);
+            var snx = (sxc + lonBand) / magS;
+            var sny = (syc + latBand) / magS;
+            var snz = sz / magS;
+            nx = ctl.lerp(0.0, snx, cov);
+            ny = ctl.lerp(0.0, sny, cov);
+            nz = ctl.lerp(1.0, snz, cov);
+
+            var eqBand = Math.exp(-Math.pow(syc * 8.5, 2.0));
+            var rim = Math.pow(1.0 - sz, 2.3);
+            var sR = 24 + rim * 30 + eqBand * 44;
+            var sG = 34 + rim * 58 + eqBand * 116;
+            var sB = 48 + rim * 84 + eqBand * 132;
+            br = ctl.lerp(bgR, sR, cov);
+            bg = ctl.lerp(bgG, sG, cov);
+            bb = ctl.lerp(bgB, sB, cov);
+          } else if (px >= leftX0 && px <= leftX1 && py >= monoY0 && py <= monoY1) {
+            // Left beveled architectural obsidian monolith
+            var uL = (px - leftX0) / (leftX1 - leftX0);
+            var bevelL = uL < 0.5 ? -0.68 : 0.42;
+            var magL = Math.hypot(bevelL, 0.24, 0.72);
+            nx = bevelL / magL;
+            ny = 0.24 / magL;
+            nz = 0.72 / magL;
+            var edgeL = Math.abs(uL - 0.5) < 0.035 ? 1.0 : 0.0;
+            br = 20 + edgeL * 45;
+            bg = 28 + edgeL * 110;
+            bb = 40 + edgeL * 125;
+          } else if (px >= rightX0 && px <= rightX1 && py >= monoY0 && py <= monoY1) {
+            // Right beveled architectural obsidian monolith
+            var uR = (px - rightX0) / (rightX1 - rightX0);
+            var bevelR = uR < 0.5 ? -0.42 : 0.68;
+            var magR = Math.hypot(bevelR, 0.24, 0.72);
+            nx = bevelR / magR;
+            ny = 0.24 / magR;
+            nz = 0.72 / magR;
+            var edgeR = Math.abs(uR - 0.5) < 0.035 ? 1.0 : 0.0;
+            br = 20 + edgeR * 120;
+            bg = 28 + edgeR * 96;
+            bb = 40 + edgeR * 32;
+          }
+
+          baseRgba[o] = ctl.clamp(Math.round(br), 0, 255);
+          baseRgba[o + 1] = ctl.clamp(Math.round(bg), 0, 255);
+          baseRgba[o + 2] = ctl.clamp(Math.round(bb), 0, 255);
+          baseRgba[o + 3] = 255;
+
+          // Encode into canonical NB3 camera-space normal map RGB: R=(1-nx)/2, G=(1+ny)/2, B=(1+nz)/2
+          normRgba[o] = ctl.clamp(Math.round((1.0 - nx) * 0.5 * 255.0), 0, 255);
+          normRgba[o + 1] = ctl.clamp(Math.round((1.0 + ny) * 0.5 * 255.0), 0, 255);
+          normRgba[o + 2] = ctl.clamp(Math.round((1.0 + nz) * 0.5 * 255.0), 0, 255);
+          normRgba[o + 3] = 255;
+        }
+      }
+
+      _loadBaseBuffer(baseRgba);
+      _decodeNormalBuffer(normRgba);
+      sourceMode = 'procedural_sphere';
+    }
+
+    _buildProceduralNormalStage();
+
+    function _loadImageToRgba(url) {
+      return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () {
+          var off = document.createElement('canvas');
+          off.width = W;
+          off.height = H;
+          var octx = off.getContext('2d', { alpha: false, willReadFrequently: true });
+          octx.fillStyle = '#06090F';
+          octx.fillRect(0, 0, W, H);
+          octx.drawImage(img, 0, 0, W, H);
+          resolve(octx.getImageData(0, 0, W, H).data);
+        };
+        img.onerror = function () {
+          reject(new Error('Failed to load image: ' + url));
+        };
+        img.src = url;
+      });
+    }
+
+    var baseUrl = String(cfg.base_url || cfg.base_plate_url || '').trim();
+    var normalUrl = String(cfg.normal_url || cfg.normals_url || '').trim();
+    var assetsReadyPromise = Promise.resolve(true);
+
+    if (baseUrl && normalUrl) {
+      assetsReadyPromise = Promise.all([_loadImageToRgba(baseUrl), _loadImageToRgba(normalUrl)])
+        .then(function (pair) {
+          _loadBaseBuffer(pair[0]);
+          _decodeNormalBuffer(pair[1]);
+          sourceMode = 'plate_and_normal_map';
+          return true;
+        })
+        .catch(function () {
+          _buildProceduralNormalStage();
+          return false;
+        });
+    }
+
+    function _parseHexRgb(hexStr) {
+      var clean = String(hexStr || '#58C4DD').replace('#', '').trim();
+      if (clean.length === 3) {
+        clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
+      }
+      if (clean.length !== 6) return [88 / 255, 196 / 255, 221 / 255];
+      return [
+        parseInt(clean.slice(0, 2), 16) / 255.0,
+        parseInt(clean.slice(2, 4), 16) / 255.0,
+        parseInt(clean.slice(4, 6), 16) / 255.0,
+      ];
+    }
+
+    function _rgbToHex(rgb01) {
+      var r = ctl.clamp(Math.round(rgb01[0] * 255), 0, 255).toString(16).padStart(2, '0');
+      var g = ctl.clamp(Math.round(rgb01[1] * 255), 0, 255).toString(16).padStart(2, '0');
+      var b = ctl.clamp(Math.round(rgb01[2] * 255), 0, 255).toString(16).padStart(2, '0');
+      return '#' + (r + g + b).toUpperCase();
+    }
+
+    function _normalizeColorRgb(kf) {
+      if (Array.isArray(kf.color_rgb) && kf.color_rgb.length >= 3) {
+        var r = Number(kf.color_rgb[0]);
+        var g = Number(kf.color_rgb[1]);
+        var b = Number(kf.color_rgb[2]);
+        if (r > 1 || g > 1 || b > 1) return [r / 255, g / 255, b / 255];
+        return [ctl.clamp01(r), ctl.clamp01(g), ctl.clamp01(b)];
+      }
+      return _parseHexRgb(kf.color || kf.tint_hex || '#58C4DD');
+    }
+
+    // Parse light_keyframes strictly from window.__ctlData + window.__ctlAnchors
+    var defaultKeyframes = [
+      {
+        at_ratio: 0.0,
+        lx: -0.76,
+        ly: 0.42,
+        lz: 0.64,
+        color: '#58C4DD',
+        intensity: 1.0,
+        ambient: 0.80,
+        callout: 'Cyan key spotlight sweeps across left architectural bevel and obsidian sphere.',
+      },
+      {
+        at_ratio: 0.5,
+        lx: 0.04,
+        ly: 0.66,
+        lz: 0.82,
+        color: '#F0AC5F',
+        intensity: 1.12,
+        ambient: 0.82,
+        callout: 'Zenith amber highlight illuminates top geodesic contours at zero AI flicker.',
+      },
+      {
+        at_ratio: 1.0,
+        lx: 0.78,
+        ly: 0.34,
+        lz: 0.60,
+        color: '#83C167',
+        intensity: 1.05,
+        ambient: 0.80,
+        callout: 'Emerald spotlight locks onto right facade while ambient stays clamped above 0.78.',
+      },
+    ];
+
+    var rawKfs =
+      Array.isArray(cfg.light_keyframes) && cfg.light_keyframes.length > 0
+        ? cfg.light_keyframes
+        : defaultKeyframes;
+
+    var keyframes = rawKfs
+      .map(function (kf, idx) {
+        var defaultAt = rawKfs.length > 1 ? (idx / (rawKfs.length - 1)) * DURATION : 0.0;
+        var atS = defaultAt;
+        if (typeof kf.at_s === 'number') {
+          atS = Number(kf.at_s);
+        } else if (kf.word_cue) {
+          atS = ctl.wordTime(String(kf.word_cue), { fallbackS: defaultAt });
+        } else if (kf.cue_id) {
+          atS = ctl.at(String(kf.cue_id), defaultAt);
+        } else if (typeof kf.at_ratio === 'number') {
+          atS = ctl.clamp01(Number(kf.at_ratio)) * DURATION;
+        }
+        var dirArr = Array.isArray(kf.light_dir) ? kf.light_dir : Array.isArray(kf.pos) ? kf.pos : null;
+        var lx = dirArr ? Number(dirArr[0]) : Number(kf.lx != null ? kf.lx : 0.0);
+        var ly = dirArr ? Number(dirArr[1]) : Number(kf.ly != null ? kf.ly : 0.5);
+        var lz = dirArr ? Number(dirArr[2]) : Number(kf.lz != null ? kf.lz : 0.8);
+        return {
+          at_s: ctl.clamp(atS, 0, DURATION),
+          lx: lx,
+          ly: ly,
+          lz: lz,
+          rgb: _normalizeColorRgb(kf),
+          intensity: Math.max(0.0, Number(kf.intensity != null ? kf.intensity : 1.0)),
+          ambient: Math.max(MIN_AMBIENT_FLOOR, Number(kf.ambient != null ? kf.ambient : cfg.ambient_floor != null ? cfg.ambient_floor : 0.80)),
+          callout: String(kf.callout || kf.caption || cfg.callout || 'Deterministic camera-space normal map relighting.'),
+        };
+      })
+      .sort(function (a, b) {
+        return a.at_s - b.at_s;
+      });
+
+    var diffGain = Number(cfg.diffuse_strength != null ? cfg.diffuse_strength : 0.62);
+    var specGain = Number(cfg.specular_strength != null ? cfg.specular_strength : 0.34);
+    var shininess = Math.max(4.0, Number(cfg.shininess != null ? cfg.shininess : 28.0));
+
+    ctl.sfx('whoosh_in', 0.05, -2.0);
+    if (keyframes.length > 1) {
+      ctl.sfx('tick_soft', keyframes[Math.floor(keyframes.length / 2)].at_s, -2.5);
+    }
+
+    function _sampleKeyframes(t) {
+      if (keyframes.length === 1 || t <= keyframes[0].at_s) {
+        return keyframes[0];
+      }
+      var last = keyframes[keyframes.length - 1];
+      if (t >= last.at_s) {
+        return last;
+      }
+      for (var i = 0; i < keyframes.length - 1; i++) {
+        var a = keyframes[i];
+        var b = keyframes[i + 1];
+        if (t >= a.at_s && t <= b.at_s) {
+          var span = Math.max(1e-6, b.at_s - a.at_s);
+          var u = ctl.ease.in_out_cubic((t - a.at_s) / span);
+          return {
+            lx: ctl.lerp(a.lx, b.lx, u),
+            ly: ctl.lerp(a.ly, b.ly, u),
+            lz: ctl.lerp(a.lz, b.lz, u),
+            rgb: [
+              ctl.lerp(a.rgb[0], b.rgb[0], u),
+              ctl.lerp(a.rgb[1], b.rgb[1], u),
+              ctl.lerp(a.rgb[2], b.rgb[2], u),
+            ],
+            intensity: ctl.lerp(a.intensity, b.intensity, u),
+            ambient: Math.max(MIN_AMBIENT_FLOOR, ctl.lerp(a.ambient, b.ambient, u)),
+            callout: u < 0.5 ? a.callout : b.callout,
+          };
+        }
+      }
+      return last;
+    }
+
+    var currentLightState = keyframes[0];
+
+    function renderState(_containerEl, state, _tokens) {
+      var rawLx = Number(state.lx != null ? state.lx : 0.0);
+      var rawLy = Number(state.ly != null ? state.ly : 0.5);
+      var rawLz = Number(state.lz != null ? state.lz : 0.8);
+      var lMag = Math.hypot(rawLx, rawLy, rawLz) || 1.0;
+      var lx = rawLx / lMag;
+      var ly = rawLy / lMag;
+      var lz = rawLz / lMag;
+
+      // Hard clamp ambient >= 0.78 so dark obsidian never crushes to unreadable black
+      var ambient = Math.max(
+        MIN_AMBIENT_FLOOR,
+        Number(state.ambient != null ? state.ambient : cfg.ambient_floor != null ? cfg.ambient_floor : 0.80)
+      );
+      var intensity = Math.max(0.0, Number(state.intensity != null ? state.intensity : 1.0));
+      var rgb = Array.isArray(state.rgb) ? state.rgb : _parseHexRgb(state.color || '#58C4DD');
+      var tr = ctl.clamp01(rgb[0]);
+      var tg = ctl.clamp01(rgb[1]);
+      var tb = ctl.clamp01(rgb[2]);
+
+      // Blinn-Phong half-vector H = normalize(L + V), V = (0, 0, 1)
+      var hxRaw = lx;
+      var hyRaw = ly;
+      var hzRaw = lz + 1.0;
+      var hMag = Math.hypot(hxRaw, hyRaw, hzRaw) || 1.0;
+      var hx = hxRaw / hMag;
+      var hy = hyRaw / hMag;
+      var hz = hzRaw / hMag;
+
+      // Screen-space spotlight focal point matching light vector (lx, ly)
+      var spotCx = (0.5 + lx * 0.42) * W;
+      var spotCy = (0.5 - ly * 0.38) * H;
+      var invTwoSigma2 = 1.0 / (2.0 * (W * 0.42) * (W * 0.42));
+
+      var kDiff = diffGain * intensity;
+      var kSpec = specGain * intensity;
+      var tintMixR = 0.45 + 0.55 * tr;
+      var tintMixG = 0.45 + 0.55 * tg;
+      var tintMixB = 0.45 + 0.55 * tb;
+
+      // Deterministic 2D Canvas pixel-shader loop (zero randomness, zero flicker)
+      for (var py = 0; py < H; py++) {
+        var dyS = py - spotCy;
+        var rowOffset = py * W;
+        for (var px = 0; px < W; px++) {
+          var i = rowOffset + px;
+          var dxS = px - spotCx;
+          var spotCone = 0.42 + 0.58 * Math.exp(-(dxS * dxS + dyS * dyS) * invTwoSigma2);
+
+          var nx = normX[i];
+          var ny = normY[i];
+          var nz = normZ[i];
+
+          var ndotl = nx * lx + ny * ly + nz * lz;
+          if (ndotl < 0.0) ndotl = 0.0;
+
+          var ndoth = nx * hx + ny * hy + nz * hz;
+          var spec = ndoth > 0.0 && ndotl > 0.0 ? Math.pow(ndoth, shininess) * kSpec * spotCone : 0.0;
+
+          var diffFactor = kDiff * ndotl * spotCone;
+          var rOut = baseR[i] * (ambient + diffFactor * tintMixR) + 255.0 * spec * tr;
+          var gOut = baseG[i] * (ambient + diffFactor * tintMixG) + 255.0 * spec * tg;
+          var bOut = baseB[i] * (ambient + diffFactor * tintMixB) + 255.0 * spec * tb;
+
+          var o = i * 4;
+          outBytes[o] = rOut >= 255.0 ? 255 : rOut <= 0.0 ? 0 : (rOut + 0.5) | 0;
+          outBytes[o + 1] = gOut >= 255.0 ? 255 : gOut <= 0.0 ? 0 : (gOut + 0.5) | 0;
+          outBytes[o + 2] = bOut >= 255.0 ? 255 : bOut <= 0.0 ? 0 : (bOut + 0.5) | 0;
+          outBytes[o + 3] = 255;
+        }
+      }
+
+      ctx.putImageData(outImg, 0, 0);
+
+      var tintHex = _rgbToHex([tr, tg, tb]);
+      if (lightVecEl) {
+        lightVecEl.textContent =
+          'L = (' + lx.toFixed(2) + ', ' + ly.toFixed(2) + ', ' + lz.toFixed(2) + ')';
+      }
+      if (ambientReadoutEl) {
+        ambientReadoutEl.textContent =
+          'AMB FLOOR ' + ambient.toFixed(2) + ' · INTENSITY ' + intensity.toFixed(2) + '×';
+      }
+      if (tintSwatchEl) {
+        tintSwatchEl.style.background = tintHex;
+      }
+      if (calloutTagEl) {
+        calloutTagEl.style.color = tintHex;
+      }
+      if (calloutBodyEl && state.callout) {
+        calloutBodyEl.textContent = String(state.callout);
+      }
+
+      currentLightState = {
+        lx: Number(lx.toFixed(4)),
+        ly: Number(ly.toFixed(4)),
+        lz: Number(lz.toFixed(4)),
+        ambient: Number(ambient.toFixed(4)),
+        intensity: Number(intensity.toFixed(4)),
+        color: tintHex,
+        rgb: [tr, tg, tb],
+        sourceMode: sourceMode,
+        callout: String(state.callout || ''),
+      };
+      window.__ctlRelightState = currentLightState;
+      return true;
+    }
+
+    async function setTime(tSeconds, _data, _anchors) {
+      await assetsReadyPromise;
+      var t = ctl.clamp(Number(tSeconds) || 0, 0, DURATION);
+      var sample = _sampleKeyframes(t);
+      return renderState(rootEl, sample, ctl.tokens());
+    }
+
+    function mountInteractive(containerEl, _opts) {
+      var host = containerEl || document.getElementById('nrs-interactive-bar');
+      if (!host) return;
+      host.innerHTML = '';
+
+      var lblX = document.createElement('label');
+      lblX.className = 'nrs-ctrl-label';
+      lblX.textContent = 'Light X';
+      var sliderX = document.createElement('input');
+      sliderX.type = 'range';
+      sliderX.className = 'nrs-ctrl-slider';
+      sliderX.min = '-1';
+      sliderX.max = '1';
+      sliderX.step = '0.05';
+      sliderX.value = String(currentLightState.lx);
+
+      var lblY = document.createElement('label');
+      lblY.className = 'nrs-ctrl-label';
+      lblY.textContent = 'Light Y';
+      var sliderY = document.createElement('input');
+      sliderY.type = 'range';
+      sliderY.className = 'nrs-ctrl-slider';
+      sliderY.min = '-1';
+      sliderY.max = '1';
+      sliderY.step = '0.05';
+      sliderY.value = String(currentLightState.ly);
+
+      function _onInput() {
+        renderState(
+          rootEl,
+          {
+            lx: Number(sliderX.value),
+            ly: Number(sliderY.value),
+            lz: currentLightState.lz || 0.72,
+            rgb: currentLightState.rgb,
+            intensity: currentLightState.intensity,
+            ambient: currentLightState.ambient,
+            callout: currentLightState.callout,
+          },
+          ctl.tokens()
+        );
+      }
+      sliderX.addEventListener('input', _onInput);
+      sliderY.addEventListener('input', _onInput);
+
+      host.appendChild(lblX);
+      host.appendChild(sliderX);
+      host.appendChild(lblY);
+      host.appendChild(sliderY);
+    }
+
+    var widget = ctl.registerWidget({
+      id: 'normal_relight_stage',
+      renderState: renderState,
+      setTime: setTime,
+      mountInteractive: mountInteractive,
+    });
+
+    if (ctl.mode() === 'interactive') {
+      mountInteractive(document.getElementById('nrs-interactive-bar'), {});
+    }
+
+    window.__ctlSceneTick = function (t) {
+      return widget.setTime(t, cfg, ctl.anchors());
+    };
+    window.__ctlSetTime = window.__ctlSceneTick;
+    window.__ctlReady = assetsReadyPromise.then(function () {
+      return window.__ctlSceneTick(0);
+    });
+  })();
+</script>
+{% endblock %}
