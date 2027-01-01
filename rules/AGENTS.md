@@ -1,6 +1,6 @@
 # Chapter-to-Lecture Plugin Guardrails
 
-Always-on invariants for `chapter-to-lecture`. Full procedures, schemas, and APIs live in `skills/chapter-to-lecture/SKILL.md` and `references/` (incl. `web_scene_api.md`).
+Always-on invariants for `chapter-to-lecture`. Full procedures, schemas, and APIs live in `skills/chapter-to-lecture/SKILL.md` and `references/`.
 
 ---
 
@@ -32,7 +32,7 @@ Always-on invariants for `chapter-to-lecture`. Full procedures, schemas, and API
 
 - **ManimCE Bans (`CTL001`–`CTL008`):** Ban ManimGL (`ShowCreation`, `TexMobject`, `GraphScene`, `get_graph`, `CONFIG`) and hidden TeX classes in `typst` mode (`MathTex`, `Tex`, `Axes`, `DecimalNumber`, `NumberLine`, `Matrix`, `Brace.get_text`, `BarChart`, `Title`; full 21-item ban list & `Safe*`/`CinemaKit` v2 wrappers in `lecture_kit_api.md`).
 - **Dark-Ink, SVG & Images:** Use `DARK_INK` (`#010101`)—never `#000000`—in bright `Typst`/`Formula`. Ban external `SVGMobject` (use Lucide `SafeIcon`). Ban `LANCZOS`/`ANTIALIAS` (`BICUBIC` only). Group images via `Group`/`card_group`, morph via `FadeTransform`/`swap_cards`, cap `<= 5` distinct assets (`<= 8` raw `ImageMobject`s).
-- **AST & Motion Traps (`CTL013`–`CTL020`):** Trace D2 routes via `card.trace_route(...)` (ban `TracedPath`, `CTL013`); no Greek Unicode in CMU Serif (`CTL014`); no `Indicate` on filled containers (`CTL015`); zero visual textbook/`"Further Reading"` leaks (`CTL016`); unboxed `ParallaxDiorama` for multi-layer plates, `bezel=False` on `FULL_BLEED`/stingers & box/header caps (`CTL017`); `start_micro_drift()` on dioramas only, NEVER math (`CTL018`); HUD-pinned `HeaderBar` (`pin_to_hud`/`hide_header`) on zooms (`CTL019`); no raw ASCII `<=`/`>=`/`!=`/`->`/`<-`/`=>` in display text (`CTL020`).
+- **AST & Motion Traps (`CTL013`–`CTL021`):** Trace D2 routes via `card.trace_route(...)` (ban `TracedPath`, `CTL013`); no Greek Unicode in CMU Serif (`CTL014`); no `Indicate` on filled containers (`CTL015`); zero visual textbook/`"Further Reading"` leaks (`CTL016`); unboxed `ParallaxDiorama` for multi-layer plates, `bezel=False` on `FULL_BLEED`/stingers & box/header caps (`CTL017`); `start_micro_drift()` on dioramas only, NEVER math (`CTL018`); HUD-pinned `HeaderBar` (`pin_to_hud`/`hide_header`) on zooms (`CTL019`); no raw ASCII `<=`/`>=`/`!=`/`->`/`<-`/`=>` in display text (`CTL020`).
 - **Plane-Aware QA & Sandbox:** `verify_frame()` scopes checks by `CTL_PLANES` (`backdrop`/`diorama`/`scrim`/`content`/`hud`). Isolate `.manim_media/{draft_480p15,final_1080p30}/`. Ban `mob.points += ...`, `manim.camera.*`, Cairo `ThreeDScene`, and unsafe calls (`subprocess`, `requests`, `shutil`, `os.system`, `eval`, `exec`).
 - **Co-Equal `WebScene` (`scene_engine: "web"`, `web_scene_api.md`):** 3D WebGL2 orbits, KaTeX/Flubber morphs, `@xterm/xterm` replays, trace streams, full-bleed `act_stinger_v2` (6 Tier-A templates or Tier-B `scene.html`). Serve offline over `https://ctl.local/**` from `ctl_tokens.json` + pure-MIT/ISC `assets/vendor/` (`<= 3 MiB`, SHA-256, **NO GSAP**, zero CDN). Enforce `WCTL001`–`WCTL008`, 4w 2D sharding vs 1w WebGL2 guard, Seam B (`__ctlMode`/`__ctlTokens`/`__ctlData`/`__ctlAnchors`/`__ctlWidget`), DOM Gate C (`<= 925px`, `>= 24px`/`17px`, `p99.9 diff <= 2`).
 
@@ -46,11 +46,13 @@ Always-on invariants for `chapter-to-lecture`. Full procedures, schemas, and API
   - NB3 (`gemini-nano-banana-3`): `1..6` layers, default `thinking_level="medium"`, **NO `service_tier="flex"` on NB3 Interactions** (`ValueError`); `--batch` routes stateless `layers == 1` plates to 50%-off `generateContent` Batch (multi-layer/chained stay Standard), with real modality-split billing.
   - Gate B.5: NumPy telemetry -> **`gemini-decision-2`** triage (`~$0.0003`) -> escalate failures/low-conf to **`gemini-helium`** (`thinking_level="low"`, 95% cache) for critique & OCR erase tokens.
 - **Music & IP Hygiene:** Cached `lyria-4` (`music_bed.py`, never shell-expand `$PLUGIN_DATA/music`) or `--no-music`. Zero Pi creatures, Rubinetti music, `manim-dsa`, `ManimML`, AGPL `PyMuPDF` (`pypdfium2`), or GSAP; `figure_policy: "redraw_first"`; never commit scans, PDFs, `lectures/`, `youtube_publish_pack.md`, `web_gate_c_report.json`, or `.env`.
+- **Stage 2b & World (`computed_truth_lab.md`, `story_world_and_genmedia.md`):** `run_experiments.py` (`L16`/`CTL021`, pure NumPy, `<=6px` depth); `--init-world`, `.cube` LUT, `omni_video`, vertical stems.
+- **Critic (`critic_loop_guide.md`):** `critic_audit.py` 3.5/4.5/6 (OCR grep, `>=1s`, 90s CP-2).
 
 ---
 
 ## 5. Workflow, Hook & Resumability
 
 - **Mandatory HITL:** Stop at **CP-0** (capture) and **CP-1** (Subject-First outline, Closure/Omission table, runtime, palette & `visual_bible.py` — never a voice menu) before TTS/GenMedia spend; offer **CP-2** (`480p15` draft + contact sheets) before `1080p30`.
-- **Zero-Tolerance `PostToolUse` Hook (`hooks.json`):** Fix every `CTL001`–`CTL020` (`scene.py`) and auto-delegated `WCTL001`–`WCTL008` (`scene.html`) error before `render_scene.py`.
+- **Zero-Tolerance `PostToolUse` Hook (`hooks.json`):** Fix every `CTL001`–`CTL021` (`scene.py`) and auto-delegated `WCTL001`–`WCTL008` (`scene.html`) error before `render_scene.py`.
 - **SHA-256 Rebuilds:** Respect `project.json` hashes — rebuild only invalidated nodes and re-stitch mixed Manim + `WebScene` via lossless `-c:v copy` `assemble.py`.

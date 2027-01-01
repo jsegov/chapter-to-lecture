@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -75,6 +76,11 @@ EXPECTED_V5_SCRIPTS = (
     "lint_web_scene.py",
 )
 
+EXPECTED_V5_PHASE2_SCRIPTS = (
+    "run_experiments.py",
+    "critic_audit.py",
+)
+
 EXPECTED_V5_WEBSCENE_TEMPLATES = (
     "_base_web_scene.html",
     "world_3d_orbit.html",
@@ -82,6 +88,13 @@ EXPECTED_V5_WEBSCENE_TEMPLATES = (
     "terminal_notebook_replay.html",
     "trace_stream_panel.html",
     "act_stinger_v2.html",
+)
+
+EXPECTED_V5_PHASE2_WEBSCENE_TEMPLATES = (
+    "eval_harness_replay.html",
+    "sim_playground_canvas.html",
+    "world_map_flyin.html",
+    "normal_relight_stage.html",
 )
 
 EXPECTED_V5_VENDOR_LIBS = (
@@ -127,6 +140,7 @@ BANNED_DEPS = (
     "fitz",
     "opencv-python",
     "opencv-python-headless",
+    "scipy",
 )
 
 
@@ -316,6 +330,7 @@ def test_rules_agents_md_size_and_guardrails() -> None:
     agents_path = REPO_ROOT / "rules" / "AGENTS.md"
     assert agents_path.is_file()
     raw_bytes = agents_path.read_bytes()
+    # Keep < 10,000 B as the permanent CI ceiling (Phase 2 targets < 9,450 B to leave Phase 3 headroom).
     assert len(raw_bytes) < 10_000, f"rules/AGENTS.md is {len(raw_bytes)} bytes (must be < 10,000)"
 
     text = raw_bytes.decode("utf-8")
@@ -359,20 +374,31 @@ def test_skill_md_frontmatter_and_skeleton() -> None:
     assert "lint_storyboard.py" in text
     assert "music_bed.py" in text
     assert "visual_bible.py" in text
+    assert "run_experiments.py" in text
+    assert "critic_audit.py" in text
     assert "--music-dir" not in text, "Stale --music-dir flag must not appear in SKILL.md"
     assert "M0 Skeleton Notice" not in text, "Finalized SKILL.md must remove M0 skeleton notice"
 
     refs_dir = skill_path.parent / "references"
+    phase2_deep_refs = {
+        "web_scene_api.md",
+        "computed_truth_lab.md",
+        "story_world_and_genmedia.md",
+        "critic_loop_guide.md",
+    }
     for ref_name in (
         "3b1b_style_spec.md",
         "storyboard_schema.md",
+        "computed_truth_lab.md",
+        "story_world_and_genmedia.md",
+        "critic_loop_guide.md",
         "lecture_kit_api.md",
         "web_scene_api.md",
         "visual_craft_and_genmedia.md",
         "qa_rubric.md",
     ):
         ref_path = refs_dir / ref_name
-        min_bytes = 2_500 if ref_name == "web_scene_api.md" else 500
+        min_bytes = 2_500 if ref_name in phase2_deep_refs else 500
         assert ref_path.is_file() and ref_path.stat().st_size > min_bytes, (
             f"Missing/too-small {ref_path}"
         )
@@ -585,7 +611,7 @@ def test_bundled_v5_webscene_assets_tokens_vendor_and_scripts() -> None:
         if rel_posix != "manifest.json":
             assert rel_posix in seen_paths, f"Unlisted file in vendor directory: {rel_posix}"
 
-    # 3. Six Tier-A WebScene templates
+    # 3. Six Tier-A WebScene templates (Phase 1)
     web_scenes_dir = skill_dir / "templates" / "web_scenes"
     assert web_scenes_dir.is_dir()
     for tmpl_name in EXPECTED_V5_WEBSCENE_TEMPLATES:
@@ -600,6 +626,46 @@ def test_bundled_v5_webscene_assets_tokens_vendor_and_scripts() -> None:
             assert "__ctlSetTime" in tmpl_text or "_base_web_scene.html" in tmpl_text
 
 
+def test_bundled_v5_phase2_scripts_templates_and_zero_scipy() -> None:
+    skill_dir = REPO_ROOT / "skills" / "chapter-to-lecture"
+    scripts_dir = skill_dir / "scripts"
+
+    for script_name in EXPECTED_V5_PHASE2_SCRIPTS:
+        script_path = scripts_dir / script_name
+        assert script_path.is_file() and script_path.stat().st_size > 0, (
+            f"Missing/empty Phase 2 script {script_name}"
+        )
+
+    web_scenes_dir = skill_dir / "templates" / "web_scenes"
+    for tmpl_name in EXPECTED_V5_PHASE2_WEBSCENE_TEMPLATES:
+        tmpl_path = web_scenes_dir / tmpl_name
+        assert tmpl_path.is_file() and tmpl_path.stat().st_size > 0, (
+            f"Missing/empty Phase 2 WebScene template {tmpl_name}"
+        )
+        tmpl_text = tmpl_path.read_text(encoding="utf-8")
+        assert "__ctlSetTime" in tmpl_text, f"{tmpl_name} missing __ctlSetTime hook"
+        assert "registerWidget" in tmpl_text or "__ctlWidget" in tmpl_text, (
+            f"{tmpl_name} missing dual-mode window.__ctlWidget export"
+        )
+
+    # Zero scipy imports anywhere across plugin scripts (locked 12-dep pure-NumPy invariant)
+    scipy_offenders: list[str] = []
+    for py_path in sorted(scripts_dir.glob("*.py")):
+        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "scipy" or alias.name.startswith("scipy."):
+                        scipy_offenders.append(f"{py_path.name}:{node.lineno}: import {alias.name}")
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and (node.module == "scipy" or node.module.startswith("scipy."))
+            ):
+                scipy_offenders.append(f"{py_path.name}:{node.lineno}: from {node.module}")
+    assert not scipy_offenders, f"Forbidden scipy imports in plugin scripts: {scipy_offenders}"
+
+
 @pytest.mark.parametrize(
     "ignored_path",
     [
@@ -608,11 +674,23 @@ def test_bundled_v5_webscene_assets_tokens_vendor_and_scripts() -> None:
         "lectures/evals_for_ai_engineers/voice_config.json",
         "lectures/evals_for_ai_engineers/visual_bible.json",
         "lectures/evals_for_ai_engineers/visual_bible/ref_world_isometric.png",
+        "lectures/evals_for_ai_engineers/visual_bible/book_unifier.cube",
         "voice_config.json",
         "visual_bible.json",
         "visual_bible/style_contact_sheet.png",
+        "book_unifier.cube",
         "04_scenes/scene_01_team_eval_and_duplex/video_overlays.json",
         "04_scenes/scene_01_team_eval_and_duplex/sfx_events.json",
+        "04_scenes/scene_01_team_eval_and_duplex/experiment_refs.json",
+        "experiment_refs.json",
+        "03_audio/ear_check_report.json",
+        "ear_check_report.json",
+        "05_output/critic_audit_report.json",
+        "critic_audit_report.json",
+        "05_output/critic_cp2_digest.md",
+        "critic_cp2_digest.md",
+        "05_output/final_sanity_report.json",
+        "final_sanity_report.json",
         "04_scenes/scene_08_calibration/web_gate_c_report.json",
         "web_gate_c_report.json",
         "05_output/youtube_publish_pack.md",
@@ -656,6 +734,9 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "skills/chapter-to-lecture/SKILL.md",
         "skills/chapter-to-lecture/references/visual_craft_and_genmedia.md",
         "skills/chapter-to-lecture/references/web_scene_api.md",
+        "skills/chapter-to-lecture/references/computed_truth_lab.md",
+        "skills/chapter-to-lecture/references/story_world_and_genmedia.md",
+        "skills/chapter-to-lecture/references/critic_loop_guide.md",
         "skills/chapter-to-lecture/assets/ctl_tokens.json",
         "skills/chapter-to-lecture/assets/vendor/manifest.json",
         "skills/chapter-to-lecture/assets/vendor/ctl/web_lecture_kit.js",
@@ -668,12 +749,18 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "skills/chapter-to-lecture/templates/web_scenes/_base_web_scene.html",
         "skills/chapter-to-lecture/templates/web_scenes/world_3d_orbit.html",
         "skills/chapter-to-lecture/templates/web_scenes/act_stinger_v2.html",
+        "skills/chapter-to-lecture/templates/web_scenes/eval_harness_replay.html",
+        "skills/chapter-to-lecture/templates/web_scenes/sim_playground_canvas.html",
+        "skills/chapter-to-lecture/templates/web_scenes/world_map_flyin.html",
+        "skills/chapter-to-lecture/templates/web_scenes/normal_relight_stage.html",
         "skills/chapter-to-lecture/scripts/visual_bible.py",
         "skills/chapter-to-lecture/scripts/genmedia_assets.py",
         "skills/chapter-to-lecture/scripts/build_tier1_assets.py",
         "skills/chapter-to-lecture/scripts/ctl_tokens.py",
         "skills/chapter-to-lecture/scripts/gemini_qa.py",
         "skills/chapter-to-lecture/scripts/lint_web_scene.py",
+        "skills/chapter-to-lecture/scripts/run_experiments.py",
+        "skills/chapter-to-lecture/scripts/critic_audit.py",
     ],
 )
 def test_gitignore_does_not_ignore_plugin_files(tracked_path: str) -> None:

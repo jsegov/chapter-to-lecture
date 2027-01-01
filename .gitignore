@@ -17,8 +17,15 @@ visual_bible/
 visual_bible_refs/
 video_overlays.json
 sfx_events.json
+experiment_refs.json
+ear_check_report.json
+critic_audit_report.json
+critic_cp2_digest.md
+final_sanity_report.json
+ab_compare_report.json
 web_gate_c_report.json
 youtube_publish_pack.md
+*.cube
 *.qa.json
 
 # Raw book photos, PDFs, audio, video & subtitle outputs

@@ -142,7 +142,7 @@ jobs:
           assert not gsap_tracked, f"Forbidden GSAP tracked in vendor paths: {gsap_tracked}"
 
           forbidden_prefixes = ("lectures/", ".venv/", ".manim_media/", "inputs/", "01_ingested/", "02_pedagogy/", "03_audio/", "04_scenes/", "05_output/")
-          forbidden_suffixes = (".pdf", ".heic", ".mp4", ".wav", ".mp3", ".srt", ".vtt")
+          forbidden_suffixes = (".pdf", ".heic", ".mp4", ".wav", ".mp3", ".srt", ".vtt", ".cube")
           allowed_bundled_wavs = {
               f"assets/sfx/{cue}.wav"
               for cue in (
@@ -164,6 +164,12 @@ jobs:
               "visual_bible.json",
               "video_overlays.json",
               "sfx_events.json",
+              "experiment_refs.json",
+              "ear_check_report.json",
+              "critic_audit_report.json",
+              "critic_cp2_digest.md",
+              "final_sanity_report.json",
+              "ab_compare_report.json",
               "web_gate_c_report.json",
               "youtube_publish_pack.md",
           )
