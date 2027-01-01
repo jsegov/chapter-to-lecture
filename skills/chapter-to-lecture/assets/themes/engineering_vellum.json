@@ -1,0 +1,192 @@
+{
+  "schema_version": "2.0",
+  "theme_id": "engineering_vellum",
+  "display_name": "Engineering Vellum",
+  "lineage": "Architectural Drafting x Staff Engineer's Notebook — Warm Drafting Vellum, 5mm Grid, Rotring Iron-Gall Pen & Mildliner Wash",
+  "polarity": "light_paper",
+  "compositing_mode": "multiply",
+  "surfaces": {
+    "canvas_bg": "#F3EFE6",
+    "canvas_center": "#F8F5EE",
+    "canvas_edge": "#E6DFD0",
+    "surface": "#EAE4D7",
+    "surface_elevated": "#F9F6F0",
+    "surface_code": "#1C2126",
+    "surface_code_border": "#36404A",
+    "border": "#C7BFB0",
+    "border_soft": "#DDD6C8",
+    "scrim": "#EAE4D7",
+    "text_primary": "#1A222D",
+    "code_ink": "#EFECE4",
+    "text_muted": "#525C6B",
+    "text_on_accent": "#FAF8F3",
+    "dark_ink_guard": "#010101",
+    "thumb_glow_center": null,
+    "thumb_glow_edge": null
+  },
+  "accents": {
+    "primary": "#1C4D87",
+    "secondary": "#1A6070",
+    "positive": "#1B6B4A",
+    "warning_ink": "#825600",
+    "warning_fill": "#E5B72E",
+    "negative": "#AC2B21",
+    "tertiary": "#783554",
+    "orange": "#9B4614",
+    "pink": "#962E68"
+  },
+  "syntax": {
+    "keyword": "#CBB3EB",
+    "function": "#93D2EC",
+    "string": "#8DD4A0",
+    "number": "#F2CF6D",
+    "comment": "#B4BDC6",
+    "operator": "#FAA99B",
+    "type_name": "#7AD8C5",
+    "diff_add_bg": "#1D3328",
+    "diff_del_bg": "#3A2220"
+  },
+  "typography": {
+    "display_serif": "IBM Plex Sans",
+    "body_sans": "IBM Plex Sans",
+    "mono": "IBM Plex Mono",
+    "mono_css_family": "IBMPlexMono",
+    "math_font": "New Computer Modern Math",
+    "thumbnail_display_font": "Inter",
+    "use_italic_kickers": false,
+    "letter_spacing_display_em": -0.015,
+    "min_body_px_1080p": 24,
+    "min_mono_px_1080p": 17
+  },
+  "baker": {
+    "compositing_mode": "multiply",
+    "edge_matte_hex": "#F3EFE6",
+    "white_point_normalize": true,
+    "paper_shoulder_luma": 0.92,
+    "paper_shoulder_chroma": 0.08,
+    "chalk_key_d_lo": 10.0,
+    "chalk_key_d_hi": 28.0,
+    "preserve_dark_interiors": true,
+    "vignette_feather_px": 44,
+    "pre_mean_luma_bounds": [0.48, 0.99],
+    "mean_luma_bounds": [0.62, 0.96],
+    "post_peak_luma_cap": 0.99,
+    "black_floor_p05_bounds": null,
+    "ink_floor_p05_min": 0.04,
+    "pre_gamut_min": 0.65,
+    "post_gamut_min": 0.82,
+    "hue_pull_strength": 0.18,
+    "neutral_chroma_max": 0.16,
+    "lut_floor_rgb": [26, 34, 45],
+    "lut_ceil_rgb": [243, 239, 230],
+    "accent_hues_deg": [4.3, 39.7, 44.9, 155.2, 191.2, 212.5, 332.2]
+  },
+  "postprod": {
+    "saturation_boost": 1.02,
+    "enable_bloom": false,
+    "allow_optical_bloom": false,
+    "edge_dip_hex": "#F3EFE6",
+    "scene_edge_fade_s": 0.25,
+    "omni_fallback_transition": "ink_wipe",
+    "stepped_motion_fps": 30
+  },
+  "sub_engines": {
+    "card_chrome": "vellum_drafting",
+    "canvas_texture": "vellum_grid",
+    "code_polarity": "dark_inset",
+    "card_radius_px": 2,
+    "d2_theme_id": 0,
+    "d2_sketch": true,
+    "mpl_colormap_stops": ["#EAE4D7", "#A9C2D6", "#4D7FA8", "#1C4D87", "#1A222D"],
+    "threejs_bg_hex": "#F3EFE6",
+    "threejs_fog_hex": "#E6DFD0",
+    "threejs_grid_blend": "mix",
+    "threejs_ambient_hex": "#FFFDF8",
+    "threejs_key_light_hex": "#FFF8EC",
+    "threejs_rim_light_hex": "#D8E2EC",
+    "relight_ambient_floor": 0.90,
+    "relight_light_hex": "#FFF8EC",
+    "relight_specular": 0.04,
+    "thumbnail_strategy": "print_card_keyline"
+  },
+  "prompt_dna": {
+    "immutable_prefix": "Architectural technical pen-and-ink axonometric cutaway illustration drawn with fine 0.35mm iron-gall blue-black Rotring fountain pen (#1A222D) and crisp 45-degree technical hatching on a pure flat uniform solid white drafting paper background (#FFFFFF for seamless multiply compositing onto #F3EFE6 5mm vellum grid). Selective translucent Mildliner gold wash (#E5B72E), blueprint cobalt ink (#1C4D87), verified emerald (#1B6B4A), drafting teal (#1A6070), and architect red-pencil markup (#AC2B21). Zero drawn paper grid, zero cast shadows, zero vignette.",
+    "negative_constraints": [
+      "ABSOLUTELY ZERO text, letters, numbers, labels, captions, logos, UI words, dimension numbers, or watermarks",
+      "NO dark backgrounds, NO dark sci-fi void, NO inverted blue CAD screens, NO glowing neon wireframes",
+      "NO glossy 3D CGI renders, NO cyberpunk monoliths, NO holographic HUDs, NO armored cyborgs, NO faceless robotic mannequins",
+      "NO outer rectangular border box, NO drawn grid lines inside the artwork, NO heavy drop shadows"
+    ],
+    "human_rule": "Depict humans as contemporary, diverse architectural entourage pen-and-ink engineers with slim natural proportions, crisp Rotring fountain-pen linework (#1A222D), expressive natural faces and hands, and restrained translucent Mildliner washes in blueprint cobalt (#1C4D87), emerald (#1B6B4A), and red-pencil (#AC2B21).",
+    "world_map_style_clause": "Precision axonometric architectural engineering campus blueprint drawn in fine 0.35mm iron-gall Rotring pen (#1A222D) with exposed structural trusses, drafting tables, courtyard pavilions, and translucent Mildliner gold (#E5B72E), cobalt (#1C4D87), emerald (#1B6B4A), and red-pencil (#AC2B21) district washes on pure flat uniform white (#FFFFFF) with clean top 14% and bottom 16% margins.",
+    "thumb_negative_space_clause": "Isolate the bold drafting illustration cleanly on pure flat uniform white paper (#FFFFFF for seamless multiply compositing onto #F3EFE6 5mm vellum) while leaving the designated typography pocket clean and uncluttered for crisp dark iron-gall headlines.",
+    "omni_continuity_clause": "Preserve crisp iron-gall Rotring fountain-pen linework (#1A222D), translucent Mildliner gold and blueprint cobalt washes on warm drafting vellum (#F3EFE6), and calm architectural motion with zero neon glow, zero dark void flashes, and zero text.",
+    "plate_prompts": {
+      "ref_world_campus": "Precision axonometric architectural cutaway engineering campus drawn with 0.35mm iron-gall blue-black Rotring technical fountain pen (#1A222D) and 45-degree technical hatching showing exposed timber framing, structural trusses, drafting worktables, and interconnected courtyard pavilions accented with translucent Mildliner gold (#E5B72E), blueprint cobalt (#1C4D87), emerald (#1B6B4A), and red-pencil (#AC2B21) annotation washes on pure flat uniform white (#FFFFFF). Zero drawn grid, zero vignette, zero border frame, ZERO text or numbers.",
+      "ref_metaphor_object": "Isolated axonometric 0.35mm iron-gall Rotring pen cutaway of a precision calibration gauge and brass divider compass with crisp technical hatching, translucent Mildliner gold wash (#E5B72E), blueprint cobalt (#1C4D87) housing details, and red-pencil (#AC2B21) drafting arcs centered on pure flat uniform white (#FFFFFF) with wide clean margins. Zero drop shadow, ZERO numbers or letters.",
+      "ref_human_cast": "Three contemporary, diverse architectural entourage pen-and-ink human engineers (natural proportions, expressive faces and hands, crisp 0.35mm #1A222D Rotring fountain-pen linework) in collaborative technical review, accented with subtle translucent blueprint cobalt (#1C4D87), emerald (#1B6B4A), and red-pencil (#AC2B21) marker touches on jackets and notebooks, cleanly isolated on pure flat uniform white (#FFFFFF) with wide empty margins. Zero Corporate Memphis, zero cyborgs, ZERO text.",
+      "ref_backdrop_texture": "Deterministic warm drafting vellum (#F3EFE6) with upper-left lamp warmth (#F8F5EE), whisper-faint 5mm architectural drafting grid (<= 4.8% luma delta masked above caption safe zone), and subtle cotton-vellum tooth ($0 procedural synthesis)."
+    },
+    "cast_sheet_prompt": "Six neatly separated waist-up contemporary diverse architectural entourage pen-and-ink engineers drawn with crisp 0.35mm iron-gall Rotring pen (#1A222D) and translucent Mildliner marker accents on pure flat uniform white (#FFFFFF), arranged in a strict 3x2 layout with NO drawn grid lines, NO borders, and wide empty white gutters around each figure. Row 1: (1) curious woman engineer with blueprint cobalt (#1C4D87) jacket accent, head tilted holding a drafting pen near her chin; (2) skeptical man engineer with glasses and red-pencil (#AC2B21) cardigan wash, arms calmly crossed; (3) conflicted South Asian woman engineer with Mildliner gold (#E5B72E) collar wash shrugging with open palms balancing two blank spec sheets. Row 2: (4) focused Black man engineer with emerald (#1B6B4A) overshirt wash leaning forward sketching on a clipboard; (5) eureka East Asian woman engineer with plum (#783554) blazer wash smiling brightly pointing upward beside a tiny ink lightbulb sketch; (6) aligned bearded senior engineer with drafting teal (#1A6070) vest wash standing calmly holding a closed drafting binder. Zero cyborgs, zero shadows, ZERO text or numbers.",
+    "diegetic_motif_grammar": {
+      "primary": {
+        "color_name": "primary",
+        "hex": "#1C4D87",
+        "conceptual_meaning": "Primary architectural structure, system boundaries, and formal blueprint anchor",
+        "diegetic_material": "Blueprint cobalt fountain-pen linework and structural drafting ink"
+      },
+      "positive": {
+        "color_name": "positive",
+        "hex": "#1B6B4A",
+        "conceptual_meaning": "Verified alignment, calibration, and passing test stability",
+        "diegetic_material": "Verified emerald drafting ink and clean technical checkmarks"
+      },
+      "warning": {
+        "color_name": "warning",
+        "hex": "#825600",
+        "conceptual_meaning": "Focal tension, hypothesis puzzle, and threshold calibration",
+        "diegetic_material": "Dark ochre technical ink paired with translucent Mildliner gold (#E5B72E) highlight wash"
+      },
+      "negative": {
+        "color_name": "negative",
+        "hex": "#AC2B21",
+        "conceptual_meaning": "Failure mode, error signal, and uncalibrated drift",
+        "diegetic_material": "Architect red-pencil markup loops, strike marks, and fault callouts"
+      },
+      "secondary": {
+        "color_name": "secondary",
+        "hex": "#1A6070",
+        "conceptual_meaning": "Data flow conduits, pipelines, and iterative measurement paths",
+        "diegetic_material": "Drafting teal technical flow arrows and conduit rails"
+      },
+      "tertiary": {
+        "color_name": "tertiary",
+        "hex": "#783554",
+        "conceptual_meaning": "Higher-order abstraction, meta-evaluation, and nuance",
+        "diegetic_material": "Muted drafting plum annotation brackets and marginalia"
+      }
+    }
+  },
+  "qa_rubric": {
+    "palette_description": "Precision 0.35mm iron-gall Rotring fountain-pen linework (#1A222D) with translucent Mildliner gold (#E5B72E), blueprint cobalt (#1C4D87), emerald (#1B6B4A), and architect red-pencil (#AC2B21) washes on warm drafting vellum (#F3EFE6) or pure white multiply paper, zero dark void and zero neon glow.",
+    "palette_true_desc": "Crisp iron-gall architectural pen-and-ink drafting artwork with selective Mildliner washes on clean white or warm vellum paper matching the Book Visual Bible.",
+    "palette_false_desc": "Dark or black background, inverted blue CAD screen, glowing neon wireframes, glossy 3D plastic, or blurry low-contrast muddy fills.",
+    "accent_names_desc": "blueprint cobalt (#1C4D87), verified emerald (#1B6B4A), dark ochre ink (#825600) with Mildliner gold wash (#E5B72E), architect red-pencil (#AC2B21), drafting teal (#1A6070), and drafting plum (#783554)",
+    "human_check_desc": "Completely free of photorealistic stock photos, uncanny 3D CGI skin, or armored cyborgs; crisp architectural entourage pen-and-ink human figures matching the Book Visual Bible cast are encouraged and PASS."
+  },
+  "thumbnail": {
+    "strategy": "print_card_keyline",
+    "keyline_px": 6,
+    "keyline_hex": "#1A222D",
+    "glow_center_hex": null,
+    "glow_edge_hex": null,
+    "min_mean_contrast_vs_0f": 8.00,
+    "min_center_contrast_vs_0f": null,
+    "min_bright_mass_fraction": null,
+    "min_edge_contrast_vs_ff": 8.00,
+    "outline_black_stroke": false,
+    "material_clause": "Render bold 0.55mm iron-gall (#1A222D) Rotring pen linework with rich translucent Mildliner gold (#E5B72E), blueprint cobalt (#1C4D87), emerald (#1B6B4A), and architect red-pencil (#AC2B21) washes on pure flat uniform white paper (#FFFFFF) for seamless multiply compositing over #F3EFE6 5mm vellum framed by a crisp 6px #1A222D keyline."
+  },
+  "recommended_music_profile": "warm_chamber_atelier",
+  "theme_sha256": null
+}

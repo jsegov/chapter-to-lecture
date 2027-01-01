@@ -37,6 +37,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import ctl_tokens
 from run_experiments import (
     ExperimentIntegrityError,
     load_and_verify_experiment,
@@ -45,17 +46,23 @@ from run_experiments import (
 from schemas import (
     ACT_ORDER,
     ANCHOR_TAG_RE,
-    CANONICAL_3B1B_PALETTE,
+    BANNED_OBSIDIAN_ACCENT_HEXES,
+    BANNED_OBSIDIAN_HEXES,
+    DEFAULT_THEME_ID,
     OPENING_ACTS,
+    REMOVED_LEGACY_PRESETS,
     ChapterKnowledge,
     DirectorStoryboard,
     ExperimentArtifact,
+    ObsidianThemeRemovedError,
     StrictModel,
+    canonical_theme_palette,
     load_project_manifest,
     save_json_atomic,
     verify_math_expr,
 )
 
+_L09_HEX_COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}\b")
 LECTURE_SAFE_VOCAL_TAGS: frozenset[str] = frozenset({"<short pause>", "<breath>", "<chuckle>"})
 
 _LONG_PAUSE_RE = re.compile(r"<\s*long\s+pause\s*>", re.IGNORECASE)
@@ -477,10 +484,14 @@ def _add(
 def _load_workspace_context(
     workspace: Path,
     findings: list[LintFinding],
-) -> tuple[ChapterKnowledge | None, str, str]:
-    """Load optional ``chapter_knowledge.json`` and ``project.json`` config defaults."""
+    *,
+    explicit_theme: str | None = None,
+) -> tuple[ChapterKnowledge | None, str, str, str]:
+    """Load optional ``chapter_knowledge.json``, ``project.json`` config defaults, and V6 theme."""
     figure_policy = "redraw_first"
     math_engine = "typst"
+    theme_id: str = DEFAULT_THEME_ID
+    project_reported_removed = False
 
     project_path = workspace / "project.json"
     if project_path.is_file():
@@ -489,12 +500,27 @@ def _load_workspace_context(
             figure_policy = manifest.config.figure_policy
             math_engine = manifest.config.math_engine
         except (OSError, ValidationError, ValueError) as exc:
-            _add(
-                findings,
-                "L01",
-                "WARNING",
-                f"Could not parse project.json ({exc}); defaulting to redraw_first & typst.",
-            )
+            err_msg = str(exc)
+            if any(preset in err_msg.lower() for preset in REMOVED_LEGACY_PRESETS):
+                project_reported_removed = True
+                _add(findings, "L01", "ERROR", f"project.json theme error: {err_msg}")
+            else:
+                _add(
+                    findings,
+                    "L01",
+                    "WARNING",
+                    f"Could not parse project.json ({exc}); defaulting to redraw_first & typst.",
+                )
+
+    try:
+        theme_id = ctl_tokens.resolve_theme_id(workspace, explicit_theme=explicit_theme)
+    except ObsidianThemeRemovedError as exc:
+        if not project_reported_removed:
+            _add(findings, "L01", "ERROR", str(exc))
+        theme_id = DEFAULT_THEME_ID
+    except ValueError as exc:
+        _add(findings, "L01", "ERROR", f"Invalid V6 theme configuration: {exc}")
+        theme_id = DEFAULT_THEME_ID
 
     knowledge: ChapterKnowledge | None = None
     ck_path = workspace / "01_ingested" / "chapter_knowledge.json"
@@ -509,7 +535,7 @@ def _load_workspace_context(
                 f"Failed to load/validate 01_ingested/chapter_knowledge.json: {exc}",
             )
 
-    return knowledge, figure_policy, math_engine
+    return knowledge, figure_policy, math_engine, theme_id
 
 
 def _check_l01_provenance(
@@ -1395,16 +1421,41 @@ def _check_l09_visual_and_copyright(
     knowledge: ChapterKnowledge | None,
     figure_policy: str,
     findings: list[LintFinding],
+    *,
+    theme_id: str = DEFAULT_THEME_ID,
 ) -> tuple[float, int, int]:
+    theme_palette = canonical_theme_palette(theme_id)  # type: ignore[arg-type]
+    banned_hexes = BANNED_OBSIDIAN_HEXES | BANNED_OBSIDIAN_ACCENT_HEXES
+
     for sym, entry in storyboard.symbol_palette.items():
-        canonical_hex = CANONICAL_3B1B_PALETTE.get(entry.color_name)
-        if canonical_hex and entry.hex.upper() != canonical_hex.upper():
+        hex_upper = entry.hex.upper()
+        meaning_low = str(entry.meaning).lower()
+        for preset in REMOVED_LEGACY_PRESETS:
+            if preset in meaning_low:
+                _add(
+                    findings,
+                    "L09",
+                    "ERROR",
+                    f"symbol_palette[{sym!r}] references permanently removed legacy preset {preset!r}.",
+                )
+        if hex_upper in banned_hexes:
+            canonical_hint = theme_palette.get(entry.color_name, "active theme palette")
+            _add(
+                findings,
+                "L09",
+                "ERROR",
+                f"symbol_palette[{sym!r}] uses banned legacy dark-void/neon hex {entry.hex}; "
+                f"align with active V6 theme {theme_id!r} ({entry.color_name}={canonical_hint}).",
+            )
+            continue
+        canonical_hex = theme_palette.get(entry.color_name)
+        if canonical_hex and hex_upper != canonical_hex.upper():
             _add(
                 findings,
                 "L09",
                 "WARNING",
-                f"symbol_palette[{sym!r}] hex {entry.hex} differs from canonical "
-                f"{entry.color_name} ({canonical_hex}).",
+                f"symbol_palette[{sym!r}] hex {entry.hex} differs from theme {theme_id!r} "
+                f"canonical {entry.color_name} ({canonical_hex}).",
             )
 
     figures_by_id = {fig.fig_id: fig for fig in knowledge.figures} if knowledge is not None else {}
@@ -1441,6 +1492,33 @@ def _check_l09_visual_and_copyright(
                     f"active_palette_keys entry {key!r} is missing from symbol_palette.",
                     scene_id=scene.scene_id,
                 )
+
+        # Reject banned legacy dark-void/neon hexes or removed preset strings in scene asset specs
+        for asset in scene.assets:
+            spec_blob = json.dumps(asset.spec, ensure_ascii=False)
+            spec_low = spec_blob.lower()
+            for preset in REMOVED_LEGACY_PRESETS:
+                if preset in spec_low:
+                    _add(
+                        findings,
+                        "L09",
+                        "ERROR",
+                        f"Asset {asset.asset_id!r} spec references permanently removed legacy preset {preset!r}.",
+                        scene_id=scene.scene_id,
+                    )
+            seen_banned_spec_hexes: set[str] = set()
+            for hm in _L09_HEX_COLOR_RE.finditer(spec_blob):
+                h_up = hm.group(0).upper()
+                if h_up in banned_hexes and h_up not in seen_banned_spec_hexes:
+                    seen_banned_spec_hexes.add(h_up)
+                    _add(
+                        findings,
+                        "L09",
+                        "ERROR",
+                        f"Asset {asset.asset_id!r} spec contains banned legacy dark-void/neon hex {h_up}; "
+                        f"use active V6 theme {theme_id!r} tokens.",
+                        scene_id=scene.scene_id,
+                    )
 
         if figure_policy == "redraw_first" and scene.visual_modality == "manim_figure_overlay":
             copyrighted_figs = [
@@ -3394,10 +3472,15 @@ def lint_storyboard_data(
     workspace: Path,
     strict: bool = False,
     strict_v5: bool = False,
+    theme_id: str | None = None,
 ) -> StoryboardLintReport:
     """Run all 17 deterministic rules (`L01`-`L17`) over parsed storyboard JSON."""
     findings: list[LintFinding] = []
-    knowledge, figure_policy, math_engine = _load_workspace_context(workspace, findings)
+    knowledge, figure_policy, math_engine, resolved_theme_id = _load_workspace_context(
+        workspace,
+        findings,
+        explicit_theme=theme_id,
+    )
 
     try:
         storyboard = DirectorStoryboard.model_validate(raw_data)
@@ -3444,7 +3527,13 @@ def lint_storyboard_data(
         manim_card_runtime_ratio,
         max_consecutive_card_scenes,
         max_html_card_words,
-    ) = _check_l09_visual_and_copyright(storyboard, knowledge, figure_policy, findings)
+    ) = _check_l09_visual_and_copyright(
+        storyboard,
+        knowledge,
+        figure_policy,
+        findings,
+        theme_id=resolved_theme_id,
+    )
     _check_l10_math_dry_run(storyboard, math_engine, findings)
     standalone_leak_count = _check_l11_standalone_self_containment(storyboard, findings)
     cadence_warning_count = _check_l12_visual_cadence(storyboard, findings, is_v5=is_v5)
@@ -3515,6 +3604,7 @@ def lint_workspace(
     storyboard_path: Path | None = None,
     strict: bool = False,
     strict_v5: bool = False,
+    theme_id: str | None = None,
 ) -> tuple[int, StoryboardLintReport | None, str | None]:
     """Lint a workspace's storyboard and write ``02_pedagogy/storyboard_lint_report.json``.
 
@@ -3535,6 +3625,7 @@ def lint_workspace(
         workspace=workspace,
         strict=strict,
         strict_v5=strict_v5,
+        theme_id=theme_id,
     )
     report_path = workspace / "02_pedagogy" / "storyboard_lint_report.json"
     save_json_atomic(report_path, report)
@@ -3559,6 +3650,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Optional explicit path to director_storyboard.json.",
+    )
+    parser.add_argument(
+        "--theme",
+        default=None,
+        help=(
+            "Optional V6 theme override (warm_chalkboard, engineering_vellum, editorial_broadsheet)."
+        ),
     )
     parser.add_argument(
         "--v5",
@@ -3590,6 +3688,7 @@ def main(argv: list[str] | None = None) -> int:
         storyboard_path=args.storyboard,
         strict=args.strict,
         strict_v5=args.v5,
+        theme_id=args.theme,
     )
 
     if fatal_err is not None or report is None:

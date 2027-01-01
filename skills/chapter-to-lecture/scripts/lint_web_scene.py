@@ -11,9 +11,12 @@ Stage 1 (Static HTML/CSS/JS Lint — **100% Python stdlib top-level imports!**):
     - WCTL003 (ERROR): Ban wall-clock animation timers (`requestAnimationFrame` loops, `setInterval`,
       `setTimeout`, CSS `@keyframes`/`animation:`/`transition:`, `d3.transition()`).
     - WCTL004 (ERROR): Require `window.__ctlSetTime` definition, `#scene-root` or `#motion-root`,
-      and `ctl_tokens` CSS inclusion (`tokens.css` or `--ctl-bg-void`).
-    - WCTL005 (ERROR; off-palette hex WARNING): Ban bright/white background overrides and remote
-      web fonts; warn on hardcoded hex colors outside `ctl_tokens.json`.
+      and `ctl_tokens` CSS inclusion (`tokens.css` or `--ctl-bg-canvas`); ban removed legacy
+      dark-void CSS tokens, presets, and legacy hexes.
+    - WCTL005 (ERROR; off-palette hex WARNING): Polarity- & selector-aware background and
+      WCAG contrast guard across all 3 V6 themes (`warm_chalkboard`, `engineering_vellum` with
+      recessed `dark_inset` code panels, `editorial_broadsheet`), plus remote web font ban and
+      off-palette hex warnings.
     - WCTL006 (ERROR): Standalone & text hygiene (`L11`/`CTL016`/`CTL020` parity) on rendered
       non-`<code>`/`<pre>` text nodes.
     - WCTL007 (ERROR): Validate every `ctl.at("cue_id", ...)` and `data-cue="cue_id"` against
@@ -42,6 +45,14 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+try:
+    import ctl_tokens
+except ImportError:  # pragma: no cover - fallback when imported without scripts/ on sys.path
+    _scripts_dir = str(Path(__file__).resolve().parent)
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    import ctl_tokens
+
 # ---------------------------------------------------------------------------
 # Constants & Patterns (100% stdlib)
 # ---------------------------------------------------------------------------
@@ -62,39 +73,46 @@ ALLOWED_EXTERNAL_URL_PREFIXES: tuple[str, ...] = (
     "http://www.w3.org/XML/1998/namespace",
 )
 
+# Default warm_chalkboard token hex fallback (used only if bundled themes/ctl_tokens.json unreadable)
 FALLBACK_CTL_TOKEN_HEXES: frozenset[str] = frozenset(
     {
-        "#000000",
-        "#06090F",
-        "#030509",
-        "#0B111C",
-        "#04060A",
-        "#0D1117",
-        "#131924",
-        "#0B0F17",
-        "#161B22",
-        "#30363D",
+        "#19231F",
+        "#202D28",
+        "#25342E",
+        "#131B18",
+        "#465C52",
+        "#34463E",
+        "#121A17",
+        "#111815",
+        "#2C4038",
+        "#161F1C",
+        "#F2EDE2",
+        "#F0EBE0",
+        "#BCC2B7",
+        "#E2DED3",
+        "#85938B",
+        "#93D2EC",
+        "#7AD8C5",
+        "#8DD4A0",
+        "#F2CF6D",
+        "#FAA99B",
+        "#CBB3EB",
+        "#F5B878",
+        "#EFA9CE",
+        "#1D3529",
+        "#3A2322",
+        "#2D524A",
+        "#56969C",
+        "#E8E4D9",
         "#010101",
-        "#05080E",
-        "#58C4DD",
-        "#FFFF00",
-        "#5CD0B3",
-        "#83C167",
-        "#FC6255",
-        "#FF862F",
-        "#F0AC5F",
-        "#9A72AC",
-        "#D147BD",
         "#FFFFFF",
-        "#DDDDDD",
-        "#BBBBBB",
-        "#888888",
-        "#444444",
-        "#222222",
-        "#F0F6FC",
-        "#9BA3B0",
     }
 )
+
+# Centralized legacy denylist imported from pure-stdlib ctl_tokens (zero duplicated literals)
+BANNED_LEGACY_HEXES: frozenset[str] = ctl_tokens.BANNED_OBSIDIAN_HEXES
+BANNED_LEGACY_ACCENT_HEXES: frozenset[str] = ctl_tokens.BANNED_OBSIDIAN_ACCENT_HEXES
+REMOVED_LEGACY_PRESETS: frozenset[str] = ctl_tokens.REMOVED_LEGACY_PRESETS
 
 # WCTL001: Non-deterministic JS & unseeded rough.js
 _NONDET_JS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -139,17 +157,31 @@ _CSS_DISABLED_ANIM_RE = re.compile(
     re.IGNORECASE,
 )
 
-# WCTL004: Required hooks
+# WCTL004: Required hooks & removed legacy CSS custom properties
 _CTL_SET_TIME_DEF_RE = re.compile(
     r"(?:window|globalThis)\s*\.\s*__ctlSetTime\s*="
     r"|Object\s*\.\s*defineProperty\s*\(\s*(?:window|globalThis)\s*,\s*['\"]__ctlSetTime['\"]"
 )
-_CTL_BG_VOID_RE = re.compile(r"--ctl-bg-void\b")
-
-# WCTL005: Bright/white backgrounds, remote fonts, off-palette hexes
-_CSS_BG_DECL_RE = re.compile(
-    r"(?<![a-zA-Z0-9_-])background(?:-color)?\s*:\s*([^;{}]+)",
+_CTL_BG_CANVAS_RE = re.compile(r"--ctl-bg-canvas\b")
+_REMOVED_LEGACY_CSS_VAR_RE = re.compile(
+    r"--ctl-(?:bg-" + r"void|bg-dim|obs" + r"idian[a-z0-9_-]*)\b",
     re.IGNORECASE,
+)
+
+# WCTL005: Polarity- & selector-aware backgrounds, contrast, remote fonts, off-palette hexes
+_CODE_INSET_SELECTOR_RE = re.compile(
+    r"(?:\.code-frame\b|#xterm-container\b|\.xterm\b|\.xterm-viewport\b|"
+    r"\.terminal-frame\b|\[data-code-inset\b|pre\.code-inset\b)",
+    re.IGNORECASE,
+)
+_STAGE_ROOT_SELECTOR_RE = re.compile(
+    r"(?:^|[\s,>+~])(?:html|body|#scene-root|#motion-root|\.ctl-stage)\b",
+    re.IGNORECASE,
+)
+_CSS_VAR_REF_RE = re.compile(r"var\(\s*(--ctl-[a-zA-Z0-9_-]+)\s*(?:,[^)]+)?\)")
+_PURE_WHITE_NAMED_RE = re.compile(r"\bwhite\b", re.IGNORECASE)
+_DARK_NAMED_COLORS_RE = re.compile(
+    r"\b(?:black|midnightblue|darkslategray|darkslategrey)\b", re.IGNORECASE
 )
 _BRIGHT_NAMED_COLORS_RE = re.compile(
     r"\b(?:white|ivory|snow|ghostwhite|whitesmoke|floralwhite|seashell|beige|"
@@ -157,6 +189,33 @@ _BRIGHT_NAMED_COLORS_RE = re.compile(
     r"lavenderblush|lightyellow|papayawhip|blanchedalmond|cream)\b",
     re.IGNORECASE,
 )
+_NAMED_COLOR_HEX: dict[str, str] = {
+    "white": "#FFFFFF",
+    "black": "#000000",
+    "ivory": "#FFFFF0",
+    "snow": "#FFFAFA",
+    "ghostwhite": "#F8F8FF",
+    "whitesmoke": "#F5F5F5",
+    "floralwhite": "#FFFAF0",
+    "seashell": "#FFF5EE",
+    "beige": "#F5F5DC",
+    "linen": "#FAF0E6",
+    "antiquewhite": "#FAEBD7",
+    "oldlace": "#FDF5E6",
+    "cornsilk": "#FFF8DC",
+    "aliceblue": "#F0F8FF",
+    "azure": "#F0FFFF",
+    "mintcream": "#F5FFFA",
+    "honeydew": "#F0FFF0",
+    "lavenderblush": "#FFF0F5",
+    "lightyellow": "#FFFFE0",
+    "papayawhip": "#FFEFD5",
+    "blanchedalmond": "#FFEBCD",
+    "cream": "#FFFDD0",
+    "midnightblue": "#191970",
+    "darkslategray": "#2F4F4F",
+    "darkslategrey": "#2F4F4F",
+}
 _HEX_LITERAL_RE = re.compile(r"#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
 _RGB_FUNC_RE = re.compile(
     r"rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)",
@@ -201,6 +260,24 @@ _UNREAL_BLOOM_RE = re.compile(r"\bUnrealBloomPass\b")
 _URL_ATTRS: frozenset[str] = frozenset({"src", "href", "xlink:href", "action", "poster", "data"})
 _NON_TEXT_TAGS: frozenset[str] = frozenset(
     {"script", "style", "code", "pre", "noscript", "template"}
+)
+_VOID_HTML_TAGS: frozenset[str] = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
 )
 
 
@@ -254,47 +331,117 @@ class WebLintReport:
 
 
 # ---------------------------------------------------------------------------
-# Pure-Stdlib Helpers (Token Palette, Comment Stripping, HTML Parsing)
+# Pure-Stdlib Helpers (Theme Resolution, CSS Rule Scanner, Comment Stripping)
 # ---------------------------------------------------------------------------
 
 
-def _load_allowed_token_hexes() -> frozenset[str]:
-    """Load uppercase ``#RRGGBB`` color set from ``ctl_tokens.json`` using stdlib only."""
-    candidates: list[Path] = []
-    for env_key in ("CTL_PLUGIN_ROOT", "PLUGIN_ROOT"):
-        env_val = os.environ.get(env_key, "").strip()
-        if env_val:
-            candidates.append(
-                Path(env_val).expanduser().resolve()
-                / "skills"
-                / "chapter-to-lecture"
-                / "assets"
-                / "ctl_tokens.json"
-            )
-    candidates.append(Path(__file__).resolve().parents[1] / "assets" / "ctl_tokens.json")
-
-    for path in candidates:
-        if not path.is_file():
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        colors: set[str] = set()
-        for section in ("surfaces", "palette"):
-            block = data.get(section)
-            if isinstance(block, dict):
-                for val in block.values():
-                    if isinstance(val, str):
-                        norm = _normalize_hex_to_rrggbb(val)
-                        if norm:
-                            colors.add(norm)
+def _load_allowed_token_hexes(*, theme_id: str | None = None) -> frozenset[str]:
+    """Load uppercase ``#RRGGBB`` color set for ``theme_id`` (default warm_chalkboard) via stdlib."""
+    try:
+        colors = ctl_tokens.all_token_hex_colors(theme_id=theme_id)
         if colors:
             return frozenset(colors)
-
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        pass
     return FALLBACK_CTL_TOKEN_HEXES
+
+
+def _build_theme_css_var_map(theme: Mapping[str, Any]) -> dict[str, str]:
+    """Map ``--ctl-*`` custom property names to uppercase ``#RRGGBB`` values for contrast checks."""
+    out: dict[str, str] = {}
+    try:
+        css = ctl_tokens.render_css_variables(theme)
+    except (KeyError, ValueError, TypeError):
+        return out
+    for line in css.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("--ctl-") or ":" not in stripped:
+            continue
+        var_name, raw_val = stripped.split(":", 1)
+        hex_val = _normalize_hex_to_rrggbb(raw_val.rstrip(";").strip())
+        if hex_val is not None:
+            out[var_name.strip()] = hex_val
+    return out
+
+
+def _resolve_web_scene_theme(
+    scene_path: Path | None,
+    *,
+    theme_id: str | None = None,
+    html_data_theme: str | None = None,
+) -> tuple[str, str, str, frozenset[str], str, str, dict[str, str], str | None]:
+    """Resolve active V6 theme context via pure-stdlib ``ctl_tokens``.
+
+    Returns ``(theme_id, polarity, code_polarity, allowed_hexes, canvas_bg, surface_code,
+    theme_css_vars, theme_error_msg)``.
+    """
+    workspace: Path | None = None
+    if scene_path is not None:
+        try:
+            full = scene_path.resolve()
+            if len(full.parents) >= 3 and full.parents[1].name == "04_scenes":
+                workspace = full.parents[2]
+            else:
+                workspace = full.parent
+        except OSError:
+            workspace = None
+
+    explicit = theme_id.strip() if isinstance(theme_id, str) and theme_id.strip() else None
+    if (
+        explicit is None
+        and workspace is None
+        and not os.environ.get("CTL_THEME", "").strip()
+        and isinstance(html_data_theme, str)
+        and html_data_theme.strip()
+    ):
+        explicit = html_data_theme.strip()
+
+    theme_error: str | None = None
+    theme_dict: dict[str, Any] | None = None
+    try:
+        theme_dict = ctl_tokens.resolve_theme_dict(workspace, explicit_theme=explicit)
+    except ctl_tokens.ObsidianThemeRemovedError as exc:
+        theme_error = str(exc)
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        if explicit is not None:
+            theme_error = str(exc)
+
+    if theme_dict is None:
+        try:
+            theme_dict = ctl_tokens.load_theme_dict(ctl_tokens.DEFAULT_THEME_ID)
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            return (
+                ctl_tokens.DEFAULT_THEME_ID,
+                "dark_matte",
+                "match_theme",
+                FALLBACK_CTL_TOKEN_HEXES,
+                "#19231F",
+                "#131B18",
+                {},
+                theme_error,
+            )
+
+    resolved_id = str(theme_dict.get("theme_id", ctl_tokens.DEFAULT_THEME_ID))
+    polarity = str(theme_dict.get("polarity", "dark_matte"))
+    sub_engines = theme_dict.get("sub_engines") or {}
+    code_polarity = str(sub_engines.get("code_polarity", "match_theme"))
+    surfaces = theme_dict.get("surfaces") or {}
+    canvas_bg = str(surfaces.get("canvas_bg", "#19231F")).upper()
+    surface_code = str(surfaces.get("surface_code", "#131B18")).upper()
+    allowed_hexes = (
+        frozenset(ctl_tokens.all_token_hex_colors(theme_dict)) or FALLBACK_CTL_TOKEN_HEXES
+    )
+    css_vars = _build_theme_css_var_map(theme_dict)
+    return (
+        resolved_id,
+        polarity,
+        code_polarity,
+        allowed_hexes,
+        canvas_bg,
+        surface_code,
+        css_vars,
+        theme_error,
+    )
 
 
 def _normalize_hex_to_rrggbb(raw: str) -> str | None:
@@ -318,14 +465,182 @@ def _hex_alpha_fraction(raw: str) -> float:
     return 1.0
 
 
+def _rgb_to_hex(r: int, g: int, b: int) -> str:
+    return f"#{max(0, min(255, r)):02X}{max(0, min(255, g)):02X}{max(0, min(255, b)):02X}"
+
+
+def _is_pure_white_rgb(r: int, g: int, b: int) -> bool:
+    return r >= 254 and g >= 254 and b >= 254
+
+
 def _is_bright_white_rgb(r: int, g: int, b: int) -> bool:
     """Return True for white / off-white / cream / light-grey bright backgrounds.
 
-    Saturated canonical accents (e.g. YELLOW #FFFF00, CORAL #FC6255, GOLD #F0AC5F)
-    have low minimum channel values and are NOT flagged as bright white backgrounds.
+    Saturated theme accents (e.g. butter ochre #F2CF6D, soft coral #FAA99B)
+    have low minimum channel values and are NOT flagged as bright paper backgrounds.
     """
     luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
     return min(r, g, b) >= 200 and luma >= 0.75
+
+
+def _is_dark_rgb(r: int, g: int, b: int) -> bool:
+    luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+    return luma <= 0.18
+
+
+def _iter_css_rule_blocks(
+    css: str,
+    *,
+    base_offset: int = 0,
+) -> list[tuple[str, int, str]]:
+    """Pure-stdlib CSS block scanner returning ``(selector, body_offset, body_text)`` tuples.
+
+    Recurses into ``@media`` / ``@supports`` / ``@layer`` wrapper blocks and skips
+    ``@font-face`` / ``@keyframes`` blocks.
+    """
+    blocks: list[tuple[str, int, str]] = []
+    n = len(css)
+    i = 0
+    seg_start = 0
+    in_quote: str | None = None
+
+    while i < n:
+        ch = css[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == ";":
+            seg_start = i + 1
+            i += 1
+            continue
+        if ch == "{":
+            selector = css[seg_start:i].strip()
+            depth = 1
+            j = i + 1
+            body_quote: str | None = None
+            while j < n and depth > 0:
+                c = css[j]
+                if body_quote is not None:
+                    if c == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if c == body_quote:
+                        body_quote = None
+                    j += 1
+                    continue
+                if c in ("'", '"'):
+                    body_quote = c
+                    j += 1
+                    continue
+                if c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                j += 1
+            body_end = j - 1 if depth == 0 else n
+            body = css[i + 1 : body_end]
+            sel_low = selector.lower()
+            if sel_low.startswith(("@media", "@supports", "@layer", "@container")):
+                blocks.extend(_iter_css_rule_blocks(body, base_offset=base_offset + i + 1))
+            elif not sel_low.startswith("@"):
+                blocks.append((selector, base_offset + i + 1, body))
+            i = j
+            seg_start = i
+            continue
+        i += 1
+
+    return blocks
+
+
+def _iter_css_declarations(
+    body: str,
+    body_offset: int,
+) -> list[tuple[str, str, int]]:
+    """Parse ``prop: value;`` pairs from a CSS declaration block with exact offsets."""
+    decls: list[tuple[str, str, int]] = []
+    n = len(body)
+    i = 0
+    decl_start = 0
+    in_quote: str | None = None
+    paren_depth = 0
+
+    def _flush(start: int, end: int) -> None:
+        raw = body[start:end]
+        if ":" not in raw:
+            return
+        colon_idx = raw.find(":")
+        prop = raw[:colon_idx].strip().lower()
+        val = raw[colon_idx + 1 :].strip()
+        if not prop or not val:
+            return
+        lead_ws = len(raw) - len(raw.lstrip())
+        decls.append((prop, val, body_offset + start + lead_ws))
+
+    while i < n:
+        ch = body[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == ";" and paren_depth == 0:
+            _flush(decl_start, i)
+            decl_start = i + 1
+        i += 1
+    if decl_start < n:
+        _flush(decl_start, n)
+    return decls
+
+
+def _extract_css_color_tokens(
+    val: str,
+    *,
+    theme_css_vars: Mapping[str, str],
+) -> list[tuple[str, float, str, bool]]:
+    """Extract ``(hex_rrggbb, alpha, raw_token, is_from_var)`` colors from a CSS property value."""
+    tokens: list[tuple[str, float, str, bool]] = []
+    for vm in _CSS_VAR_REF_RE.finditer(val):
+        vname = vm.group(1)
+        resolved = theme_css_vars.get(vname)
+        if resolved is not None:
+            tokens.append((resolved, 1.0, vm.group(0), True))
+    for hm in _HEX_LITERAL_RE.finditer(val):
+        raw_hex = hm.group(0)
+        norm = _normalize_hex_to_rrggbb(raw_hex)
+        if norm is not None:
+            tokens.append((norm, _hex_alpha_fraction(raw_hex), raw_hex, False))
+    for rm in _RGB_FUNC_RE.finditer(val):
+        r, g, b = int(rm.group(1)), int(rm.group(2)), int(rm.group(3))
+        alpha = float(rm.group(4)) if rm.group(4) is not None else 1.0
+        tokens.append((_rgb_to_hex(r, g, b), alpha, rm.group(0), False))
+    # Remove function calls and var() before checking named color keywords
+    scrubbed = _CSS_VAR_REF_RE.sub(" ", val)
+    scrubbed = re.sub(r"[a-zA-Z0-9_-]+\([^)]*\)", " ", scrubbed)
+    for m in re.finditer(r"\b([a-zA-Z]+)\b", scrubbed):
+        kw = m.group(1).lower()
+        if kw in _NAMED_COLOR_HEX:
+            tokens.append((_NAMED_COLOR_HEX[kw], 1.0, m.group(1), False))
+    return tokens
 
 
 def _offset_to_line_col(text: str, offset: int, base_line: int, base_col: int) -> tuple[int, int]:
@@ -514,8 +829,12 @@ class _WebSceneHTMLCollector(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.element_ids: set[str] = set()
         self.has_tokens_css_link: bool = False
+        self.html_data_theme: str | None = None
         self.url_attrs: list[tuple[int, int, str, str, str]] = []  # (line, col, tag, attr, val)
         self.inline_styles: list[tuple[int, int, str]] = []  # (line, col, css)
+        self.inline_style_entries: list[
+            tuple[int, int, str, str]
+        ] = []  # (line, col, selector, css)
         self.svg_color_attrs: list[tuple[int, int, str, str]] = []  # (line, col, attr, val)
         self.data_cues: list[tuple[int, int, str]] = []  # (line, col, cue_id)
         self.script_blocks: list[tuple[int, int, str]] = []  # (line, col, js)
@@ -523,12 +842,26 @@ class _WebSceneHTMLCollector(HTMLParser):
         self.visible_texts: list[tuple[int, int, str]] = []  # (line, col, text)
 
         self._tag_depths: dict[str, int] = {}
+        self._el_stack: list[tuple[str, str]] = []
         self._cur_raw_tag: str | None = None
         self._cur_raw_start: tuple[int, int] = (1, 0)
         self._cur_raw_chunks: list[str] = []
 
     def _in_non_text_tag(self) -> bool:
         return any(self._tag_depths.get(tag, 0) > 0 for tag in _NON_TEXT_TAGS)
+
+    @staticmethod
+    def _build_el_selector(tag: str, attr_map: Mapping[str, str]) -> str:
+        parts = [tag]
+        el_id = attr_map.get("id", "").strip()
+        if el_id:
+            parts.append(f"#{el_id}")
+        cls_raw = attr_map.get("class", "").strip()
+        if cls_raw:
+            parts.extend(f".{tok}" for tok in cls_raw.split() if tok)
+        if "data-code-inset" in attr_map:
+            parts.append("[data-code-inset]")
+        return "".join(parts)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
@@ -551,8 +884,6 @@ class _WebSceneHTMLCollector(HTMLParser):
                 self.element_ids.add(val.strip())
             if kl in _URL_ATTRS and val.strip():
                 self.url_attrs.append((line, col, t, kl, val.strip()))
-            if kl == "style" and val.strip():
-                self.inline_styles.append((line, col, val))
             if kl in ("fill", "stroke") and val.strip():
                 self.svg_color_attrs.append((line, col, kl, val.strip()))
             if kl == "data-cue" and val.strip():
@@ -560,14 +891,33 @@ class _WebSceneHTMLCollector(HTMLParser):
             if kl.startswith("on") and val.strip():
                 self.script_blocks.append((line, col, val))
 
+        if self.html_data_theme is None and attr_map.get("data-theme", "").strip():
+            el_id = attr_map.get("id", "").strip()
+            if t in ("html", "body") or el_id in ("scene-root", "motion-root"):
+                self.html_data_theme = attr_map["data-theme"].strip()
+
+        el_sel = self._build_el_selector(t, attr_map)
+        self._el_stack.append((t, el_sel))
+        selector_ctx = " ".join(sel for _, sel in self._el_stack)
+
+        style_val = attr_map.get("style", "")
+        if style_val.strip():
+            self.inline_styles.append((line, col, style_val))
+            self.inline_style_entries.append((line, col, selector_ctx, style_val))
+
         if t == "link":
             href = attr_map.get("href", "").strip().lower()
             if href.endswith("/tokens.css") or href == "tokens.css":
                 self.has_tokens_css_link = True
 
+        if t in _VOID_HTML_TAGS and self._el_stack and self._el_stack[-1][0] == t:
+            self._el_stack.pop()
+
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
         self.handle_starttag(tag, attrs)
+        if t not in _VOID_HTML_TAGS and self._el_stack and self._el_stack[-1][0] == t:
+            self._el_stack.pop()
         if t in _NON_TEXT_TAGS:
             self._tag_depths[t] = max(0, self._tag_depths.get(t, 0) - 1)
         if t in ("script", "style") and self._cur_raw_tag == t:
@@ -586,6 +936,10 @@ class _WebSceneHTMLCollector(HTMLParser):
             self._cur_raw_chunks = []
         if t in _NON_TEXT_TAGS:
             self._tag_depths[t] = max(0, self._tag_depths.get(t, 0) - 1)
+        for idx in range(len(self._el_stack) - 1, -1, -1):
+            if self._el_stack[idx][0] == t:
+                del self._el_stack[idx:]
+                break
 
     def handle_data(self, data: str) -> None:
         if self._cur_raw_tag is not None:
@@ -629,16 +983,37 @@ def _check_css_block(
     base_line: int,
     base_col: int,
     *,
+    theme_id: str,
+    polarity: str,
+    code_polarity: str,
+    canvas_bg: str,
+    surface_code: str,
+    theme_css_vars: Mapping[str, str],
     allowed_hexes: frozenset[str],
     flagged_off_palette: set[str],
     diags: list[WebLintDiagnostic],
+    inline_selector: str | None = None,
 ) -> bool:
-    """Lint one CSS block (or inline style) for WCTL002, WCTL003, WCTL005.
+    """Lint one CSS block (or inline style) for WCTL002, WCTL003, WCTL004, WCTL005.
 
-    Returns True if ``--ctl-bg-void`` was observed in this CSS block.
+    Returns True if ``--ctl-bg-canvas`` was observed in this CSS block.
     """
+    _ = code_polarity
     css = _strip_css_comments(css_raw)
-    has_bg_void = bool(_CTL_BG_VOID_RE.search(css))
+    has_bg_canvas = bool(_CTL_BG_CANVAS_RE.search(css))
+
+    # WCTL004: Removed legacy CSS custom properties (--ctl-bg-void, --ctl-bg-dim, etc.)
+    for match in _REMOVED_LEGACY_CSS_VAR_RE.finditer(css):
+        ln, col = _offset_to_line_col(css, match.start(), base_line, base_col)
+        _add_diag(
+            diags,
+            "WCTL004",
+            "ERROR",
+            ln,
+            col,
+            f"Removed legacy CSS custom property `{match.group(0)}` is forbidden in V6",
+            "Replace with canonical V6 variables (`--ctl-bg-canvas`, `--ctl-surface`, `--ctl-scrim`) from `https://ctl.local/tokens.css`.",
+        )
 
     # WCTL002: External URLs in CSS
     for match in _HTTP_URL_RE.finditer(css):
@@ -737,57 +1112,192 @@ def _check_css_block(
                     "Serve bundled fonts strictly from `https://ctl.local/fonts/`.",
                 )
 
-    # WCTL005: Bright/white background overrides (ERROR)
-    bright_bg_hexes: set[str] = set()
-    for bg_match in _CSS_BG_DECL_RE.finditer(css):
-        val = bg_match.group(1)
-        ln, col = _offset_to_line_col(css, bg_match.start(), base_line, base_col)
-        bright_hit: str | None = None
+    # WCTL005: Polarity- & selector-aware background & contrast checks
+    rule_blocks = (
+        [(inline_selector, 0, css)] if inline_selector is not None else _iter_css_rule_blocks(css)
+    )
+    bg_error_hexes: set[str] = set()
+    bg_error_decl_spans: list[tuple[int, int]] = []
 
-        named = _BRIGHT_NAMED_COLORS_RE.search(val)
-        if named:
-            bright_hit = named.group(0)
+    for selector, body_off, body in rule_blocks:
+        decls = _iter_css_declarations(body, body_off)
+        is_code_inset = bool(_CODE_INSET_SELECTOR_RE.search(selector))
+        is_stage_root = bool(_STAGE_ROOT_SELECTOR_RE.search(selector))
 
-        if bright_hit is None:
-            for hm in _HEX_LITERAL_RE.finditer(val):
-                raw_hex = hm.group(0)
-                if _hex_alpha_fraction(raw_hex) < 0.5:
-                    continue
-                norm_hex = _normalize_hex_to_rrggbb(raw_hex)
-                if norm_hex is None:
-                    continue
-                r = int(norm_hex[1:3], 16)
-                g = int(norm_hex[3:5], 16)
-                b = int(norm_hex[5:7], 16)
-                if _is_bright_white_rgb(r, g, b):
-                    bright_hit = raw_hex
-                    bright_bg_hexes.add(norm_hex)
-                    break
+        rule_bg_hex: str | None = None
+        rule_bg_raw: str | None = None
+        rule_bg_had_error = False
+        rule_fg_hex: str | None = None
+        rule_fg_raw: str | None = None
+        rule_fg_off: int = body_off
 
-        if bright_hit is None:
-            for rm in _RGB_FUNC_RE.finditer(val):
-                r, g, b = int(rm.group(1)), int(rm.group(2)), int(rm.group(3))
-                alpha = float(rm.group(4)) if rm.group(4) is not None else 1.0
-                if alpha >= 0.5 and _is_bright_white_rgb(r, g, b):
-                    bright_hit = rm.group(0)
-                    break
+        for prop, val, decl_off in decls:
+            if prop in ("background", "background-color"):
+                ln, col = _offset_to_line_col(css, decl_off, base_line, base_col)
+                tokens = _extract_css_color_tokens(val, theme_css_vars=theme_css_vars)
+                opaque_tokens = [tok for tok in tokens if tok[1] >= 0.5]
+                if len(opaque_tokens) == 1:
+                    rule_bg_hex = opaque_tokens[0][0]
+                    rule_bg_raw = opaque_tokens[0][2]
+                elif len(opaque_tokens) > 1:
+                    rule_bg_hex = None
+                    rule_bg_raw = None
 
-        if bright_hit is not None:
-            _add_diag(
-                diags,
-                "WCTL005",
-                "ERROR",
-                ln,
-                col,
-                f"Bright/white background override (`{bright_hit}`) violates obsidian Visual Bible lock",
-                "Use obsidian surfaces from `ctl_tokens.json` (`var(--ctl-bg-void)`, `var(--ctl-card-bg)`).",
-            )
+                decl_end = decl_off + len(prop) + len(val) + 2
+                hit_error = False
+                for hex_val, alpha, raw_tok, is_var in opaque_tokens:
+                    _ = alpha
+                    # Check 1: Hard legacy dark-void hex ban across ALL 3 themes & ALL selectors
+                    if not is_var and hex_val in BANNED_LEGACY_HEXES:
+                        bg_error_hexes.add(hex_val)
+                        bg_error_decl_spans.append((decl_off, decl_end))
+                        hit_error = True
+                        _add_diag(
+                            diags,
+                            "WCTL005",
+                            "ERROR",
+                            ln,
+                            col,
+                            f"Removed legacy dark-void background hex `{raw_tok}` forbidden in V6",
+                            "Use active theme surfaces (`var(--ctl-bg-canvas)`, `var(--ctl-surface)`, `var(--ctl-surface-code)`).",
+                        )
+                        break
 
-    # WCTL005: Hardcoded hex colors outside ctl_tokens.json (WARNING)
+                    # Check 2: Pure-white glare ban across ALL 3 warm V6 themes
+                    r, g, b = ctl_tokens.hex_to_rgb(hex_val)
+                    if not is_var and _is_pure_white_rgb(r, g, b):
+                        bg_error_hexes.add(hex_val)
+                        bg_error_decl_spans.append((decl_off, decl_end))
+                        hit_error = True
+                        _add_diag(
+                            diags,
+                            "WCTL005",
+                            "ERROR",
+                            ln,
+                            col,
+                            f"Pure-white glare background override (`{raw_tok}`) forbidden across V6 themes",
+                            "Use warm theme surfaces (`var(--ctl-bg-canvas)` or `var(--ctl-surface)`) instead of pure white.",
+                        )
+                        break
+
+                    # Check 3: dark_matte (warm_chalkboard) forbids bright/paper backgrounds
+                    if polarity == "dark_matte" and not is_var and _is_bright_white_rgb(r, g, b):
+                        bg_error_hexes.add(hex_val)
+                        bg_error_decl_spans.append((decl_off, decl_end))
+                        hit_error = True
+                        _add_diag(
+                            diags,
+                            "WCTL005",
+                            "ERROR",
+                            ln,
+                            col,
+                            f"Bright/paper background override (`{raw_tok}`) violates `{theme_id}` dark_matte polarity",
+                            "Use `var(--ctl-bg-canvas)` or `var(--ctl-surface)` from `https://ctl.local/tokens.css`.",
+                        )
+                        break
+
+                    # Check 4: light_paper forbids dark overrides EXCEPT recessed code insets
+                    if (
+                        polarity == "light_paper"
+                        and _is_dark_rgb(r, g, b)
+                        and not is_code_inset
+                        and (not is_var or is_stage_root)
+                    ):
+                        bg_error_hexes.add(hex_val)
+                        bg_error_decl_spans.append((decl_off, decl_end))
+                        hit_error = True
+                        _add_diag(
+                            diags,
+                            "WCTL005",
+                            "ERROR",
+                            ln,
+                            col,
+                            f"Dark background override (`{raw_tok}`) on `{selector or 'element'}` violates `{theme_id}` light_paper polarity",
+                            "Use `var(--ctl-bg-canvas)` / `var(--ctl-surface)`, or scope recessed dark consoles to `.code-frame` / `#xterm-container` / `[data-code-inset]`.",
+                        )
+                        break
+                if hit_error:
+                    rule_bg_had_error = True
+
+            elif prop == "color":
+                tokens = _extract_css_color_tokens(val, theme_css_vars=theme_css_vars)
+                opaque_tokens = [tok for tok in tokens if tok[1] >= 0.5]
+                if len(opaque_tokens) == 1:
+                    rule_fg_hex = opaque_tokens[0][0]
+                    rule_fg_raw = opaque_tokens[0][2]
+                    rule_fg_off = decl_off
+
+        # Polarity- & selector-aware WCAG text contrast check (>= 4.5:1)
+        if rule_fg_hex is not None and not rule_bg_had_error:
+            fg_ln, fg_col = _offset_to_line_col(css, rule_fg_off, base_line, base_col)
+            if rule_bg_hex is not None:
+                cr = ctl_tokens.wcag_contrast_ratio(rule_fg_hex, rule_bg_hex)
+                if cr < 4.5:
+                    _add_diag(
+                        diags,
+                        "WCTL005",
+                        "ERROR",
+                        fg_ln,
+                        fg_col,
+                        (
+                            f"Low text contrast (`{rule_fg_raw}` on `{rule_bg_raw}` = {cr:.2f}:1 < 4.5:1) "
+                            f"in `{selector or 'inline style'}` for theme `{theme_id}`"
+                        ),
+                        "Use active theme ink/surface token pairs (`var(--ctl-text-primary)` / `var(--ctl-code-ink)`).",
+                    )
+            elif is_code_inset:
+                cr = ctl_tokens.wcag_contrast_ratio(rule_fg_hex, surface_code)
+                if cr < 4.5:
+                    _add_diag(
+                        diags,
+                        "WCTL005",
+                        "ERROR",
+                        fg_ln,
+                        fg_col,
+                        (
+                            f"Low code-inset text contrast (`{rule_fg_raw}` on `{theme_id}` "
+                            f"surface_code `{surface_code}` = {cr:.2f}:1 < 4.5:1) in `{selector}`"
+                        ),
+                        "Use `var(--ctl-code-ink)` or active theme syntax tokens inside recessed code containers.",
+                    )
+            elif is_stage_root:
+                cr = ctl_tokens.wcag_contrast_ratio(rule_fg_hex, canvas_bg)
+                if cr < 4.5:
+                    _add_diag(
+                        diags,
+                        "WCTL005",
+                        "ERROR",
+                        fg_ln,
+                        fg_col,
+                        (
+                            f"Low stage-root text contrast (`{rule_fg_raw}` on `{theme_id}` "
+                            f"canvas_bg `{canvas_bg}` = {cr:.2f}:1 < 4.5:1) in `{selector}`"
+                        ),
+                        "Use `var(--ctl-text-primary)` so text polarity matches the active theme.",
+                    )
+
+    # WCTL004 (banned legacy hexes outside flagged bg spans) & WCTL005 (off-palette hex WARNING)
+    all_banned_hexes = BANNED_LEGACY_HEXES | BANNED_LEGACY_ACCENT_HEXES
     for hm in _HEX_LITERAL_RE.finditer(css):
         raw_hex = hm.group(0)
         norm_hex = _normalize_hex_to_rrggbb(raw_hex)
-        if norm_hex is None or norm_hex in allowed_hexes or norm_hex in bright_bg_hexes:
+        if norm_hex is None:
+            continue
+        in_bg_err_span = any(s <= hm.start() <= e for s, e in bg_error_decl_spans)
+        if norm_hex in all_banned_hexes:
+            if not in_bg_err_span:
+                ln, col = _offset_to_line_col(css, hm.start(), base_line, base_col)
+                _add_diag(
+                    diags,
+                    "WCTL004",
+                    "ERROR",
+                    ln,
+                    col,
+                    f"Removed legacy dark-void/neon hex `{raw_hex}` is forbidden in V6 CSS",
+                    "Use active V6 theme CSS custom properties from `https://ctl.local/tokens.css`.",
+                )
+            continue
+        if norm_hex in allowed_hexes or norm_hex in bg_error_hexes or in_bg_err_span:
             continue
         if norm_hex in flagged_off_palette:
             continue
@@ -799,11 +1309,11 @@ def _check_css_block(
             "WARNING",
             ln,
             col,
-            f"Hardcoded off-palette hex color `{raw_hex}` not in `ctl_tokens.json`",
+            f"Hardcoded off-palette hex color `{raw_hex}` not in active theme `{theme_id}`",
             "Use CSS custom properties from `https://ctl.local/tokens.css` (`var(--ctl-...)`).",
         )
 
-    return has_bg_void
+    return has_bg_canvas
 
 
 def _check_js_block(
@@ -1012,8 +1522,50 @@ def _check_js_block(
             ln,
             col,
             "`UnrealBloomPass` is banned in WebScene due to SwiftShader GPU frame-time penalties",
-            "Remove `UnrealBloomPass` and rely on Step-4 FFmpeg luminance bloom.",
+            "Remove `UnrealBloomPass`; V6 themes disable optical bloom in favor of clean matte contrast.",
         )
+
+    # WCTL004: Removed legacy dark-void CSS vars, presets & banned hexes inside JS
+    for match in _REMOVED_LEGACY_CSS_VAR_RE.finditer(js):
+        ln, col = _offset_to_line_col(js, match.start(), base_line, base_col)
+        _add_diag(
+            diags,
+            "WCTL004",
+            "ERROR",
+            ln,
+            col,
+            f"Removed legacy CSS token `{match.group(0)}` referenced in WebScene script",
+            "Use `--ctl-bg-canvas` / `--ctl-surface` / `--ctl-scrim` from `https://ctl.local/tokens.css`.",
+        )
+    all_banned_hexes = BANNED_LEGACY_HEXES | BANNED_LEGACY_ACCENT_HEXES
+    for hm in _HEX_LITERAL_RE.finditer(js):
+        raw_hex = hm.group(0)
+        norm_hex = _normalize_hex_to_rrggbb(raw_hex)
+        if norm_hex in all_banned_hexes:
+            ln, col = _offset_to_line_col(js, hm.start(), base_line, base_col)
+            _add_diag(
+                diags,
+                "WCTL004",
+                "ERROR",
+                ln,
+                col,
+                f"Removed legacy dark-void/neon hex `{raw_hex}` forbidden in WebScene script",
+                "Read active V6 theme colors from CSS custom properties (`getComputedStyle(document.documentElement)`) or `window.__ctlData`.",
+            )
+    js_low = js.lower()
+    for preset in REMOVED_LEGACY_PRESETS:
+        idx = js_low.find(preset)
+        if idx != -1:
+            ln, col = _offset_to_line_col(js, idx, base_line, base_col)
+            _add_diag(
+                diags,
+                "WCTL004",
+                "ERROR",
+                ln,
+                col,
+                f"Removed legacy preset `{preset}` is forbidden in V6 WebScenes",
+                "Use one of the 3 V6 themes (`warm_chalkboard`, `engineering_vellum`, `editorial_broadsheet`).",
+            )
 
     return has_set_time
 
@@ -1023,6 +1575,7 @@ def lint_web_source(
     *,
     path: str | Path | None = None,
     audio_manifest: str | Path | None = None,
+    theme_id: str | None = None,
 ) -> WebLintReport:
     """Lint WebScene HTML source against static rules ``WCTL001``–``WCTL008`` (100% stdlib)."""
     path_str = str(path) if path is not None else "<memory>"
@@ -1041,9 +1594,49 @@ def lint_web_source(
 
     scene_path = Path(path) if path is not None and str(path) != "<memory>" else None
     manifest_cues = _resolve_audio_manifest_cues(scene_path, audio_manifest)
-    allowed_hexes = _load_allowed_token_hexes()
+    (
+        resolved_theme_id,
+        polarity,
+        code_polarity,
+        allowed_hexes,
+        canvas_bg,
+        surface_code,
+        theme_css_vars,
+        theme_error,
+    ) = _resolve_web_scene_theme(
+        scene_path,
+        theme_id=theme_id,
+        html_data_theme=collector.html_data_theme,
+    )
     flagged_off_palette: set[str] = set()
     diags: list[WebLintDiagnostic] = []
+
+    if theme_error:
+        _add_diag(
+            diags,
+            "WCTL004",
+            "ERROR",
+            1,
+            0,
+            theme_error,
+            "Configure one of the 3 V6 themes (`warm_chalkboard`, `engineering_vellum`, `editorial_broadsheet`).",
+        )
+
+    # Check raw HTML attributes / markup for removed legacy preset strings
+    html_low = html_text.lower()
+    for preset in REMOVED_LEGACY_PRESETS:
+        idx = html_low.find(preset)
+        if idx != -1 and not theme_error:
+            ln, col = _offset_to_line_col(html_text, idx, 1, 0)
+            _add_diag(
+                diags,
+                "WCTL004",
+                "ERROR",
+                ln,
+                col,
+                f"Removed legacy preset `{preset}` is forbidden in V6 WebScenes",
+                "Use `warm_chalkboard`, `engineering_vellum`, or `editorial_broadsheet`.",
+            )
 
     # Check HTML URL attributes (WCTL002 & WCTL005 remote font links)
     for ln, col, tag, attr, val in collector.url_attrs:
@@ -1091,35 +1684,62 @@ def lint_web_source(
                 )
 
     # Check <style> blocks and inline style="..." attributes
-    has_bg_void_css = False
+    has_bg_canvas_css = False
     for ln, col, css in collector.style_blocks:
         if _check_css_block(
             css,
             ln,
             col,
+            theme_id=resolved_theme_id,
+            polarity=polarity,
+            code_polarity=code_polarity,
+            canvas_bg=canvas_bg,
+            surface_code=surface_code,
+            theme_css_vars=theme_css_vars,
             allowed_hexes=allowed_hexes,
             flagged_off_palette=flagged_off_palette,
             diags=diags,
         ):
-            has_bg_void_css = True
+            has_bg_canvas_css = True
 
-    for ln, col, css in collector.inline_styles:
+    for ln, col, selector_ctx, css in collector.inline_style_entries:
         if _check_css_block(
             css,
             ln,
             col,
+            theme_id=resolved_theme_id,
+            polarity=polarity,
+            code_polarity=code_polarity,
+            canvas_bg=canvas_bg,
+            surface_code=surface_code,
+            theme_css_vars=theme_css_vars,
             allowed_hexes=allowed_hexes,
             flagged_off_palette=flagged_off_palette,
             diags=diags,
+            inline_selector=selector_ctx,
         ):
-            has_bg_void_css = True
+            has_bg_canvas_css = True
 
-    # WCTL005: Check SVG fill/stroke hex attributes against ctl_tokens.json
+    # WCTL004 (banned legacy hexes) & WCTL005 (off-palette WARNING) on SVG fill/stroke
+    all_banned_hexes = BANNED_LEGACY_HEXES | BANNED_LEGACY_ACCENT_HEXES
     for ln, col, attr, val in collector.svg_color_attrs:
         for hm in _HEX_LITERAL_RE.finditer(val):
             raw_hex = hm.group(0)
             norm_hex = _normalize_hex_to_rrggbb(raw_hex)
-            if norm_hex is None or norm_hex in allowed_hexes or norm_hex in flagged_off_palette:
+            if norm_hex is None:
+                continue
+            if norm_hex in all_banned_hexes:
+                _add_diag(
+                    diags,
+                    "WCTL004",
+                    "ERROR",
+                    ln,
+                    col,
+                    f"Removed legacy dark-void/neon SVG `{attr}` hex `{raw_hex}` forbidden in V6",
+                    "Use active V6 theme colors or CSS custom properties from `https://ctl.local/tokens.css`.",
+                )
+                continue
+            if norm_hex in allowed_hexes or norm_hex in flagged_off_palette:
                 continue
             flagged_off_palette.add(norm_hex)
             _add_diag(
@@ -1128,8 +1748,8 @@ def lint_web_source(
                 "WARNING",
                 ln,
                 col,
-                f"Hardcoded off-palette SVG `{attr}` hex color `{raw_hex}` not in `ctl_tokens.json`",
-                "Use palette hex values or CSS custom properties from `ctl_tokens.json`.",
+                f"Hardcoded off-palette SVG `{attr}` hex color `{raw_hex}` not in active theme `{resolved_theme_id}`",
+                "Use palette hex values or CSS custom properties from `https://ctl.local/tokens.css`.",
             )
 
     # Check <script> blocks
@@ -1165,14 +1785,14 @@ def lint_web_source(
             "Missing root container `#scene-root` (or `#motion-root`)",
             'Add `<div id="scene-root">...</div>` as the canonical WebScene stage root.',
         )
-    if not collector.has_tokens_css_link and not has_bg_void_css:
+    if not collector.has_tokens_css_link and not has_bg_canvas_css:
         _add_diag(
             diags,
             "WCTL004",
             "ERROR",
             1,
             0,
-            "Missing `ctl_tokens` CSS inclusion (`tokens.css` link or `--ctl-bg-void` custom property)",
+            "Missing `ctl_tokens` CSS inclusion (`tokens.css` link or `--ctl-bg-canvas` custom property)",
             'Include `<link rel="stylesheet" href="https://ctl.local/tokens.css">` in `<head>`.',
         )
 
@@ -1229,11 +1849,17 @@ def lint_web_file(
     path: str | Path,
     *,
     audio_manifest: str | Path | None = None,
+    theme_id: str | None = None,
 ) -> WebLintReport:
     """Read and lint a ``scene.html`` file against ``WCTL001``–``WCTL008``."""
     target = Path(path)
     html_text = target.read_text(encoding="utf-8")
-    return lint_web_source(html_text, path=target, audio_manifest=audio_manifest)
+    return lint_web_source(
+        html_text,
+        path=target,
+        audio_manifest=audio_manifest,
+        theme_id=theme_id,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1576,6 +2202,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional explicit path to 03_audio/<scene_id>_audio_manifest.json.",
     )
     parser.add_argument(
+        "--theme",
+        default=None,
+        help=(
+            "Optional V6 theme override (warm_chalkboard, engineering_vellum, editorial_broadsheet)."
+        ),
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -1601,7 +2234,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        report = lint_web_file(args.scene_html, audio_manifest=args.audio_manifest)
+        report = lint_web_file(
+            args.scene_html,
+            audio_manifest=args.audio_manifest,
+            theme_id=args.theme,
+        )
     except (OSError, UnicodeDecodeError) as exc:
         if args.as_json:
             print(json.dumps({"passed": False, "error_count": 1, "syntax_error": str(exc)}))

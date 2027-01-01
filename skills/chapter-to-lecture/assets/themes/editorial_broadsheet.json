@@ -1,0 +1,192 @@
+{
+  "schema_version": "2.0",
+  "theme_id": "editorial_broadsheet",
+  "display_name": "Editorial Broadsheet",
+  "lineage": "Quanta x Stripe Press x The New Yorker — Warm Archival Cotton Paper, Charcoal Dip-Pen & Translucent Matte Gouache",
+  "polarity": "light_paper",
+  "compositing_mode": "multiply",
+  "surfaces": {
+    "canvas_bg": "#F6F3EC",
+    "canvas_center": "#FAF8F3",
+    "canvas_edge": "#EAE4D7",
+    "surface": "#EDE8DC",
+    "surface_elevated": "#FAF8F3",
+    "surface_code": "#EFEBE1",
+    "surface_code_border": "#D5CEC0",
+    "border": "#D5CEC0",
+    "border_soft": "#E3DDD0",
+    "scrim": "#EDE8DC",
+    "text_primary": "#1B1917",
+    "code_ink": "#1B1917",
+    "text_muted": "#5C564D",
+    "text_on_accent": "#FAF8F3",
+    "dark_ink_guard": "#010101",
+    "thumb_glow_center": null,
+    "thumb_glow_edge": null
+  },
+  "accents": {
+    "primary": "#1E4D7B",
+    "secondary": "#1B6068",
+    "positive": "#236B48",
+    "warning_ink": "#885404",
+    "warning_fill": "#E8BB4A",
+    "negative": "#B53626",
+    "tertiary": "#6D3F6B",
+    "orange": "#9E4514",
+    "pink": "#942F64"
+  },
+  "syntax": {
+    "keyword": "#6D3F6B",
+    "function": "#1E4D7B",
+    "string": "#236B48",
+    "number": "#885404",
+    "comment": "#5C564D",
+    "operator": "#B53626",
+    "type_name": "#1B6068",
+    "diff_add_bg": "#DFECE4",
+    "diff_del_bg": "#F3E0DC"
+  },
+  "typography": {
+    "display_serif": "Source Serif 4",
+    "body_sans": "IBM Plex Sans",
+    "mono": "IBM Plex Mono",
+    "mono_css_family": "IBMPlexMono",
+    "math_font": "New Computer Modern Math",
+    "thumbnail_display_font": "Inter",
+    "use_italic_kickers": false,
+    "letter_spacing_display_em": -0.015,
+    "min_body_px_1080p": 24,
+    "min_mono_px_1080p": 17
+  },
+  "baker": {
+    "compositing_mode": "multiply",
+    "edge_matte_hex": "#F6F3EC",
+    "white_point_normalize": true,
+    "paper_shoulder_luma": 0.92,
+    "paper_shoulder_chroma": 0.08,
+    "chalk_key_d_lo": 10.0,
+    "chalk_key_d_hi": 28.0,
+    "preserve_dark_interiors": true,
+    "vignette_feather_px": 44,
+    "pre_mean_luma_bounds": [0.50, 0.99],
+    "mean_luma_bounds": [0.62, 0.96],
+    "post_peak_luma_cap": 0.99,
+    "black_floor_p05_bounds": null,
+    "ink_floor_p05_min": 0.04,
+    "pre_gamut_min": 0.65,
+    "post_gamut_min": 0.82,
+    "hue_pull_strength": 0.18,
+    "neutral_chroma_max": 0.16,
+    "lut_floor_rgb": [27, 25, 23],
+    "lut_ceil_rgb": [246, 243, 236],
+    "accent_hues_deg": [6.7, 36.4, 42.9, 150.8, 186.2, 209.7, 302.6]
+  },
+  "postprod": {
+    "saturation_boost": 1.02,
+    "enable_bloom": false,
+    "allow_optical_bloom": false,
+    "edge_dip_hex": "#F6F3EC",
+    "scene_edge_fade_s": 0.25,
+    "omni_fallback_transition": "paper_dissolve",
+    "stepped_motion_fps": 30
+  },
+  "sub_engines": {
+    "card_chrome": "editorial_paper",
+    "canvas_texture": "archival_paper",
+    "code_polarity": "match_theme",
+    "card_radius_px": 2,
+    "d2_theme_id": 103,
+    "d2_sketch": false,
+    "mpl_colormap_stops": ["#EDE8DC", "#B6C9D8", "#5984A8", "#1E4D7B", "#1B1917"],
+    "threejs_bg_hex": "#F6F3EC",
+    "threejs_fog_hex": "#EAE4D7",
+    "threejs_grid_blend": "mix",
+    "threejs_ambient_hex": "#FFFDF8",
+    "threejs_key_light_hex": "#FFF8EC",
+    "threejs_rim_light_hex": "#DFD7C8",
+    "relight_ambient_floor": 0.90,
+    "relight_light_hex": "#FFF8EC",
+    "relight_specular": 0.04,
+    "thumbnail_strategy": "print_card_keyline"
+  },
+  "prompt_dna": {
+    "immutable_prefix": "Editorial ink-and-gouache book spot illustration in the print tradition of The New Yorker, Quanta Magazine, and Stripe Press, hand-drawn with warm charcoal dip-pen linework (#1B1917) and restrained flat matte mineral gouache washes (Prussian cobalt #1E4D7B, botanical forest green #236B48, editorial vermilion #B53626, warm ochre #E8BB4A, deep plum #6D3F6B) floating cleanly as an unframed vignette on pure flat uniform solid white paper (#FFFFFF for seamless multiply compositing onto #F6F3EC archival cotton). Open negative space, zero cast drop shadows, zero glossy sheen.",
+    "negative_constraints": [
+      "ABSOLUTELY ZERO text, letters, numbers, labels, captions, logos, UI words, speech bubbles, or watermarks",
+      "NO dark backgrounds, NO dark sci-fi void, NO glowing neon or electric cyan, NO glossy 3D plastic CGI",
+      "NO cyberpunk monoliths, NO holographic HUDs, NO armored cyborgs, NO faceless robotic mannequins",
+      "NO rounded SaaS UI cards, NO flat burnt-orange startup vector clipart, NO outer rectangular border frame"
+    ],
+    "human_rule": "Depict humans as understated, warm, contemporary diverse New Yorker editorial dip-pen-and-gouache figures with natural human proportions, expressive faces and hands, wearing restrained Prussian cobalt (#1E4D7B), forest green (#236B48), or muted vermilion (#B53626) coats and cardigans.",
+    "world_map_style_clause": "Warm dip-pen (#1B1917) and translucent matte gouache architectural bird's-eye editorial campus map with scholarly brick pavilions, leafy botanical courtyards, stone walkways, and subtle mineral washes in Prussian cobalt (#1E4D7B), forest green (#236B48), vermilion (#B53626), and warm ochre (#E8BB4A) on pure flat uniform white (#FFFFFF) with clean top 14% and bottom 16% margins.",
+    "thumb_negative_space_clause": "Isolate the unframed dip-pen and matte gouache editorial spot vignette on pure flat uniform white paper (#FFFFFF for seamless multiply compositing onto #F6F3EC archival cotton) while keeping the designated typography pocket clean and open for bold dark charcoal headlines.",
+    "omni_continuity_clause": "Preserve warm charcoal dip-pen linework (#1B1917) and translucent mineral gouache washes on archival cotton paper (#F6F3EC), with calm museum-print motion, zero neon glow, zero dark void flashes, and zero text.",
+    "plate_prompts": {
+      "ref_world_campus": "Warm charcoal dip-pen (#1B1917) and translucent matte gouache architectural bird's-eye editorial campus map in the tradition of Stripe Press and Quanta Magazine, showing scholarly brick pavilions, leafy botanical courtyards, stone walkways, and restrained mineral washes in Prussian cobalt (#1E4D7B), forest green (#236B48), muted vermilion (#B53626), and warm ochre (#E8BB4A) on pure flat uniform white (#FFFFFF). Open margins, zero cast shadows, zero border frame, ZERO text or letters.",
+      "ref_metaphor_object": "Isolated dip-pen (#1B1917) and matte gouache editorial spot vignette of an antique brass balance scale and folded linen folio with restrained Prussian cobalt (#1E4D7B), forest green (#236B48), and warm ochre (#E8BB4A) watercolor washes centered on pure flat uniform white (#FFFFFF) with generous open margins. Zero floor plane, zero drop shadow, ZERO text or numbers.",
+      "ref_human_cast": "Three understated, warm, contemporary diverse New Yorker editorial dip-pen-and-gouache human figures (natural proportions, expressive faces and hands, warm charcoal #1B1917 ink linework) in thoughtful collaborative conversation, wearing Prussian cobalt (#1E4D7B), botanical forest green (#236B48), and muted vermilion (#B53626) coats and cardigans, floating cleanly on pure flat uniform white (#FFFFFF) with generous margins. Zero cartoon stiffness, zero cyborgs, ZERO text.",
+      "ref_backdrop_texture": "Deterministic warm archival cotton-rag broadsheet paper (#F6F3EC) with subtle upper-left studio highlight (#FAF8F3), gentle deckle edge warmth (#EAE4D7), and dual-frequency organic cotton fiber tooth ($0 procedural synthesis)."
+    },
+    "cast_sheet_prompt": "Six neatly separated waist-up contemporary diverse New Yorker dip-pen-and-gouache human editorial figures drawn in warm charcoal ink (#1B1917) with restrained matte mineral washes on pure flat uniform white (#FFFFFF), arranged in a strict 3x2 layout with NO drawn grid lines, NO borders, and wide empty white gutters around each figure. Row 1: (1) curious woman analyst in Prussian cobalt (#1E4D7B) cardigan, head tilted holding a fountain pen near her chin; (2) skeptical man reviewer with spectacles in muted vermilion (#B53626) sweater, arms calmly folded; (3) conflicted South Asian woman specialist in warm ochre (#E8BB4A) jacket shrugging with open palms balancing two blank folio cards. Row 2: (4) focused Black man scholar in forest green (#236B48) overshirt leaning forward writing in a notebook; (5) eureka East Asian woman researcher in deep plum (#6D3F6B) blazer smiling brightly gesturing upward beside a tiny charcoal ink lightbulb vignette; (6) aligned bearded senior editor in ink-teal (#1B6068) waistcoat standing calmly holding a closed linen volume. Zero cyborgs, zero drop shadows, ZERO text or numbers.",
+    "diegetic_motif_grammar": {
+      "primary": {
+        "color_name": "primary",
+        "hex": "#1E4D7B",
+        "conceptual_meaning": "Primary thesis, formal structure, and editorial authority",
+        "diegetic_material": "Prussian cobalt mineral gouache wash and fine print rules"
+      },
+      "positive": {
+        "color_name": "positive",
+        "hex": "#236B48",
+        "conceptual_meaning": "Verified alignment, empirical stability, and confirmed evidence",
+        "diegetic_material": "Botanical forest-green gouache tint and marginal leaf marks"
+      },
+      "warning": {
+        "color_name": "warning",
+        "hex": "#885404",
+        "conceptual_meaning": "Focal tension, open question, and subtle caveat",
+        "diegetic_material": "Burnt-ochre print ink paired with translucent warm ochre (#E8BB4A) wash"
+      },
+      "negative": {
+        "color_name": "negative",
+        "hex": "#B53626",
+        "conceptual_meaning": "Failure mode, error signal, and editorial contradiction",
+        "diegetic_material": "Editorial vermilion copy-edit strike and matte gouache accent"
+      },
+      "secondary": {
+        "color_name": "secondary",
+        "hex": "#1B6068",
+        "conceptual_meaning": "Information flow, linkage, and comparative channels",
+        "diegetic_material": "Deep ink-teal linework and editorial connector rules"
+      },
+      "tertiary": {
+        "color_name": "tertiary",
+        "hex": "#6D3F6B",
+        "conceptual_meaning": "Higher-order abstraction, meta-commentary, and synthesis",
+        "diegetic_material": "Deep plum mineral wash and folio marginalia"
+      }
+    }
+  },
+  "qa_rubric": {
+    "palette_description": "Refined warm charcoal dip-pen linework (#1B1917) with restrained matte mineral gouache washes (Prussian cobalt #1E4D7B, forest green #236B48, vermilion #B53626, warm ochre #E8BB4A, plum #6D3F6B) on warm archival cotton paper (#F6F3EC) or pure white multiply paper, zero dark void and zero neon glow.",
+    "palette_true_desc": "Hand-drawn editorial dip-pen and translucent matte gouache book illustration on warm cotton or pure white multiply paper matching the Book Visual Bible.",
+    "palette_false_desc": "Dark or black background, glowing neon, glossy 3D plastic, flat burnt-orange SaaS clipart, or cluttered rounded UI cards.",
+    "accent_names_desc": "Prussian cobalt (#1E4D7B), forest green (#236B48), burnt-ochre ink (#885404) with warm ochre wash (#E8BB4A), editorial vermilion (#B53626), ink teal (#1B6068), and deep plum (#6D3F6B)",
+    "human_check_desc": "Completely free of photorealistic stock photos, uncanny 3D CGI skin, or armored cyborgs; expressive editorial dip-pen-and-gouache human figures matching the Book Visual Bible cast are encouraged and PASS."
+  },
+  "thumbnail": {
+    "strategy": "print_card_keyline",
+    "keyline_px": 6,
+    "keyline_hex": "#1B1917",
+    "glow_center_hex": null,
+    "glow_edge_hex": null,
+    "min_mean_contrast_vs_0f": 8.00,
+    "min_center_contrast_vs_0f": null,
+    "min_bright_mass_fraction": null,
+    "min_edge_contrast_vs_ff": 8.00,
+    "outline_black_stroke": false,
+    "material_clause": "Render confident warm-charcoal (#1B1917) dip-pen linework with saturated flat matte gouache washes (#1E4D7B, #236B48, #B53626, #E8BB4A) on pure flat uniform white paper (#FFFFFF) for seamless multiply compositing over #F6F3EC archival cotton framed by a crisp 6px #1B1917 letterpress keyline; use concrete domain-authentic technical, scientific, or document artifacts."
+  },
+  "recommended_music_profile": "warm_chamber_atelier",
+  "theme_sha256": null
+}

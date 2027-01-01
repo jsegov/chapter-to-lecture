@@ -28,6 +28,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
+try:
+    import ctl_tokens
+except ImportError:  # pragma: no cover - fallback when imported without scripts/ on sys.path
+    _scripts_dir = str(Path(__file__).resolve().parent)
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    import ctl_tokens
+
 CheckStatus = Literal["pass", "warn", "fail"]
 
 REQUIRED_FONTS: tuple[str, ...] = (
@@ -35,29 +43,53 @@ REQUIRED_FONTS: tuple[str, ...] = (
     "cmunbx.ttf",
     "cmunti.ttf",
     "cmunbi.ttf",
+    "IBMPlexMono-Regular.ttf",
+    "IBMPlexMono-Medium.ttf",
+    "IBMPlexMono-Bold.ttf",
+    "IBMPlexSans-Regular.ttf",
+    "IBMPlexSans-Medium.ttf",
+    "IBMPlexSans-SemiBold.ttf",
+    "IBMPlexSans-Bold.ttf",
     "Inter-Regular.ttf",
     "Inter-Medium.ttf",
     "Inter-SemiBold.ttf",
     "Inter-Bold.ttf",
+    "Inter-Black.ttf",
     "Inter-Italic.ttf",
     "JetBrainsMonoNL-Regular.ttf",
     "JetBrainsMonoNL-Medium.ttf",
     "JetBrainsMonoNL-Bold.ttf",
     "JetBrainsMonoNL-Italic.ttf",
+    "SourceSerif4-Regular.ttf",
+    "SourceSerif4-SemiBold.ttf",
+    "SourceSerif4-Bold.ttf",
+    "SourceSerif4-Italic.ttf",
 )
 
 REQUIRED_OFL_FILES: tuple[str, ...] = (
     "OFL-CMU.txt",
+    "OFL-IBMPlex.txt",
     "OFL-Inter.txt",
     "OFL-JetBrainsMono.txt",
+    "OFL-SourceSerif4.txt",
 )
 
-REQUIRED_V4_BACKGROUNDS: tuple[str, ...] = (
-    "obsidian_curiosity.png",
-    "obsidian_build.png",
-    "obsidian_derivation.png",
-    "obsidian_resolution.png",
+MAX_BUNDLED_FONT_BYTES: int = 2_000_000
+_CJK_FONT_NAME_RE = re.compile(
+    r"(?:cjk|sourcehan|notosans(?:sc|tc|jp|kr|hk)|notoserif(?:sc|tc|jp|kr|hk)|"
+    r"wqy|simsun|simhei|msyh|pingfang|hiragino|meiryo|malgun)",
+    re.IGNORECASE,
 )
+_ttf_has_fvar_table = ctl_tokens.ttf_has_fvar_table
+_LEGACY_DARK_PREFIX: str = "obs" + "idian"
+
+REQUIRED_THEME_MOODS: tuple[str, ...] = ("curiosity", "build", "derivation", "resolution")
+REQUIRED_V4_BACKGROUNDS: tuple[str, ...] = tuple(
+    f"{theme_id}_{mood}.png"
+    for theme_id in ctl_tokens.VALID_THEME_IDS
+    for mood in REQUIRED_THEME_MOODS
+)
+REQUIRED_V6_BACKGROUNDS: tuple[str, ...] = REQUIRED_V4_BACKGROUNDS
 EXPECTED_V4_BG_DIMENSIONS: tuple[int, int] = (1920, 1080)
 PNG_SIGNATURE: bytes = b"\x89PNG\r\n\x1a\n"
 
@@ -830,10 +862,47 @@ def check_bundled_fonts(*, plugin_root: Path) -> CheckResult:
             remediation="Reinstall the chapter-to-lecture plugin (`agy plugin install https://github.com/jsegov/chapter-to-lecture`) to restore assets/fonts/.",
         )
 
+    fvar_fonts: list[str] = []
+    invalid_sfnt: list[str] = []
+    cjk_or_bloat: list[str] = []
+    for ttf_path in sorted(fonts_dir.glob("*.ttf")):
+        fsize = ttf_path.stat().st_size
+        if fsize > MAX_BUNDLED_FONT_BYTES or _CJK_FONT_NAME_RE.search(ttf_path.name):
+            cjk_or_bloat.append(f"{ttf_path.name} ({fsize / (1024 * 1024):.2f} MiB)")
+        try:
+            if ctl_tokens.ttf_has_fvar_table(ttf_path):
+                fvar_fonts.append(ttf_path.name)
+        except (OSError, ValueError) as exc:
+            invalid_sfnt.append(f"{ttf_path.name} ({exc})")
+
+    font_issues: list[str] = []
+    if fvar_fonts:
+        font_issues.append(f"variable font(s) with fvar table forbidden: {', '.join(fvar_fonts)}")
+    if invalid_sfnt:
+        font_issues.append(f"unreadable/invalid SFNT font(s): {', '.join(invalid_sfnt)}")
+    if cjk_or_bloat:
+        font_issues.append(
+            f"forbidden CJK or oversized (>2MB) .ttf bloat: {', '.join(cjk_or_bloat)}"
+        )
+
+    if font_issues:
+        return CheckResult(
+            id="bundled_fonts",
+            status="fail",
+            detail=f"Bundled font validation failed in {fonts_dir}: " + "; ".join(font_issues),
+            remediation=(
+                "Replace variable font with static .ttf weights and remove any CJK .ttf binaries "
+                "from assets/fonts/."
+            ),
+        )
+
     return CheckResult(
         id="bundled_fonts",
         status="pass",
-        detail=f"All {len(REQUIRED_FONTS)} static .ttf fonts and {len(REQUIRED_OFL_FILES)} OFL-1.1 license files verified in {fonts_dir}",
+        detail=(
+            f"All {len(REQUIRED_FONTS)} static .ttf fonts (zero fvar, zero CJK bloat) and "
+            f"{len(REQUIRED_OFL_FILES)} OFL-1.1 license files verified in {fonts_dir}"
+        ),
         remediation=None,
     )
 
@@ -852,11 +921,33 @@ def _read_png_dimensions(path: Path) -> tuple[int, int] | str:
 
 
 def check_bundled_v4_assets(*, plugin_root: Path) -> CheckResult:
-    """Validate bundled V4 backdrops, Lucide icons, micro-SFX WAVs, and motion templates (stdlib-only)."""
+    """Validate bundled themed backdrops, Lucide icons, micro-SFX WAVs, and motion templates (stdlib-only)."""
     issues: list[str] = []
 
-    # 1. Obsidian mood backdrops (4x 1920x1080 PNGs)
+    # 1. Themed ambient mood backdrops (12x 1920x1080 PNGs across 3 themes x 4 moods)
     bg_dir = plugin_root / "assets" / "backgrounds"
+    expected_bgs = set(REQUIRED_V4_BACKGROUNDS)
+    if bg_dir.is_dir():
+        legacy_bgs = sorted(
+            p.name
+            for p in bg_dir.glob("*.png")
+            if p.name.lower().startswith(f"{_LEGACY_DARK_PREFIX}_")
+        )
+        if legacy_bgs:
+            issues.append(
+                f"forbidden removed legacy dark-void backdrop(s) present: {', '.join(legacy_bgs)}"
+            )
+        unexpected_bgs = sorted(
+            p.name
+            for p in bg_dir.glob("*.png")
+            if p.name not in expected_bgs
+            and not p.name.lower().startswith(f"{_LEGACY_DARK_PREFIX}_")
+        )
+        if unexpected_bgs:
+            issues.append(
+                f"unexpected backdrop PNG(s) in assets/backgrounds: {', '.join(unexpected_bgs)}"
+            )
+
     for filename in REQUIRED_V4_BACKGROUNDS:
         bg_path = bg_dir / filename
         if not bg_path.is_file():
@@ -996,7 +1087,7 @@ def check_bundled_v4_assets(*, plugin_root: Path) -> CheckResult:
         id="bundled_v4_assets",
         status="pass",
         detail=(
-            f"Verified {len(REQUIRED_V4_BACKGROUNDS)} obsidian 1920x1080 backdrops, "
+            f"Verified {len(REQUIRED_V4_BACKGROUNDS)} themed 1920x1080 backdrops (3 themes x 4 moods), "
             f"{icon_count} Lucide ISC icons + license, "
             f"{len(REQUIRED_V4_SFX)} 48kHz mono 16-bit SFX WAVs ({total_sfx_bytes / 1024:.1f} KB), "
             f"and {len(REQUIRED_V4_MOTION_TEMPLATES)} motion templates (__ctlSetTime)"
@@ -1014,15 +1105,15 @@ def _file_sha256_hex(path: Path) -> str:
 
 
 def check_bundled_v5_webscene_assets(*, plugin_root: Path) -> CheckResult:
-    """Validate bundled V5 tokens, pure-MIT/ISC vendor pack SHA-256, and WebScene templates (stdlib-only)."""
+    """Validate bundled V6 tokens, pure-MIT/ISC vendor pack SHA-256, and WebScene templates (stdlib-only)."""
     issues: list[str] = []
     skill_dir = plugin_root / "skills" / "chapter-to-lecture"
     remediation = (
         "Reinstall the chapter-to-lecture plugin to restore "
-        "skills/chapter-to-lecture/assets/{ctl_tokens.json,vendor/} and templates/web_scenes/."
+        "skills/chapter-to-lecture/assets/{ctl_tokens.json,themes/,vendor/} and templates/web_scenes/."
     )
 
-    # 1. Single-source design tokens (ctl_tokens.json)
+    # 1. Single-source V6 design tokens (ctl_tokens.json v2.0)
     tokens_path = skill_dir / "assets" / "ctl_tokens.json"
     if not tokens_path.is_file():
         issues.append("missing skills/chapter-to-lecture/assets/ctl_tokens.json")
@@ -1040,9 +1131,42 @@ def check_bundled_v5_webscene_assets(*, plugin_root: Path) -> CheckResult:
                     issues.append(
                         f"ctl_tokens.json missing sections: {', '.join(missing_sections)}"
                     )
+                if tokens_data.get("schema_version") != "2.0":
+                    issues.append(
+                        f"ctl_tokens.json schema_version={tokens_data.get('schema_version')!r} != '2.0'"
+                    )
+                if tokens_data.get("theme_id") != ctl_tokens.DEFAULT_THEME_ID:
+                    issues.append(
+                        f"ctl_tokens.json theme_id={tokens_data.get('theme_id')!r} != {ctl_tokens.DEFAULT_THEME_ID!r}"
+                    )
+                if tokens_data.get("polarity") != "dark_matte":
+                    issues.append(
+                        f"ctl_tokens.json polarity={tokens_data.get('polarity')!r} != 'dark_matte'"
+                    )
                 surfaces = tokens_data.get("surfaces")
-                if not isinstance(surfaces, dict) or surfaces.get("obsidian_void") != "#06090F":
-                    issues.append("ctl_tokens.json surfaces.obsidian_void != '#06090F'")
+                if not isinstance(surfaces, dict):
+                    issues.append("ctl_tokens.json missing surfaces object")
+                else:
+                    if str(surfaces.get("canvas_bg", "")).upper() != "#19231F":
+                        issues.append(
+                            f"ctl_tokens.json surfaces.canvas_bg={surfaces.get('canvas_bg')!r} != '#19231F'"
+                        )
+                    legacy_keys = [k for k in surfaces if _LEGACY_DARK_PREFIX in str(k).lower()]
+                    if legacy_keys:
+                        issues.append(
+                            f"ctl_tokens.json surfaces contains removed legacy key(s): {', '.join(sorted(legacy_keys))}"
+                        )
+                for sec_name in ("surfaces", "palette", "accents", "syntax"):
+                    block = tokens_data.get(sec_name)
+                    if isinstance(block, dict):
+                        for k, val in block.items():
+                            if (
+                                isinstance(val, str)
+                                and val.strip().upper() in ctl_tokens.BANNED_OBSIDIAN_HEXES
+                            ):
+                                issues.append(
+                                    f"ctl_tokens.json {sec_name}.{k} uses banned legacy hex {val!r}"
+                                )
                 safe_zones = tokens_data.get("safe_zones_1080p")
                 if not isinstance(safe_zones, dict):
                     issues.append("ctl_tokens.json missing safe_zones_1080p object")
@@ -1259,9 +1383,104 @@ def check_bundled_v5_webscene_assets(*, plugin_root: Path) -> CheckResult:
         id="bundled_v5_webscene_assets",
         status="pass",
         detail=(
-            f"Verified ctl_tokens.json, {vendor_file_count} MIT/ISC vendor files "
+            f"Verified ctl_tokens.json v2.0, {vendor_file_count} MIT/ISC vendor files "
             f"({total_vendor_bytes / (1024 * 1024):.2f} MiB, SHA-256 OK), "
             f"web_lecture_kit.js, and {len(REQUIRED_V5_WEBSCENE_TEMPLATES)} web_scenes templates"
+        ),
+        remediation=None,
+    )
+
+
+def check_bundled_v6_themes(*, plugin_root: Path) -> CheckResult:
+    """Validate all 3 bundled V6 ThemeManifest JSONs, WCAG+APCA photometry & ctl_tokens.json v2.0 parity."""
+    issues: list[str] = []
+    skill_assets = plugin_root / "skills" / "chapter-to-lecture" / "assets"
+    themes_dir = skill_assets / "themes"
+    remediation = (
+        "Restore skills/chapter-to-lecture/assets/themes/{warm_chalkboard,engineering_vellum,"
+        "editorial_broadsheet}.json and ctl_tokens.json v2.0 (with zero legacy dark-void presets)."
+    )
+
+    if not themes_dir.is_dir():
+        return CheckResult(
+            id="bundled_v6_themes",
+            status="fail",
+            detail=f"Missing V6 themes directory: {themes_dir}",
+            remediation=remediation,
+        )
+
+    expected_files = {f"{tid}.json" for tid in ctl_tokens.VALID_THEME_IDS}
+    for json_path in sorted(themes_dir.glob("*.json")):
+        if json_path.stem.lower() in ctl_tokens.REMOVED_LEGACY_PRESETS or (
+            _LEGACY_DARK_PREFIX in json_path.name.lower()
+        ):
+            issues.append(f"forbidden removed legacy theme manifest present: {json_path.name}")
+        elif json_path.name not in expected_files:
+            issues.append(f"unexpected theme manifest in themes/: {json_path.name}")
+
+    loaded_themes: dict[str, dict[str, object]] = {}
+    for tid in ctl_tokens.VALID_THEME_IDS:
+        tpath = themes_dir / f"{tid}.json"
+        if not tpath.is_file():
+            issues.append(f"missing theme manifest {tpath.name}")
+            continue
+        try:
+            data = json.loads(tpath.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            issues.append(f"invalid {tpath.name} ({exc})")
+            continue
+        if not isinstance(data, dict):
+            issues.append(f"{tpath.name} root must be a JSON object")
+            continue
+        if data.get("theme_id") != tid:
+            issues.append(f"{tpath.name} theme_id={data.get('theme_id')!r} != {tid!r}")
+        if data.get("schema_version") != "2.0":
+            issues.append(f"{tpath.name} schema_version={data.get('schema_version')!r} != '2.0'")
+        photometry_errs = ctl_tokens.validate_theme_photometry(data)
+        for err in photometry_errs:
+            issues.append(f"{tid}: {err}")
+        loaded_themes[tid] = data
+
+    # Verify ctl_tokens.json v2.0 matches compiled default theme (warm_chalkboard)
+    tokens_path = skill_assets / "ctl_tokens.json"
+    default_theme = loaded_themes.get(ctl_tokens.DEFAULT_THEME_ID)
+    if default_theme is not None and tokens_path.is_file():
+        try:
+            tokens_data = json.loads(tokens_path.read_text(encoding="utf-8"))
+            expected_compiled = ctl_tokens.compile_tokens_dict(default_theme)
+        except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
+            issues.append(
+                f"failed to compare ctl_tokens.json against {ctl_tokens.DEFAULT_THEME_ID}: {exc}"
+            )
+        else:
+            if tokens_data != expected_compiled:
+                mismatched_keys = sorted(
+                    k
+                    for k in set(tokens_data) | set(expected_compiled)
+                    if tokens_data.get(k) != expected_compiled.get(k)
+                )
+                issues.append(
+                    f"ctl_tokens.json v2.0 out of sync with {ctl_tokens.DEFAULT_THEME_ID}.json "
+                    f"(diff keys: {', '.join(mismatched_keys)})"
+                )
+    elif not tokens_path.is_file():
+        issues.append("missing ctl_tokens.json for v2.0 parity check")
+
+    if issues:
+        return CheckResult(
+            id="bundled_v6_themes",
+            status="fail",
+            detail="Bundled V6 theme validation failed: " + "; ".join(issues),
+            remediation=remediation,
+        )
+
+    return CheckResult(
+        id="bundled_v6_themes",
+        status="pass",
+        detail=(
+            f"All {len(ctl_tokens.VALID_THEME_IDS)} V6 themes "
+            f"({', '.join(ctl_tokens.VALID_THEME_IDS)}) passed WCAG+APCA+CIELAB photometry, "
+            "bloom-off & zero-legacy-preset gates, and ctl_tokens.json v2.0 parity"
         ),
         remediation=None,
     )
@@ -1478,6 +1697,7 @@ def run_doctor(
         checks.append(check_v5_postprod_filters(system=sys_name))
         checks.append(check_bundled_v4_assets(plugin_root=resolved_root))
         checks.append(check_bundled_v5_webscene_assets(plugin_root=resolved_root))
+        checks.append(check_bundled_v6_themes(plugin_root=resolved_root))
         checks.append(check_python_runtime_smoke(plugin_root=resolved_root, venv_path=venv_path))
 
     overall_status = "fail" if any(c.status == "fail" for c in checks) else "ok"

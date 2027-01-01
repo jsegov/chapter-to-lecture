@@ -1,9 +1,9 @@
-"""100% stdlib AST linter for ManimCE v0.22.1 scenes (`CTL001`–`CTL021`) & WebScene hook dispatch.
+"""100% stdlib AST linter for ManimCE v0.22.1 scenes (`CTL001`–`CTL022`) & WebScene hook dispatch.
 
 Dual-mode tool with zero third-party dependencies (runs via ``uv run --no-project``):
   1. Antigravity ``PostToolUse`` hook mode (``--hook``):
      Reads camelCase protojson from stdin, triggers on
-     ``(^|/)04_scenes/[^/]+/scene\\.py$`` (``CTL001``–``CTL021``) AND
+     ``(^|/)04_scenes/[^/]+/scene\\.py$`` (``CTL001``–``CTL022``) AND
      ``(^|/)04_scenes/[^/]+/scene\\.html$`` (delegated to sibling ``lint_web_scene.py``
      ``WCTL001``–``WCTL008``) resolved against stdin ``cwd``,
      emits ``{}`` when ``error_count == 0`` (warnings never overwrite tool results),
@@ -11,7 +11,8 @@ Dual-mode tool with zero third-party dependencies (runs via ``uv run --no-projec
      (always failing open with exit code ``0``).
   2. Standalone CLI mode:
      ``python lint_scene.py <scene.py> [--audio-manifest <manifest.json>]
-     [--math-engine typst|latex] [--json]``
+     [--math-engine typst|latex] [--theme warm_chalkboard|engineering_vellum|editorial_broadsheet]
+     [--json]``
      Exit codes: ``0`` (no errors), ``1`` (>=1 error), ``2`` (SyntaxError / unreadable).
 """
 
@@ -29,6 +30,14 @@ import tokenize
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+try:
+    import ctl_tokens
+except ImportError:  # pragma: no cover - fallback when imported without scripts/ on sys.path
+    _scripts_dir = str(Path(__file__).resolve().parent)
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    import ctl_tokens
 
 # ---------------------------------------------------------------------------
 # Rule Tables & Constants
@@ -161,7 +170,7 @@ PURE_BLACK_RE = re.compile(
     re.IGNORECASE,
 )
 PURE_BLACK_STRINGS = frozenset({"#000000", "#000", "black"})
-PURE_BLACK_NAMES = frozenset({"BLACK", "CANVAS_BG"})
+PURE_BLACK_NAMES = frozenset({"BLACK"})
 CONTROL_CHARS = frozenset({"\t", "\f", "\b", "\a", "\r"})
 
 FRAGILE_PRIMITIVES = frozenset({"MarkupText", "Code", "Table"})
@@ -424,6 +433,34 @@ CTL021_STAGE2B_HINT = (
     "`self.load_experiment(exp_id)`."
 )
 
+# CTL022: Theme Polarity & Legacy Dark-Void Excision Guard (centralized denylist via ctl_tokens)
+CTL022_BANNED_HEXES: frozenset[str] = (
+    ctl_tokens.BANNED_OBSIDIAN_HEXES | ctl_tokens.BANNED_OBSIDIAN_ACCENT_HEXES
+)
+CTL022_REMOVED_PRESETS: frozenset[str] = ctl_tokens.REMOVED_LEGACY_PRESETS
+_CTL022_REMOVED_SYMBOL_PARTS: tuple[tuple[str, ...], ...] = (
+    ("OBSIDIAN", "DIM", "BG"),
+    ("OBSIDIAN", "ISOMETRIC", "DEFAULT", "PALETTE"),
+)
+CTL022_REMOVED_SYMBOLS: frozenset[str] = frozenset(
+    "_".join(parts) for parts in _CTL022_REMOVED_SYMBOL_PARTS
+)
+CTL022_LIGHT_TEXT_CTORS: frozenset[str] = frozenset(
+    {
+        "ProseText",
+        "MonoText",
+        "SafeTypstProse",
+        "Formula",
+        "SafeTitle",
+        "SafeBullets",
+        "SafeDecimal",
+        "SafeInteger",
+        "Text",
+    }
+)
+CTL022_PURE_WHITE_STRINGS: frozenset[str] = frozenset({"#ffffff", "#fff", "white"})
+CTL022_HEX_RE = re.compile(r"#[0-9a-fA-F]{6}\b")
+
 _SKIP_HELPER_NAMES = frozenset({"construct", "setup", "tear_down", "__init__"})
 _TAINT_PASSTHROUGH_FUNCS = frozenset(
     {"str", "enumerate", "zip", "reversed", "sorted", "list", "tuple"}
@@ -549,6 +586,60 @@ def _is_pure_black_expr(node: ast.AST) -> bool:
         if isinstance(sl, ast.Constant) and isinstance(sl.value, str):
             return sl.value.upper() == "BLACK"
     return False
+
+
+def _is_pure_white_expr(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value.strip().lower() in CTL022_PURE_WHITE_STRINGS
+    if isinstance(node, ast.Name):
+        return node.id == "WHITE"
+    if isinstance(node, ast.Attribute):
+        return node.attr == "WHITE"
+    if isinstance(node, ast.Subscript):
+        sl = node.slice
+        if isinstance(sl, ast.Constant) and isinstance(sl.value, str):
+            return sl.value.upper() == "WHITE"
+    return False
+
+
+def _extract_hex_literal_expr(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        raw = node.value.strip()
+        if CTL022_HEX_RE.fullmatch(raw):
+            return raw.upper()
+    return None
+
+
+def _resolve_scene_theme_polarity(
+    scene_path: Path | None,
+    *,
+    theme_id: str | None = None,
+) -> tuple[str, str, str | None]:
+    """Resolve active V6 ``(theme_id, polarity, error_or_none)`` using pure-stdlib ``ctl_tokens``."""
+    workspace: Path | None = None
+    if scene_path is not None:
+        try:
+            full = scene_path.resolve()
+            if len(full.parents) >= 3 and full.parents[1].name == "04_scenes":
+                workspace = full.parents[2]
+            else:
+                workspace = full.parent
+        except OSError:
+            workspace = None
+
+    explicit = theme_id.strip() if isinstance(theme_id, str) and theme_id.strip() else None
+    try:
+        theme = ctl_tokens.resolve_theme_dict(workspace, explicit_theme=explicit)
+        return (
+            str(theme.get("theme_id", ctl_tokens.DEFAULT_THEME_ID)),
+            str(theme.get("polarity", "dark_matte")),
+            None,
+        )
+    except ctl_tokens.ObsidianThemeRemovedError as exc:
+        return (ctl_tokens.DEFAULT_THEME_ID, "dark_matte", str(exc))
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        err = str(exc) if explicit is not None else None
+        return (ctl_tokens.DEFAULT_THEME_ID, "dark_matte", err)
 
 
 def _is_lanczos_expr(node: ast.AST) -> bool:
@@ -1373,14 +1464,19 @@ class _SceneLinter(ast.NodeVisitor):
         manifest_data: dict[str, Any] | None,
         assets_data: dict[str, dict[str, set[str]]] | None,
         asset_meta: dict[str, dict[str, Any]] | None = None,
+        theme_id: str = ctl_tokens.DEFAULT_THEME_ID,
+        theme_polarity: str = "dark_matte",
     ) -> None:
         self.source = source
         self.math_engine = math_engine
+        self.theme_id = theme_id
+        self.theme_polarity = theme_polarity
         self.string_tokens, self.fstring_tokens = _extract_tokens(source)
         self.diagnostics: list[LintDiagnostic] = []
 
         # Tracked bindings per lexical scope (non-self.* restored on FunctionDef exit)
         self.image_vars: set[str] = set()
+        self.multiply_card_vars: set[str] = set()
         self.vgroup_vars: set[str] = set()
         self.brace_vars: set[str] = set()
         self.card_asset_map: dict[str, str] = {}
@@ -2271,6 +2367,7 @@ class _SceneLinter(ast.NodeVisitor):
 
     def _clear_single_binding(self, key: str) -> None:
         self.image_vars.discard(key)
+        self.multiply_card_vars.discard(key)
         self.card_asset_map.pop(key, None)
         self.vgroup_vars.discard(key)
         self.brace_vars.discard(key)
@@ -2455,6 +2552,14 @@ class _SceneLinter(ast.NodeVisitor):
                     f"Banned ManimGL/Pi-creature symbol `{alias.name}`",
                     "Replace with ManimCE v0.22.1 + `lecture_kit` equivalents.",
                 )
+            if alias.name in CTL022_REMOVED_SYMBOLS:
+                self._add(
+                    "CTL022",
+                    "ERROR",
+                    node,
+                    f"Removed legacy dark-void symbol `{alias.name}` is forbidden in V6",
+                    "Use active V6 theme tokens (`_C.SCRIM_BG`, `_C.CANVAS_BG`, `_C.CARD_BG`).",
+                )
             if top == "os" and alias.name in BANNED_OS_CALLS:
                 self._add(
                     "CTL008",
@@ -2519,28 +2624,74 @@ class _SceneLinter(ast.NodeVisitor):
                         )
         self.generic_visit(node)
 
-    # ---- Names & Attributes (CTL001 bare symbols) -------------------------
+    # ---- Names, Attributes & Constants (CTL001, CTL022) -------------------
 
     def visit_Name(self, node: ast.Name) -> None:
-        if node.id in BANNED_NAMES_CTL001 and isinstance(node.ctx, ast.Load):
-            self._add(
-                "CTL001",
-                "ERROR",
-                node,
-                f"Banned ManimGL/Pi-creature symbol `{node.id}`",
-                "Replace with ManimCE v0.22.1 + `lecture_kit` equivalents (`Create`, `Formula`, `ProseText`, `config.frame_width`).",
-            )
+        if isinstance(node.ctx, ast.Load):
+            if node.id in BANNED_NAMES_CTL001:
+                self._add(
+                    "CTL001",
+                    "ERROR",
+                    node,
+                    f"Banned ManimGL/Pi-creature symbol `{node.id}`",
+                    "Replace with ManimCE v0.22.1 + `lecture_kit` equivalents (`Create`, `Formula`, `ProseText`, `config.frame_width`).",
+                )
+            elif node.id in CTL022_REMOVED_SYMBOLS:
+                self._add(
+                    "CTL022",
+                    "ERROR",
+                    node,
+                    f"Removed legacy dark-void symbol `{node.id}` is forbidden in V6",
+                    "Use active V6 theme tokens (`_C.SCRIM_BG`, `_C.CANVAS_BG`, `_C.CARD_BG`).",
+                )
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in BANNED_NAMES_CTL001 and isinstance(node.ctx, ast.Load):
-            self._add(
-                "CTL001",
-                "ERROR",
-                node,
-                f"Banned ManimGL/Pi-creature symbol `{node.attr}`",
-                "Replace with ManimCE v0.22.1 + `lecture_kit` equivalents.",
-            )
+        if isinstance(node.ctx, ast.Load):
+            if node.attr in BANNED_NAMES_CTL001:
+                self._add(
+                    "CTL001",
+                    "ERROR",
+                    node,
+                    f"Banned ManimGL/Pi-creature symbol `{node.attr}`",
+                    "Replace with ManimCE v0.22.1 + `lecture_kit` equivalents.",
+                )
+            elif node.attr in CTL022_REMOVED_SYMBOLS:
+                self._add(
+                    "CTL022",
+                    "ERROR",
+                    node,
+                    f"Removed legacy dark-void attribute `{node.attr}` is forbidden in V6",
+                    "Use active V6 theme tokens (`_C.SCRIM_BG`, `_C.CANVAS_BG`, `_C.CARD_BG`).",
+                )
+        self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if isinstance(node.value, str):
+            val = node.value
+            val_low = val.lower()
+            for preset in CTL022_REMOVED_PRESETS:
+                if preset in val_low:
+                    self._add(
+                        "CTL022",
+                        "ERROR",
+                        node,
+                        f"Removed legacy preset string `{preset}` is forbidden in V6 scenes",
+                        "Use one of the 3 V6 themes (`warm_chalkboard`, `engineering_vellum`, `editorial_broadsheet`).",
+                    )
+                    break
+            seen_banned: set[str] = set()
+            for match in CTL022_HEX_RE.finditer(val):
+                h_up = match.group(0).upper()
+                if h_up in CTL022_BANNED_HEXES and h_up not in seen_banned:
+                    seen_banned.add(h_up)
+                    self._add(
+                        "CTL022",
+                        "ERROR",
+                        node,
+                        f"Removed legacy dark-void/neon hex `{match.group(0)}` is forbidden in V6",
+                        "Use dynamic theme tokens (`_C.CANVAS_BG`, `_C.CARD_BG`, `_C.PRIMARY`, `_C.WARNING`).",
+                    )
         self.generic_visit(node)
 
     # ---- Assignments & Mutations (CTL005, CTL007, CTL013-016 tracking) ----
@@ -2609,6 +2760,11 @@ class _SceneLinter(ast.NodeVisitor):
             self.image_vars.discard(key)
             self.card_asset_map.pop(key, None)
 
+        if self._is_multiply_card_expr(value):
+            self.multiply_card_vars.add(key)
+        else:
+            self.multiply_card_vars.discard(key)
+
         base, _ = _unwrap_transform_chain(value, self.num_vars)
         if isinstance(base, ast.Call):
             self._assigned_call_target[id(base)] = key
@@ -2661,6 +2817,23 @@ class _SceneLinter(ast.NodeVisitor):
             self.str_vars[key] = str_vals
         else:
             self.str_vars.pop(key, None)
+
+    @staticmethod
+    def _is_multiply_card_expr(node: ast.AST | None) -> bool:
+        if node is None:
+            return False
+        base, _ = _unwrap_transform_chain(node, {})
+        if not isinstance(base, ast.Call):
+            return False
+        short = _short_call_name(base.func)
+        if short not in ("AnchorOverlayCard", "load_card"):
+            return False
+        bm_kw = _get_kwarg(base, "blend_mode")
+        return (
+            isinstance(bm_kw, ast.Constant)
+            and isinstance(bm_kw.value, str)
+            and bm_kw.value.strip().lower() == "multiply"
+        )
 
     def _track_mutating_call(self, node: ast.Call) -> None:
         if not isinstance(node.func, ast.Attribute):
@@ -2737,16 +2910,65 @@ class _SceneLinter(ast.NodeVisitor):
                 "Keep `abs(depth_parallax_px) <= 6` or use multi-layer `ParallaxDiorama` for camera pans.",
             )
 
+    def _check_ctl022_bg_assign(
+        self,
+        target: ast.AST,
+        value: ast.AST | None,
+        stmt: ast.AST,
+    ) -> None:
+        if value is None:
+            return
+        dotted = _dotted_name(target) or ""
+        if dotted not in (
+            "self.camera.background_color",
+            "config.background_color",
+            "camera.background_color",
+        ):
+            return
+        if _is_pure_black_expr(value):
+            self._add(
+                "CTL022",
+                "ERROR",
+                stmt,
+                f"Hardcoding pure-black `{dotted}` overrides active V6 theme `{self.theme_id}`",
+                "Remove hardcoded BLACK/#000000 background overrides and let `LectureScene` set `_C.CANVAS_BG`.",
+            )
+            return
+        if self.theme_polarity == "light_paper":
+            hex_val = _extract_hex_literal_expr(value)
+            if (
+                hex_val is not None
+                and hex_val not in CTL022_BANNED_HEXES
+                and ctl_tokens.relative_luminance(hex_val) < 0.20
+            ):
+                self._add(
+                    "CTL022",
+                    "ERROR",
+                    stmt,
+                    f"Dark `{dotted} = {hex_val!r}` violates `{self.theme_id}` light_paper polarity",
+                    "Use `_C.CANVAS_BG` so background polarity matches the active V6 light paper theme.",
+                )
+        elif self.theme_polarity == "dark_matte" and _is_pure_white_expr(value):
+            self._add(
+                "CTL022",
+                "ERROR",
+                stmt,
+                f"Pure-white `{dotted}` violates `{self.theme_id}` dark_matte polarity",
+                "Use `_C.CANVAS_BG` so background polarity matches the active V6 dark matte theme.",
+            )
+
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
             self._check_points_subscript(target, node)
             self._check_ctl021_depth_parallax_assign(target, node.value, node)
+            self._check_ctl022_bg_assign(target, node.value, node)
             self._record_binding(target, node.value)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self._check_points_subscript(node.target, node)
         self._check_ctl021_depth_parallax_assign(node.target, node.value, node)
+        self._check_ctl022_bg_assign(node.target, node.value, node)
         self._record_binding(node.target, node.value)
         self.generic_visit(node)
 
@@ -2767,7 +2989,7 @@ class _SceneLinter(ast.NodeVisitor):
             )
         self.generic_visit(node)
 
-    # ---- Calls (CTL001..CTL021) -------------------------------------------
+    # ---- Calls (CTL001..CTL022) -------------------------------------------
 
     def visit_Call(self, node: ast.Call) -> None:
         short = _short_call_name(node.func)
@@ -2795,6 +3017,7 @@ class _SceneLinter(ast.NodeVisitor):
         self._check_ctl019_call(node, short, dotted)
         self._check_ctl020_call(node, short)
         self._check_ctl021_call(node, short, dotted)
+        self._check_ctl022_call(node, short)
 
         self.generic_visit(node)
 
@@ -3190,8 +3413,8 @@ class _SceneLinter(ast.NodeVisitor):
                     "CTL010",
                     "ERROR",
                     arg,
-                    f"Pure-black Typst ink (`#000000`/`black`) in `{short}(...)` gets flipped to WHITE by `Typst.init_colors()`",
-                    'Use `DARK_INK` (`"#010101"`) instead of `#000000`/`black`.',
+                    f"Pure-black Typst ink (`#000000`/`black`) in `{short}(...)` gets flipped to `self.color` by `Typst.init_colors()`",
+                    'Use `DARK_INK` (`"#010101"`) or `_C.INK` instead of `#000000`/`black`.',
                 )
         color_kw = _get_kwarg(node, "color")
         if color_kw is not None and _is_pure_black_expr(color_kw):
@@ -3199,8 +3422,8 @@ class _SceneLinter(ast.NodeVisitor):
                 "CTL010",
                 "ERROR",
                 color_kw,
-                f"Pure-black `color=` in `{short}(...)` gets flipped to WHITE by `Typst.init_colors()`",
-                'Use `DARK_INK` (`"#010101"`) instead of `#000000`/`BLACK`.',
+                f"Pure-black `color=` in `{short}(...)` gets flipped to `self.color` by `Typst.init_colors()`",
+                'Use `DARK_INK` (`"#010101"`) or `_C.INK` instead of `#000000`/`BLACK`.',
             )
         cmap_kw = _get_kwarg(node, "color_map")
         if isinstance(cmap_kw, ast.Dict):
@@ -3210,8 +3433,8 @@ class _SceneLinter(ast.NodeVisitor):
                         "CTL010",
                         "ERROR",
                         val,
-                        f"Pure-black `color_map` entry in `{short}(...)` gets flipped to WHITE by `Typst.init_colors()`",
-                        'Use `DARK_INK` (`"#010101"`) instead of `#000000`/`BLACK`.',
+                        f"Pure-black `color_map` entry in `{short}(...)` gets flipped to `self.color` by `Typst.init_colors()`",
+                        'Use `DARK_INK` (`"#010101"`) or `_C.INK` instead of `#000000`/`BLACK`.',
                     )
 
     def _check_ctl011_call(self, node: ast.Call, short: str | None) -> None:
@@ -3937,6 +4160,37 @@ class _SceneLinter(ast.NodeVisitor):
                             "Verify beat has 0.0s spoken narration (cold open / silent stinger) or keep default `strip_audio=True`.",
                         )
 
+    def _check_ctl022_call(self, node: ast.Call, short: str | None) -> None:
+        if self.theme_polarity != "light_paper":
+            return
+
+        # 22b: Explicit WHITE / #FFFFFF text/math on light_paper themes
+        if short in CTL022_LIGHT_TEXT_CTORS:
+            color_kw = _get_kwarg(node, "color")
+            if color_kw is not None and _is_pure_white_expr(color_kw):
+                self._add(
+                    "CTL022",
+                    "ERROR",
+                    color_kw,
+                    f"Explicit `color=WHITE`/`#FFFFFF` in `{short}(...)` is invisible on light_paper theme `{self.theme_id}`",
+                    "Omit `color=` (defaults to `_C.INK`) or pass `_C.INK` / `_C.MUTED`.",
+                )
+
+        # 22c: Rotating a multiply-composited AnchorOverlayCard falls back from axis-aligned NumPy multiply
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "rotate":
+            recv = node.func.value
+            recv_key = self._binding_key(recv)
+            if (recv_key is not None and recv_key in self.multiply_card_vars) or (
+                self._is_multiply_card_expr(recv)
+            ):
+                self._add(
+                    "CTL022",
+                    "WARNING",
+                    node,
+                    "`.rotate(...)` on a `blend_mode='multiply'` `AnchorOverlayCard` falls back from the axis-aligned NumPy multiply blitter",
+                    "Keep multiply-composited light-paper plates axis-aligned or pre-rotate during asset build.",
+                )
+
     def finalize(self) -> None:
         if self.manifest_cues is not None:
             for cue in sorted(self.manifest_cues - self.referenced_cues):
@@ -4074,8 +4328,9 @@ def lint_source(
     path: str | Path = "<memory>",
     audio_manifest: str | Path | None = None,
     math_engine: str | None = None,
+    theme_id: str | None = None,
 ) -> LintReport:
-    """Lint Python scene source text against AST rules ``CTL001``–``CTL021``."""
+    """Lint Python scene source text against AST rules ``CTL001``–``CTL022``."""
     resolved_engine = math_engine or os.environ.get("CTL_MATH_ENGINE", "typst")
     report = LintReport(path=str(path), math_engine=resolved_engine)
     try:
@@ -4091,6 +4346,10 @@ def lint_source(
     manifest_path = Path(audio_manifest) if audio_manifest is not None else None
     manifest_data, assets_data = _resolve_scene_context(scene_path, manifest_path)
     asset_meta = _resolve_scene_asset_meta(scene_path)
+    resolved_theme_id, resolved_polarity, theme_err = _resolve_scene_theme_polarity(
+        scene_path,
+        theme_id=theme_id,
+    )
 
     visitor = _SceneLinter(
         source,
@@ -4098,7 +4357,20 @@ def lint_source(
         manifest_data=manifest_data,
         assets_data=assets_data,
         asset_meta=asset_meta,
+        theme_id=resolved_theme_id,
+        theme_polarity=resolved_polarity,
     )
+    if theme_err is not None:
+        visitor.diagnostics.append(
+            LintDiagnostic(
+                rule_id="CTL022",
+                severity="ERROR",
+                line=1,
+                col=0,
+                message=theme_err,
+                hint="Configure one of the 3 V6 themes (`warm_chalkboard`, `engineering_vellum`, `editorial_broadsheet`).",
+            )
+        )
     visitor.preanalyze(tree)
     visitor.visit(tree)
     visitor.finalize()
@@ -4114,6 +4386,7 @@ def lint_file(
     *,
     audio_manifest: str | Path | None = None,
     math_engine: str | None = None,
+    theme_id: str | None = None,
 ) -> LintReport:
     """Read and lint a ``scene.py`` file."""
     target = Path(path)
@@ -4123,6 +4396,7 @@ def lint_file(
         path=target,
         audio_manifest=audio_manifest,
         math_engine=math_engine,
+        theme_id=theme_id,
     )
 
 
@@ -4184,7 +4458,7 @@ def _extract_hook_target_path(payload: dict[str, Any]) -> tuple[Path | None, str
 def handle_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Process one Antigravity ``PostToolUse`` stdin JSON payload.
 
-    Matches both ``04_scenes/<scene_id>/scene.py`` (`CTL001`–`CTL021`) and
+    Matches both ``04_scenes/<scene_id>/scene.py`` (`CTL001`–`CTL022`) and
     ``04_scenes/<scene_id>/scene.html`` (`WCTL001`–`WCTL008` via sibling ``lint_web_scene.py``).
     Returns ``{}`` on fast-exit, non-scene files, or ``error_count == 0``, and
     returns ``{"overwriteResult": "..."}`` (single key only) when ``error_count >= 1``.
@@ -4272,7 +4546,7 @@ def run_hook() -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lint_scene.py",
-        description="Stdlib-only AST linter for ManimCE v0.22.1 lecture scenes (CTL001-CTL021).",
+        description="Stdlib-only AST linter for ManimCE v0.22.1 lecture scenes (CTL001-CTL022).",
     )
     parser.add_argument(
         "scene_path",
@@ -4296,6 +4570,13 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("typst", "latex"),
         default=None,
         help="Math engine mode (default: CTL_MATH_ENGINE env or 'typst').",
+    )
+    parser.add_argument(
+        "--theme",
+        default=None,
+        help=(
+            "Optional V6 theme override (warm_chalkboard, engineering_vellum, editorial_broadsheet)."
+        ),
     )
     parser.add_argument(
         "--json",
@@ -4333,6 +4614,7 @@ def main(argv: list[str] | None = None) -> int:
             args.scene_path,
             audio_manifest=args.audio_manifest,
             math_engine=args.math_engine,
+            theme_id=args.theme,
         )
     except (OSError, UnicodeDecodeError) as exc:
         if args.as_json:

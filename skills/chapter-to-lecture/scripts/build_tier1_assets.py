@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Deterministic builder and verifier for V4 Tier 1 bundled studio assets.
+"""Deterministic builder and verifier for bundled studio assets.
 
 Generates and verifies:
-  1. 4 pre-baked obsidian ambient mood canvases (`assets/backgrounds/obsidian_*.png`,
-     1920x1080 8-bit RGB PNG with elliptical lift, corner glow, 48px dot matrix, and
-     static spatial +/-1 LSB triangular dither).
+  1. 12 pre-baked themed ambient mood canvases (`assets/backgrounds/{theme}_{mood}.png`,
+     1920x1080 8-bit RGB PNG across `warm_chalkboard`, `engineering_vellum`, and
+     `editorial_broadsheet` x 4 moods: `curiosity`, `build`, `derivation`, `resolution`).
   2. 8 D-minor tuned micro-SFX cues (`assets/sfx/*.wav`, 48 kHz 16-bit mono PCM WAV,
      peak <= -3 dBFS, total pack < 350 KB).
   3. 96 curated stroke-only ISC Lucide vector icon paths (`assets/icons/lucide_paths.json`)
@@ -155,8 +155,23 @@ CURATED_LUCIDE_ICONS: tuple[tuple[str, str], ...] = (
 EXPECTED_ICON_NAMES: tuple[str, ...] = tuple(name for name, _ in CURATED_LUCIDE_ICONS)
 
 
+THEME_IDS: tuple[str, ...] = (
+    "warm_chalkboard",
+    "engineering_vellum",
+    "editorial_broadsheet",
+)
+
+MOOD_NAMES: tuple[str, ...] = (
+    "curiosity",
+    "build",
+    "derivation",
+    "resolution",
+)
+
+
 @dataclass(frozen=True)
-class ObsidianMoodSpec:
+class ThemeBackdropSpec:
+    theme_id: str
     mood: str
     filename: str
     center_rgb: tuple[float, float, float]
@@ -166,44 +181,133 @@ class ObsidianMoodSpec:
     seed: int
 
 
-OBSIDIAN_MOOD_SPECS: tuple[ObsidianMoodSpec, ...] = (
-    ObsidianMoodSpec(
+THEME_BACKDROP_SPECS: tuple[ThemeBackdropSpec, ...] = (
+    # Theme 1: warm_chalkboard — matte heritage green-slate (#19231F, center #1F2B26 -> edge #141D1A)
+    ThemeBackdropSpec(
+        theme_id="warm_chalkboard",
         mood="curiosity",
-        filename="obsidian_curiosity.png",
-        center_rgb=(11.0, 17.0, 28.0),  # #0B111C
-        edge_rgb=(3.0, 5.0, 9.0),  # #030509
-        tint_rgb=(88.0, 196.0, 221.0),  # #58C4DD
-        tint_peak=0.032,
-        seed=40101,
+        filename="warm_chalkboard_curiosity.png",
+        center_rgb=(31.0, 43.0, 38.0),  # #1F2B26
+        edge_rgb=(20.0, 29.0, 26.0),  # #141D1A
+        tint_rgb=(147.0, 210.0, 236.0),  # #93D2EC (chalk sky dust whisper)
+        tint_peak=0.012,
+        seed=60101,
     ),
-    ObsidianMoodSpec(
+    ThemeBackdropSpec(
+        theme_id="warm_chalkboard",
         mood="build",
-        filename="obsidian_build.png",
-        center_rgb=(10.0, 19.0, 25.0),  # #0A1319
-        edge_rgb=(3.0, 5.0, 9.0),  # #030509
-        tint_rgb=(92.0, 208.0, 179.0),  # #5CD0B3
-        tint_peak=0.032,
-        seed=40102,
+        filename="warm_chalkboard_build.png",
+        center_rgb=(30.0, 44.0, 38.0),
+        edge_rgb=(19.0, 29.0, 26.0),
+        tint_rgb=(141.0, 212.0, 160.0),  # #8DD4A0 (sage chalk dust whisper)
+        tint_peak=0.012,
+        seed=60102,
     ),
-    ObsidianMoodSpec(
+    ThemeBackdropSpec(
+        theme_id="warm_chalkboard",
         mood="derivation",
-        filename="obsidian_derivation.png",
-        center_rgb=(12.0, 15.0, 28.0),  # #0C0F1C
-        edge_rgb=(3.0, 5.0, 9.0),  # #030509
-        tint_rgb=(154.0, 114.0, 172.0),  # #9A72AC
-        tint_peak=0.030,
-        seed=40103,
+        filename="warm_chalkboard_derivation.png",
+        center_rgb=(31.0, 42.0, 39.0),
+        edge_rgb=(20.0, 28.0, 27.0),
+        tint_rgb=(203.0, 179.0, 235.0),  # #CBB3EB (lavender chalk dust whisper)
+        tint_peak=0.011,
+        seed=60103,
     ),
-    ObsidianMoodSpec(
+    ThemeBackdropSpec(
+        theme_id="warm_chalkboard",
         mood="resolution",
-        filename="obsidian_resolution.png",
-        center_rgb=(13.0, 18.0, 25.0),  # #0D1219
-        edge_rgb=(3.0, 5.0, 9.0),  # #030509
-        tint_rgb=(240.0, 172.0, 95.0),  # #F0AC5F
-        tint_peak=0.028,
-        seed=40104,
+        filename="warm_chalkboard_resolution.png",
+        center_rgb=(33.0, 43.0, 37.0),
+        edge_rgb=(21.0, 29.0, 25.0),
+        tint_rgb=(242.0, 207.0, 109.0),  # #F2CF6D (warm butter chalk whisper)
+        tint_peak=0.012,
+        seed=60104,
+    ),
+    # Theme 2: engineering_vellum — warm drafting vellum (#F3EFE6) + whisper-faint 5mm grid (#E4DDD0)
+    ThemeBackdropSpec(
+        theme_id="engineering_vellum",
+        mood="curiosity",
+        filename="engineering_vellum_curiosity.png",
+        center_rgb=(246.0, 242.0, 234.0),  # #F6F2EA
+        edge_rgb=(240.0, 236.0, 226.0),  # #F0ECE2
+        tint_rgb=(28.0, 77.0, 135.0),  # #1C4D87 (drafting cobalt whisper)
+        tint_peak=0.005,
+        seed=60201,
+    ),
+    ThemeBackdropSpec(
+        theme_id="engineering_vellum",
+        mood="build",
+        filename="engineering_vellum_build.png",
+        center_rgb=(245.0, 242.0, 234.0),
+        edge_rgb=(239.0, 236.0, 226.0),
+        tint_rgb=(26.0, 96.0, 112.0),  # #1A6070 (drafting teal whisper)
+        tint_peak=0.005,
+        seed=60202,
+    ),
+    ThemeBackdropSpec(
+        theme_id="engineering_vellum",
+        mood="derivation",
+        filename="engineering_vellum_derivation.png",
+        center_rgb=(245.0, 241.0, 233.0),
+        edge_rgb=(239.0, 235.0, 225.0),
+        tint_rgb=(82.0, 92.0, 107.0),  # #525C6B (graphite whisper)
+        tint_peak=0.005,
+        seed=60203,
+    ),
+    ThemeBackdropSpec(
+        theme_id="engineering_vellum",
+        mood="resolution",
+        filename="engineering_vellum_resolution.png",
+        center_rgb=(247.0, 243.0, 233.0),
+        edge_rgb=(241.0, 236.0, 224.0),
+        tint_rgb=(229.0, 183.0, 46.0),  # #E5B72E (warm mildliner lamp whisper)
+        tint_peak=0.008,
+        seed=60204,
+    ),
+    # Theme 3: editorial_broadsheet — warm archival cotton paper (#F6F3EC) + organic cotton-rag grain
+    ThemeBackdropSpec(
+        theme_id="editorial_broadsheet",
+        mood="curiosity",
+        filename="editorial_broadsheet_curiosity.png",
+        center_rgb=(249.0, 246.0, 240.0),  # #F9F6F0
+        edge_rgb=(243.0, 239.0, 231.0),  # #F3EFE7
+        tint_rgb=(30.0, 77.0, 123.0),  # #1E4D7B (broadsheet cobalt whisper)
+        tint_peak=0.004,
+        seed=60301,
+    ),
+    ThemeBackdropSpec(
+        theme_id="editorial_broadsheet",
+        mood="build",
+        filename="editorial_broadsheet_build.png",
+        center_rgb=(248.0, 246.0, 239.0),
+        edge_rgb=(242.0, 239.0, 231.0),
+        tint_rgb=(35.0, 107.0, 72.0),  # #236B48 (forest wash whisper)
+        tint_peak=0.004,
+        seed=60302,
+    ),
+    ThemeBackdropSpec(
+        theme_id="editorial_broadsheet",
+        mood="derivation",
+        filename="editorial_broadsheet_derivation.png",
+        center_rgb=(248.0, 245.0, 239.0),
+        edge_rgb=(242.0, 238.0, 229.0),
+        tint_rgb=(109.0, 63.0, 107.0),  # #6D3F6B (plum folio whisper)
+        tint_peak=0.004,
+        seed=60303,
+    ),
+    ThemeBackdropSpec(
+        theme_id="editorial_broadsheet",
+        mood="resolution",
+        filename="editorial_broadsheet_resolution.png",
+        center_rgb=(250.0, 247.0, 239.0),
+        edge_rgb=(244.0, 239.0, 230.0),
+        tint_rgb=(232.0, 187.0, 74.0),  # #E8BB4A (warm sunlit ochre whisper)
+        tint_peak=0.008,
+        seed=60304,
     ),
 )
+
+EXPECTED_BACKGROUND_FILES: tuple[str, ...] = tuple(spec.filename for spec in THEME_BACKDROP_SPECS)
 
 SFX_CUE_NAMES: tuple[str, ...] = (
     "whoosh_in",
@@ -217,44 +321,193 @@ SFX_CUE_NAMES: tuple[str, ...] = (
 )
 
 # ---------------------------------------------------------------------------
-# 1. Obsidian Ambient Canvas Synthesis (1920x1080 RGB PNG)
+# 1. Themed Ambient Canvas Synthesis (12 x 1920x1080 RGB PNG, zero scipy)
 # ---------------------------------------------------------------------------
 
 
-def synthesize_obsidian_canvas(spec: ObsidianMoodSpec) -> np.ndarray:
-    """Synthesize a deterministic 1920x1080 uint8 RGB obsidian backdrop."""
-    y_coords, x_coords = np.mgrid[0:BG_HEIGHT, 0:BG_WIDTH].astype(np.float32)
+def _value_noise_2d(
+    rng: np.random.Generator,
+    height: int,
+    width: int,
+    grid_h: int,
+    grid_w: int,
+) -> np.ndarray:
+    """Pure-NumPy smoothstep-interpolated 2D value noise in [-1, 1]."""
+    grid = rng.uniform(-1.0, 1.0, size=(grid_h + 1, grid_w + 1)).astype(np.float32)
+    y = np.linspace(0.0, float(grid_h), height, endpoint=False, dtype=np.float32)
+    x = np.linspace(0.0, float(grid_w), width, endpoint=False, dtype=np.float32)
+    iy = np.floor(y).astype(np.int32)
+    ix = np.floor(x).astype(np.int32)
+    fy = y - iy
+    fx = x - ix
+    sy = fy * fy * (3.0 - 2.0 * fy)
+    sx = fx * fx * (3.0 - 2.0 * fx)
+    g00 = grid[iy[:, None], ix[None, :]]
+    g01 = grid[iy[:, None], ix[None, :] + 1]
+    g10 = grid[iy[:, None] + 1, ix[None, :]]
+    g11 = grid[iy[:, None] + 1, ix[None, :] + 1]
+    top = g00 + (g01 - g00) * sx[None, :]
+    bot = g10 + (g11 - g10) * sx[None, :]
+    return top + (bot - top) * sy[:, None]
 
-    # 1. Elliptical radial obsidian lift centered on MAIN_STAGE focal zone
-    cx, cy = 960.0, 486.0
-    d = np.sqrt(((x_coords - cx) / 1080.0) ** 2 + ((y_coords - cy) / 680.0) ** 2)
-    w = np.clip(1.0 - d, 0.0, 1.0) ** 1.65
 
+def _achromatic_tpdf_dither(
+    rng: np.random.Generator,
+    height: int,
+    width: int,
+    amplitude: float = 1.0,
+) -> np.ndarray:
+    """Static achromatic triangular-PDF spatial dither (prevents 8-bit banding cleanly)."""
+    noise = (rng.random((height, width)) + rng.random((height, width)) - 1.0).astype(np.float32)
+    return (noise * np.float32(amplitude))[..., None]
+
+
+def _synthesize_warm_chalkboard(
+    spec: ThemeBackdropSpec,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Matte heritage green-slate (#19231F) with erased-chalk dust clouds and mineral tooth."""
+    edge = np.array(spec.edge_rgb, dtype=np.float32)
+    center = np.array(spec.center_rgb, dtype=np.float32)
+    tint = np.array(spec.tint_rgb, dtype=np.float32)
+    chalk_ivory = np.array((242.0, 237.0, 226.0), dtype=np.float32)
+
+    # 1. Soft overhead lecture-lamp falloff centered on MAIN_STAGE focal zone
+    d = np.sqrt(((x_coords - 960.0) / 1120.0) ** 2 + ((y_coords - 468.0) / 700.0) ** 2)
+    w = np.clip(1.0 - d, 0.0, 1.0) ** 1.45
+    rgb = edge + w[..., None] * (center - edge)
+
+    # 2. Subtle matte erased-chalk dust clouds (anisotropic horizontal felt-eraser sweeps)
+    dust_coarse = _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 7, 12)
+    dust_mid = _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 16, 26)
+    dust_wipe = _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 28, 10)
+    dust_field = 0.48 * dust_coarse + 0.30 * dust_mid + 0.22 * dust_wipe
+    dust_veil = np.clip((dust_field + 0.15) / 1.15, 0.0, 1.0) ** 1.55
+
+    # Keep outer margins and bottom caption strip (y >= 925) calm and uncluttered
+    work_x = np.clip(1.0 - np.abs((x_coords - 960.0) / 960.0) ** 2.6, 0.0, 1.0)
+    work_y = np.clip(1.0 - np.abs((y_coords - 470.0) / 510.0) ** 2.4, 0.0, 1.0)
+    cap_fade = np.clip((940.0 - y_coords) / 140.0, 0.0, 1.0)
+    board_mask = work_x * work_y * cap_fade
+
+    # Blend matte ivory chalk dust + whisper-subtle mood pigment (0 neon glow)
+    dust_color = 0.86 * chalk_ivory + 0.14 * tint
+    rgb += (0.014 * dust_veil * board_mask)[..., None] * (dust_color - edge)
+
+    # Ultra-subtle mood nuance in upper-center slate lighting (non-glowing, <= 2.5 RGB)
+    mood_pool = np.exp(
+        -0.5 * (((x_coords - 1020.0) / 720.0) ** 2 + ((y_coords - 340.0) / 420.0) ** 2)
+    )
+    rgb += (spec.tint_peak * mood_pool * cap_fade)[..., None] * (tint - edge)
+
+    # 3. Matte slate mineral tooth + static achromatic TPDF dither
+    tooth = _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 110, 195) * np.float32(0.85)
+    rgb += tooth[..., None] + _achromatic_tpdf_dither(rng, BG_HEIGHT, BG_WIDTH, amplitude=1.10)
+    return np.clip(np.rint(rgb), 0.0, 255.0).astype(np.uint8)
+
+
+def _synthesize_engineering_vellum(
+    spec: ThemeBackdropSpec,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Warm drafting vellum (#F3EFE6) with whisper-faint 5mm grid (#E4DDD0, <=4% luma delta)."""
+    edge = np.array(spec.edge_rgb, dtype=np.float32)
+    center = np.array(spec.center_rgb, dtype=np.float32)
+    tint = np.array(spec.tint_rgb, dtype=np.float32)
+    grid_target = np.array((228.0, 221.0, 208.0), dtype=np.float32)  # #E4DDD0
+
+    # 1. Uniform bright drafting-table illumination with gentle folio edge falloff
+    d = np.sqrt(((x_coords - 960.0) / 1180.0) ** 2 + ((y_coords - 500.0) / 740.0) ** 2)
+    w = np.clip(1.0 - d, 0.0, 1.0) ** 1.35
+    rgb = edge + w[..., None] * (center - edge)
+
+    # 2. Whisper-subtle mood pigment bias (strictly < 1.5 RGB shift)
+    mood_wash = np.exp(
+        -0.5 * (((x_coords - 1260.0) / 780.0) ** 2 + ((y_coords - 300.0) / 480.0) ** 2)
+    )
+    rgb += (spec.tint_peak * mood_wash)[..., None] * (tint - center)
+
+    # 3. Whisper-faint 5mm architectural drafting grid (24px minor, 120px major = 16x9 blocks)
+    # Kept strictly <= 4% luma delta for crisp H.264 compression and zero moire
+    xi = x_coords.astype(np.int32)
+    yi = y_coords.astype(np.int32)
+    minor_mask = ((xi % 24 == 0) | (yi % 24 == 0)).astype(np.float32)
+    major_mask = ((xi % 120 == 0) | (yi % 120 == 0)).astype(np.float32)
+
+    margin_x = np.clip(np.minimum(x_coords, BG_WIDTH - 1.0 - x_coords) / 42.0, 0.0, 1.0)
+    margin_y = np.clip(np.minimum(y_coords, BG_HEIGHT - 1.0 - y_coords) / 36.0, 0.0, 1.0)
+    cap_soft = 0.45 + 0.55 * np.clip((940.0 - y_coords) / 90.0, 0.0, 1.0)
+    grid_env = margin_x * margin_y * cap_soft
+
+    grid_strength = np.maximum(minor_mask * np.float32(0.36), major_mask * np.float32(0.56))
+    grid_alpha = (grid_strength * grid_env)[..., None]
+    rgb = rgb * (1.0 - grid_alpha) + grid_target * grid_alpha
+
+    # 4. Subtle rag-vellum paper translucency & fine tactile tooth + static TPDF dither
+    paper_cloud = _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 12, 20) * np.float32(
+        1.10
+    ) + _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 32, 56) * np.float32(0.60)
+    paper_tooth = _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 135, 240) * np.float32(0.75)
+    rgb += (paper_cloud + paper_tooth)[..., None]
+    rgb += _achromatic_tpdf_dither(rng, BG_HEIGHT, BG_WIDTH, amplitude=0.90)
+    return np.clip(np.rint(rgb), 0.0, 255.0).astype(np.uint8)
+
+
+def _synthesize_editorial_broadsheet(
+    spec: ThemeBackdropSpec,
+    x_coords: np.ndarray,
+    y_coords: np.ndarray,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Warm archival cotton paper (#F6F3EC) with organic cotton-rag fibers and folio edge tone."""
     edge = np.array(spec.edge_rgb, dtype=np.float32)
     center = np.array(spec.center_rgb, dtype=np.float32)
     tint = np.array(spec.tint_rgb, dtype=np.float32)
 
+    # 1. Warm archival paper base with ultra-gentle folio perimeter tone
+    d = np.sqrt(((x_coords - 960.0) / 1160.0) ** 2 + ((y_coords - 500.0) / 720.0) ** 2)
+    w = np.clip(1.0 - d, 0.0, 1.0) ** 1.30
     rgb = edge + w[..., None] * (center - edge)
 
-    # 2. Mood-tinted upper-right corner whisper
-    glow = np.exp(-0.5 * (((x_coords - 1680.0) / 560.0) ** 2 + ((y_coords - 140.0) / 360.0) ** 2))
-    rgb += (spec.tint_peak * glow)[..., None] * (tint - edge)
+    # Subtle warm paper folio lip along top/bottom book edges
+    edge_y = np.abs((y_coords - 540.0) / 540.0) ** 3.2
+    folio_warm = np.array((-0.8, -1.2, -1.8), dtype=np.float32)
+    rgb += edge_y[..., None] * folio_warm
 
-    # 3. Ultra-faint 48px dot matrix (~3.5% contrast), faded above BOTTOM_CAPTION_SAFE
-    dx = (x_coords % 48.0) - 24.0
-    dy = (y_coords % 48.0) - 24.0
-    r_dot = np.hypot(dx, dy)
-    dot_mask = np.exp(-((r_dot / 1.15) ** 2))
-    cap_fade = np.clip((920.0 - y_coords) / 110.0, 0.0, 1.0)
-    dot_tint = np.array((8.0, 9.5, 11.5), dtype=np.float32)
-    rgb += (dot_mask * w * cap_fade)[..., None] * dot_tint
+    # 2. Ultra-subtle mood pigment wash
+    mood_wash = np.exp(
+        -0.5 * (((x_coords - 1200.0) / 800.0) ** 2 + ((y_coords - 320.0) / 480.0) ** 2)
+    )
+    rgb += (spec.tint_peak * mood_wash)[..., None] * (tint - center)
 
-    # 4. Static spatial +/-1 LSB triangular-PDF dither (zero temporal bitrate bloat)
+    # 3. Organic mould-made cotton cloud + subtle cross-laid cotton-rag fibers + tactile tooth
+    sheet_cloud = _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 10, 18) * np.float32(
+        1.35
+    ) + _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 28, 48) * np.float32(0.75)
+    fiber_h = _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 180, 32) * np.float32(0.65)
+    fiber_v = _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 36, 180) * np.float32(0.45)
+    tooth = _value_noise_2d(rng, BG_HEIGHT, BG_WIDTH, 150, 260) * np.float32(0.65)
+
+    rgb += (sheet_cloud + fiber_h + fiber_v + tooth)[..., None]
+    rgb += _achromatic_tpdf_dither(rng, BG_HEIGHT, BG_WIDTH, amplitude=0.90)
+    return np.clip(np.rint(rgb), 0.0, 255.0).astype(np.uint8)
+
+
+def synthesize_theme_backdrop(spec: ThemeBackdropSpec) -> np.ndarray:
+    """Synthesize a deterministic 1920x1080 uint8 RGB themed ambient backdrop."""
+    y_coords, x_coords = np.mgrid[0:BG_HEIGHT, 0:BG_WIDTH].astype(np.float32)
     rng = np.random.default_rng(spec.seed)
-    dither = (
-        rng.random((BG_HEIGHT, BG_WIDTH, 3)) + rng.random((BG_HEIGHT, BG_WIDTH, 3)) - 1.0
-    ).astype(np.float32)
-    return np.clip(np.rint(rgb + dither), 0.0, 255.0).astype(np.uint8)
+    if spec.theme_id == "warm_chalkboard":
+        return _synthesize_warm_chalkboard(spec, x_coords, y_coords, rng)
+    if spec.theme_id == "engineering_vellum":
+        return _synthesize_engineering_vellum(spec, x_coords, y_coords, rng)
+    if spec.theme_id == "editorial_broadsheet":
+        return _synthesize_editorial_broadsheet(spec, x_coords, y_coords, rng)
+    raise ValueError(f"Unsupported theme_id: {spec.theme_id!r}")
 
 
 def build_backgrounds(
@@ -263,12 +516,12 @@ def build_backgrounds(
     optimize: bool = True,
     compress_level: int = 9,
 ) -> dict[str, int]:
-    """Generate all 4 obsidian mood PNGs and return {filename: byte_size}."""
+    """Generate all 12 themed mood PNGs (3 themes x 4 moods) and return {filename: byte_size}."""
     out_dir = assets_root / "backgrounds"
     out_dir.mkdir(parents=True, exist_ok=True)
     sizes: dict[str, int] = {}
-    for spec in OBSIDIAN_MOOD_SPECS:
-        arr = synthesize_obsidian_canvas(spec)
+    for spec in THEME_BACKDROP_SPECS:
+        arr = synthesize_theme_backdrop(spec)
         out_path = out_dir / spec.filename
         img = Image.fromarray(arr, mode="RGB")
         img.save(out_path, format="PNG", optimize=optimize, compress_level=compress_level)
@@ -277,10 +530,15 @@ def build_backgrounds(
 
 
 def verify_backgrounds(assets_root: Path) -> list[str]:
-    """Verify all 4 obsidian PNGs exist, match 1920x1080 RGB, and match deterministic synthesis."""
+    """Verify all 12 themed PNGs exist, match 1920x1080 RGB, match synthesis, with no stray PNGs."""
     errors: list[str] = []
     bg_dir = assets_root / "backgrounds"
-    for spec in OBSIDIAN_MOOD_SPECS:
+    expected_names = set(EXPECTED_BACKGROUND_FILES)
+    if bg_dir.is_dir():
+        unexpected = sorted(p.name for p in bg_dir.glob("*.png") if p.name not in expected_names)
+        if unexpected:
+            errors.append(f"Unexpected legacy or extra background PNGs in {bg_dir}: {unexpected}")
+    for spec in THEME_BACKDROP_SPECS:
         path = bg_dir / spec.filename
         if not path.is_file():
             errors.append(f"Missing background: {path}")
@@ -292,7 +550,7 @@ def verify_backgrounds(assets_root: Path) -> list[str]:
                 )
                 continue
             actual = np.asarray(im, dtype=np.uint8)
-        expected = synthesize_obsidian_canvas(spec)
+        expected = synthesize_theme_backdrop(spec)
         if not np.array_equal(actual, expected):
             diff = np.abs(actual.astype(np.int16) - expected.astype(np.int16))
             max_diff = int(np.max(diff))
@@ -895,7 +1153,7 @@ def verify_icons(assets_root: Path) -> list[str]:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Build or verify deterministic V4 Tier 1 bundled studio assets."
+        description="Build or verify deterministic bundled studio assets."
     )
     parser.add_argument(
         "--assets-root",
@@ -906,7 +1164,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--backgrounds",
         action="store_true",
-        help="Build (or with --check, verify) the 4 obsidian mood canvases.",
+        help="Build (or with --check, verify) the 12 themed ambient mood canvases (3 themes x 4 moods).",
     )
     parser.add_argument(
         "--sfx",

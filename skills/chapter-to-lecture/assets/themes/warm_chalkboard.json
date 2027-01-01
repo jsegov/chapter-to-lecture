@@ -1,0 +1,192 @@
+{
+  "schema_version": "2.0",
+  "theme_id": "warm_chalkboard",
+  "display_name": "Warm Chalkboard",
+  "lineage": "Princeton Seminar x 3Blue1Brown Without Sci-Fi — Matte Heritage Green-Slate & Dry Powdery Hagoromo Chalk",
+  "polarity": "dark_matte",
+  "compositing_mode": "chalk_key",
+  "surfaces": {
+    "canvas_bg": "#19231F",
+    "canvas_center": "#202D28",
+    "canvas_edge": "#121A17",
+    "surface": "#202D28",
+    "surface_elevated": "#25342E",
+    "surface_code": "#131B18",
+    "surface_code_border": "#34463E",
+    "border": "#465C52",
+    "border_soft": "#34463E",
+    "scrim": "#111815",
+    "text_primary": "#F2EDE2",
+    "code_ink": "#F0EBE0",
+    "text_muted": "#BCC2B7",
+    "text_on_accent": "#19231F",
+    "dark_ink_guard": "#010101",
+    "thumb_glow_center": "#2C4038",
+    "thumb_glow_edge": "#161F1C"
+  },
+  "accents": {
+    "primary": "#93D2EC",
+    "secondary": "#7AD8C5",
+    "positive": "#8DD4A0",
+    "warning_ink": "#F2CF6D",
+    "warning_fill": "#F2CF6D",
+    "negative": "#FAA99B",
+    "tertiary": "#CBB3EB",
+    "orange": "#F5B878",
+    "pink": "#EFA9CE"
+  },
+  "syntax": {
+    "keyword": "#CBB3EB",
+    "function": "#93D2EC",
+    "string": "#8DD4A0",
+    "number": "#F2CF6D",
+    "comment": "#BCC2B7",
+    "operator": "#FAA99B",
+    "type_name": "#7AD8C5",
+    "diff_add_bg": "#1D3529",
+    "diff_del_bg": "#3A2322"
+  },
+  "typography": {
+    "display_serif": "Source Serif 4",
+    "body_sans": "Inter",
+    "mono": "JetBrains Mono NL",
+    "mono_css_family": "JetBrainsMonoNL",
+    "math_font": "New Computer Modern Math",
+    "thumbnail_display_font": "Inter",
+    "use_italic_kickers": false,
+    "letter_spacing_display_em": -0.015,
+    "min_body_px_1080p": 24,
+    "min_mono_px_1080p": 17
+  },
+  "baker": {
+    "compositing_mode": "chalk_key",
+    "edge_matte_hex": "#19231F",
+    "white_point_normalize": false,
+    "paper_shoulder_luma": 0.92,
+    "paper_shoulder_chroma": 0.08,
+    "chalk_key_d_lo": 10.0,
+    "chalk_key_d_hi": 28.0,
+    "preserve_dark_interiors": true,
+    "vignette_feather_px": 36,
+    "pre_mean_luma_bounds": [0.04, 0.68],
+    "mean_luma_bounds": [0.08, 0.45],
+    "post_peak_luma_cap": 0.90,
+    "black_floor_p05_bounds": [0.05, 0.18],
+    "ink_floor_p05_min": null,
+    "pre_gamut_min": 0.65,
+    "post_gamut_min": 0.82,
+    "hue_pull_strength": 0.20,
+    "neutral_chroma_max": 0.16,
+    "lut_floor_rgb": [25, 35, 31],
+    "lut_ceil_rgb": [230, 230, 230],
+    "accent_hues_deg": [8.8, 44.2, 136.1, 167.9, 197.5, 265.7]
+  },
+  "postprod": {
+    "saturation_boost": 1.04,
+    "enable_bloom": false,
+    "allow_optical_bloom": false,
+    "edge_dip_hex": "#19231F",
+    "scene_edge_fade_s": 0.25,
+    "omni_fallback_transition": "chalk_sweep",
+    "stepped_motion_fps": 30
+  },
+  "sub_engines": {
+    "card_chrome": "chalk_outline",
+    "canvas_texture": "chalkboard_slate",
+    "code_polarity": "match_theme",
+    "card_radius_px": 2,
+    "d2_theme_id": 200,
+    "d2_sketch": true,
+    "mpl_colormap_stops": ["#19231F", "#2D524A", "#56969C", "#93D2EC", "#F2CF6D"],
+    "threejs_bg_hex": "#19231F",
+    "threejs_fog_hex": "#121A17",
+    "threejs_grid_blend": "add",
+    "threejs_ambient_hex": "#E8E4D9",
+    "threejs_key_light_hex": "#F2EDE2",
+    "threejs_rim_light_hex": "#F2CF6D",
+    "relight_ambient_floor": 0.84,
+    "relight_light_hex": "#F2EDE2",
+    "relight_specular": 0.08,
+    "thumbnail_strategy": "natural_luminescence"
+  },
+  "prompt_dna": {
+    "immutable_prefix": "Hand-drawn pastel chalk editorial illustration sketched directly on a completely clean, even, uniform matte deep heritage green-slate university blackboard (#19231F). Authentic dry powdery Hagoromo chalk strokes strictly limited to warm chalk ivory (#F2EDE2), chalk sky blue (#93D2EC), sage green (#8DD4A0), butter ochre (#F2CF6D), soft coral (#FAA99B), chalk mint (#7AD8C5), and soft lavender (#CBB3EB), with generous completely empty matte green-slate margins around all four edges, tactile dry chalk tooth, zero glow, and zero glossy sheen.",
+    "negative_constraints": [
+      "ABSOLUTELY ZERO text, letters, numbers, labels, captions, logos, UI words, speech bubbles, or watermarks",
+      "NO glowing neon chalk, laser outlines, electric cyan, neon magenta, or emissive light halos",
+      "NO pitch-black or dark sci-fi blue-black void, NO cyberpunk monoliths, NO holographic HUDs, NO glossy plastic 3D CGI",
+      "NO armored cyborgs, NO faceless robotic mannequins, NO photorealistic stock photos, NO outer rectangular border frame"
+    ],
+    "human_rule": "Depict humans as warm, grounded, contemporary, diverse editorial illustrations in New Yorker style sketched in crisp powdery Hagoromo chalk with natural human proportions, expressive faces and hands, and soft sky-blue, sage-green, coral, or butter-ochre chalk cardigans and overshirts.",
+    "world_map_style_clause": "Expansive architectural bird's-eye scholarly university campus hand-drawn in crisp dry powdery Hagoromo chalk on matte deep heritage green-slate (#19231F) — brick-and-timber pavilions, domed observatory, octagonal courtyard plaza, gabled workshops, and tiny chalk trees linked by hand-drawn dotted ivory and butter-ochre footpaths with top 14% and bottom 16% clean empty slate margins and a plain letter-free compass rose.",
+    "thumb_negative_space_clause": "Keep the designated headline pocket calm, softly spotlit matte heritage green-slate (#2C4038 center fading smoothly to #161F1C edges) with zero rectangular borders, zero Split-Mat sidebars, and generous broad-side opaque Hagoromo chalk fills covering 35% to 55% of the canvas.",
+    "omni_continuity_clause": "Preserve exact matte heritage green-slate blackboard substrate (#19231F), powdery dry Hagoromo chalk texture, restrained warm pastel chalk accents, and calm tactile studio motion with zero neon glow, zero laser sweeps, and zero text.",
+    "plate_prompts": {
+      "ref_world_campus": "Expansive architectural bird's-eye scholarly university campus hand-drawn in crisp dry powdery Hagoromo chalk on uniform matte heritage green-slate blackboard (#19231F) — classic brick-and-timber pavilions (domed observatory, octagonal courtyard plaza, gabled measurement foundry, cloistered garden, clocktower) connected by hand-drawn dotted ivory (#F2EDE2) and butter-ochre (#F2CF6D) footpaths with tiny sage (#8DD4A0) chalk trees and sky-blue (#93D2EC) courtyard roofs. Generous empty uniform green-slate margins, visible dry chalk tooth, zero glow, zero border frame, ZERO text or letters.",
+      "ref_metaphor_object": "Isolated classic seminar balance scale and brass drafting caliper sketched cleanly in crisp warm ivory (#F2EDE2), butter ochre (#F2CF6D), sky blue (#93D2EC), and sage (#8DD4A0) dry powdery Hagoromo chalk centered on a completely clean uniform matte heritage green-slate blackboard (#19231F) with wide empty uniform slate margins on all four sides. Zero floor box, zero cast shadow, zero glow, ZERO text or numbers.",
+      "ref_human_cast": "Three warm, grounded, contemporary diverse human engineers (natural gender and ethnic diversity, expressive natural human faces and hands in understated New Yorker editorial chalk linework) standing in collaborative discussion: wearing soft sky-blue (#93D2EC), sage-green (#8DD4A0), and soft coral (#FAA99B) powdery Hagoromo chalk sweaters and cardigans with warm ivory (#F2EDE2) contour linework, centered cleanly on uniform matte heritage green-slate (#19231F) with wide empty slate margins. Zero armor, zero robotic mannequins, zero glow, ZERO text.",
+      "ref_backdrop_texture": "Deterministic matte heritage green-slate university blackboard (#19231F) with gentle warm overhead chalk-patina lift (#202D28), outer edge calm (#121A17), and low-amplitude static chalk-dust grain ($0 procedural synthesis)."
+    },
+    "cast_sheet_prompt": "Six neatly separated waist-up contemporary diverse human engineers hand-drawn in warm powdery Hagoromo pastel chalk on a completely uniform matte heritage green-slate blackboard (#19231F), arranged in a strict 3x2 layout with NO drawn grid lines, NO borders, and wide empty slate gutters around each figure. Row 1: (1) curious woman engineer in sky-blue (#93D2EC) sweater, head tilted holding a pen near her chin; (2) skeptical man engineer with glasses in soft coral (#FAA99B) cardigan, arms calmly crossed; (3) conflicted South Asian woman engineer in butter-ochre (#F2CF6D) jacket shrugging with open palms balancing two blank paper slips. Row 2: (4) focused Black man engineer in sage-green (#8DD4A0) overshirt leaning forward sketching on a clipboard; (5) eureka East Asian woman engineer in soft lavender (#CBB3EB) blazer smiling brightly pointing upward beside a tiny dry butter-ochre chalk lightbulb doodle (dry chalk lines only, zero glow); (6) aligned bearded senior engineer in sky-blue and sage chalk vest standing calmly holding a closed notebook. Zero cyborgs, zero glow, ZERO text or numbers.",
+    "diegetic_motif_grammar": {
+      "primary": {
+        "color_name": "primary",
+        "hex": "#93D2EC",
+        "conceptual_meaning": "Primary architectural structure, clarity, and formal framework",
+        "diegetic_material": "Crisp dry Hagoromo chalk sky-blue strokes and seminar margin rules"
+      },
+      "positive": {
+        "color_name": "positive",
+        "hex": "#8DD4A0",
+        "conceptual_meaning": "Verified alignment, calibration, and passing stability",
+        "diegetic_material": "Powdery sage-green chalk shading and balanced indicator ticks"
+      },
+      "warning": {
+        "color_name": "warning",
+        "hex": "#F2CF6D",
+        "conceptual_meaning": "Focal tension, hypothesis puzzle, and threshold calibration",
+        "diegetic_material": "Warm butter-ochre chalk underline and broad-side highlight fill"
+      },
+      "negative": {
+        "color_name": "negative",
+        "hex": "#FAA99B",
+        "conceptual_meaning": "Failure mode, error signal, and uncalibrated drift",
+        "diegetic_material": "Soft coral-chalk editorial correction circle and cross-hatch"
+      },
+      "secondary": {
+        "color_name": "secondary",
+        "hex": "#7AD8C5",
+        "conceptual_meaning": "Data flow paths, connectors, and iterative measurement channels",
+        "diegetic_material": "Dry chalk-mint dotted footpaths and directional arrows"
+      },
+      "tertiary": {
+        "color_name": "tertiary",
+        "hex": "#CBB3EB",
+        "conceptual_meaning": "Higher-order abstraction, meta-evaluation, and nuance",
+        "diegetic_material": "Soft lavender chalk callout bracket and secondary annotation"
+      }
+    }
+  },
+  "qa_rubric": {
+    "palette_description": "Matte heritage green-slate university blackboard (#19231F) with dry powdery Hagoromo pastel chalk strokes (#F2EDE2 ivory, #93D2EC sky, #8DD4A0 sage, #F2CF6D butter ochre, #FAA99B coral, #CBB3EB lavender) and zero neon glow or dark blue-black sci-fi void.",
+    "palette_true_desc": "Dry powdery pastel chalk art on matte heritage green-slate (#19231F) matching the Book Visual Bible with soft natural chalk tooth and zero emissive glow.",
+    "palette_false_desc": "Pitch-black or dark sci-fi void, glowing neon lasers, glossy 3D plastic, bright white paper backdrop, or off-palette muddy colors.",
+    "accent_names_desc": "chalk sky blue (#93D2EC), sage green (#8DD4A0), butter ochre (#F2CF6D), soft coral (#FAA99B), chalk mint (#7AD8C5), and soft lavender (#CBB3EB)",
+    "human_check_desc": "Completely free of photorealistic stock photos, uncanny 3D CGI skin, or armored cyborgs; warm hand-drawn editorial chalk human figures matching the Book Visual Bible cast are encouraged and PASS."
+  },
+  "thumbnail": {
+    "strategy": "natural_luminescence",
+    "keyline_px": 0,
+    "keyline_hex": null,
+    "glow_center_hex": "#2C4038",
+    "glow_edge_hex": "#161F1C",
+    "min_mean_contrast_vs_0f": 4.30,
+    "min_center_contrast_vs_0f": 5.00,
+    "min_bright_mass_fraction": 0.25,
+    "min_edge_contrast_vs_ff": null,
+    "outline_black_stroke": false,
+    "material_clause": "Use broad-side opaque Hagoromo pastel chalk fills covering 35% to 55% of the canvas over a softly spotlit matte heritage green-slate blackboard (#2C4038 center pool fading smoothly to #161F1C edges) for strong natural luminescence against dark feeds; zero thin wispy sketches, zero Split-Mat sidebars, zero four-sided picture frames, zero black cartoon outlines, and zero sci-fi neon glow."
+  },
+  "recommended_music_profile": "warm_chamber_atelier",
+  "theme_sha256": null
+}

@@ -16,6 +16,7 @@ Single source of truth for all JSON boundaries across Stages 0-6 of the
   - ``sfx_events.json`` (``SfxEventManifest``)
   - ``02_pedagogy/experiments/<exp_id>.json`` (``ExperimentArtifact``)
   - ``04_scenes/<scene_id>/experiment_refs.json`` (``ExperimentRefsManifest``)
+  - ``<theme_id>.json`` (``ThemeManifest``)
   - ``ear_check_report.json`` / ``critic_audit_report.json`` (``CriticAuditReport``)
 
 CLI usage:
@@ -48,6 +49,14 @@ from pydantic import (
     model_validator,
 )
 
+try:
+    import ctl_tokens
+except ImportError:  # pragma: no cover - fallback when imported without scripts/ on sys.path
+    _scripts_dir = str(Path(__file__).resolve().parent)
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    import ctl_tokens
+
 # ---------------------------------------------------------------------------
 # Locked Regexes & Annotated String Types
 # ---------------------------------------------------------------------------
@@ -65,39 +74,40 @@ SceneIdStr = Annotated[str, Field(pattern=SCENE_ID_PATTERN)]
 HexColorStr = Annotated[str, Field(pattern=HEX_COLOR_PATTERN)]
 
 # ---------------------------------------------------------------------------
-# Canonical 3Blue1Brown Palette & Shared Enum Literals
+# V6 3-Theme Identity Literals, Constants & Shared Enums
 # ---------------------------------------------------------------------------
 
-CANONICAL_3B1B_PALETTE: dict[str, str] = {
-    "BLACK": "#000000",
-    "DARK_INK": "#010101",  # Typst.init_colors() guard for dark text on bright pills
-    "CARD_BG": "#0D1117",
-    "CARD_BG_ELEVATED": "#161B22",
-    "CARD_BORDER": "#30363D",
-    "BLUE": "#58C4DD",
-    "YELLOW": "#FFFF00",
-    "TEAL": "#5CD0B3",
-    "GREEN": "#83C167",
-    "RED": "#FC6255",
-    "ORANGE": "#FF862F",
-    "PURPLE": "#9A72AC",
-    "WHITE": "#FFFFFF",
-    "GREY_B": "#BBBBBB",
-    "GREY_D": "#444444",
-}
+ThemeId = Literal[
+    "warm_chalkboard",
+    "engineering_vellum",
+    "editorial_broadsheet",
+]
+VALID_THEME_IDS: tuple[ThemeId, ...] = (
+    "warm_chalkboard",
+    "engineering_vellum",
+    "editorial_broadsheet",
+)
+THEME_IDS: tuple[ThemeId, ...] = VALID_THEME_IDS
+DEFAULT_THEME_ID: ThemeId = "warm_chalkboard"
 
-OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE: dict[str, str] = {
-    "void": "#06090F",
-    "surface": "#0D1117",
-    "elevated": "#161B22",
-    "border": "#30363D",
-    "cyan": "#58C4DD",
-    "emerald": "#83C167",
-    "amber": "#FFFF00",
-    "coral": "#FC6255",
-    "teal": "#5CD0B3",
-    "purple": "#9A72AC",
-}
+# AestheticPreset IS ThemeId — zero hidden legacy obsidian preset!
+AestheticPreset = ThemeId
+
+ThemePolarity = Literal["dark_matte", "light_paper"]
+CompositingMode = Literal["chalk_key", "multiply"]
+CardChromeStyle = Literal["chalk_outline", "vellum_drafting", "editorial_paper"]
+CanvasTextureStyle = Literal["chalkboard_slate", "vellum_grid", "archival_paper"]
+CodeSurfacePolarity = Literal["match_theme", "dark_inset"]
+OmniFallbackTransition = Literal["chalk_sweep", "ink_wipe", "paper_dissolve"]
+ThumbnailStrategy = Literal["natural_luminescence", "print_card_keyline"]
+
+# Single-source legacy denylist & exception re-exported from pure-stdlib ctl_tokens (F6)
+BANNED_OBSIDIAN_HEXES: frozenset[str] = ctl_tokens.BANNED_OBSIDIAN_HEXES
+BANNED_OBSIDIAN_ACCENT_HEXES: frozenset[str] = ctl_tokens.BANNED_OBSIDIAN_ACCENT_HEXES
+CLAUDE_TERRACOTTA_HEX: str = ctl_tokens.CLAUDE_TERRACOTTA_HEX
+REMOVED_LEGACY_PRESETS: frozenset[str] = ctl_tokens.REMOVED_LEGACY_PRESETS
+REMOVED_LEGACY_PLATE_IDS: frozenset[str] = ctl_tokens.REMOVED_LEGACY_PLATE_IDS
+ObsidianThemeRemovedError = ctl_tokens.ObsidianThemeRemovedError
 
 PaletteColorName = Literal[
     "BLUE",
@@ -107,9 +117,18 @@ PaletteColorName = Literal[
     "RED",
     "ORANGE",
     "PURPLE",
+    "PINK",
     "WHITE",
+    "INK",
+    "MUTED",
     "GREY_B",
     "GREY_D",
+    "PRIMARY",
+    "SECONDARY",
+    "POSITIVE",
+    "WARNING",
+    "NEGATIVE",
+    "TERTIARY",
 ]
 
 StyleCue = Literal["exposition", "wonder", "puzzle", "recap"]
@@ -127,8 +146,6 @@ STYLE_CUE_TO_GEMINI_STYLE: dict[str, str] = {
 }
 
 VisualTier = Literal["deterministic_pro", "editorial_standard"]
-
-AestheticPreset = Literal["obsidian_isometric_minimal"]
 
 VisualModality = Literal[
     "manim",
@@ -212,11 +229,17 @@ SfxCueName = Literal[
 ]
 
 VisualBiblePlateId = Literal[
-    "ref_world_isometric",
+    "ref_world_campus",
     "ref_metaphor_object",
-    "ref_human_silhouette",
+    "ref_human_cast",
     "ref_backdrop_texture",
 ]
+PLATE_ORDER: tuple[VisualBiblePlateId, ...] = (
+    "ref_world_campus",
+    "ref_metaphor_object",
+    "ref_human_cast",
+    "ref_backdrop_texture",
+)
 
 # --- V5 Seam A Closed Literals ---
 
@@ -354,7 +377,7 @@ class ProjectConfig(StrictModel):
     card_renderer: Literal["playwright", "takumi"] = "playwright"
     tts_model: Literal["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] = "gemini-3.8-flash-tts"
     tts_mode: Literal["standard", "flex", "batch"] = "standard"
-    saturation_boost: float = Field(1.30, ge=1.0, le=1.5)
+    saturation_boost: float = Field(1.00, ge=1.0, le=1.5)
     target_lufs: float = Field(-14.0, ge=-24.0, le=-10.0)
     music_enabled: bool = True
     # --- V4 additions (all defaulted for 100% v1.0 compatibility) ---
@@ -362,12 +385,22 @@ class ProjectConfig(StrictModel):
     enable_ambient_canvas: bool = True
     enable_bloom: bool = False
     enable_sfx: bool = True
-    scene_edge_fade_s: float = Field(0.30, ge=0.0, le=1.0)
+    scene_edge_fade_s: float = Field(0.25, ge=0.0, le=1.0)
     # --- V5 additions (Seam A — all defaulted for 100% v1.0-v4 compatibility) ---
     web_scene_workers: int = Field(4, ge=1, le=8)
     enable_web_gate_c: bool = True
     # --- V5 Phase 2 additions (all defaulted for 100% v1.0-v5.1 compatibility) ---
     music_mode: MusicMode = "legacy_crossfade"
+    # --- V6 3-Theme Engine addition (defaults to warm_chalkboard when omitted in legacy JSON) ---
+    theme_id: ThemeId = DEFAULT_THEME_ID
+
+    @field_validator("theme_id", mode="before")
+    @classmethod
+    def _validate_theme_id_not_removed(cls, v: Any) -> Any:
+        if v is None:
+            return DEFAULT_THEME_ID
+        ctl_tokens.check_not_removed_obsidian_theme(v, source="ProjectConfig.theme_id")
+        return v
 
 
 class CheckpointState(StrictModel):
@@ -919,7 +952,7 @@ class WorldDistrictRecord(StrictModel):
     stage_tag: str = Field(..., min_length=1)
     center_norm: tuple[float, float]
     zoom_scale: float = Field(2.42, ge=1.0, le=2.75)
-    accent_hex: HexColorStr = "#58C4DD"
+    accent_hex: HexColorStr = "#93D2EC"
     status: WorldDistrictStatus = "upcoming"
     skyway_waypoints: list[tuple[float, float]] = Field(default_factory=list)
     chapter_id: SlugStr | None = None  # Internal linkage ONLY (never rendered on screen!)
@@ -966,7 +999,7 @@ WorldPropRecord = RecurringPropRecord
 
 
 class DiegeticMotifEntry(StrictModel):
-    color_name: str  # cyan | emerald | amber | coral | teal | purple
+    color_name: str  # primary | positive | warning | negative | secondary | tertiary
     hex: HexColorStr
     conceptual_meaning: str
     diegetic_material: str
@@ -1020,6 +1053,16 @@ class BookMemory(StrictModel):
     completed_chapters: list[CompletedChapterRecord] = Field(default_factory=list)
     # --- V5 Phase 2 Story World registry (optional, defaulted for backward compat) ---
     world_bible: WorldBibleRegistry | None = None
+    # --- V6 3-Theme Engine addition (defaults to warm_chalkboard when omitted in legacy JSON) ---
+    theme_id: ThemeId = DEFAULT_THEME_ID
+
+    @field_validator("theme_id", mode="before")
+    @classmethod
+    def _validate_theme_id_not_removed(cls, v: Any) -> Any:
+        if v is None:
+            return DEFAULT_THEME_ID
+        ctl_tokens.check_not_removed_obsidian_theme(v, source="BookMemory.theme_id")
+        return v
 
 
 # ---------------------------------------------------------------------------
@@ -1377,48 +1420,370 @@ class RenderMeta(StrictModel):
 
 
 # ---------------------------------------------------------------------------
+# 9b. V6 3-Theme Manifest Schema (`skills/chapter-to-lecture/assets/themes/*.json`)
+# ---------------------------------------------------------------------------
+
+
+class ThemeSurfaceTokens(StrictModel):
+    """Surface, ink, border, and thumbnail lighting tokens for a V6 theme."""
+
+    canvas_bg: HexColorStr
+    canvas_center: HexColorStr
+    canvas_edge: HexColorStr
+    surface: HexColorStr
+    surface_elevated: HexColorStr
+    surface_code: HexColorStr
+    surface_code_border: HexColorStr
+    border: HexColorStr
+    border_soft: HexColorStr
+    scrim: HexColorStr
+    text_primary: HexColorStr
+    code_ink: HexColorStr
+    text_muted: HexColorStr
+    text_on_accent: HexColorStr
+    dark_ink_guard: Literal["#010101"] = "#010101"
+    thumb_glow_center: HexColorStr | None = None
+    thumb_glow_edge: HexColorStr | None = None
+
+
+class ThemeAccentTokens(StrictModel):
+    """Semantic accent palette with strict separation of ``warning_ink`` vs ``warning_fill``."""
+
+    primary: HexColorStr
+    secondary: HexColorStr
+    positive: HexColorStr
+    warning_ink: HexColorStr
+    warning_fill: HexColorStr
+    negative: HexColorStr
+    tertiary: HexColorStr
+    orange: HexColorStr
+    pink: HexColorStr
+
+
+class ThemeSyntaxTokens(StrictModel):
+    """Code and diff syntax highlighting tokens calibrated to ``surfaces.surface_code``."""
+
+    keyword: HexColorStr
+    function: HexColorStr
+    string: HexColorStr
+    number: HexColorStr
+    comment: HexColorStr
+    operator: HexColorStr
+    type_name: HexColorStr
+    diff_add_bg: HexColorStr
+    diff_del_bg: HexColorStr
+
+
+class ThemePalette(StrictModel):
+    """Composite view grouping surface, accent, and syntax token blocks."""
+
+    surfaces: ThemeSurfaceTokens
+    accents: ThemeAccentTokens
+    syntax: ThemeSyntaxTokens
+
+
+class ThemeTypography(StrictModel):
+    """Static SIL OFL-1.1 typography families and sizing guardrails (zero variable fonts)."""
+
+    display_serif: str
+    body_sans: str
+    mono: str
+    mono_css_family: str
+    math_font: Literal["New Computer Modern Math"] = "New Computer Modern Math"
+    thumbnail_display_font: str = "Inter"
+    use_italic_kickers: Literal[False] = False
+    letter_spacing_display_em: float = Field(-0.015, ge=-0.04, le=0.02)
+    min_body_px_1080p: int = Field(24, ge=24)
+    min_mono_px_1080p: int = Field(17, ge=17)
+
+
+ThemeTypographySpec = ThemeTypography
+
+
+class ThemeBakerProfile(StrictModel):
+    """Dual-polarity GenMedia baker, Gate B.5 telemetry bounds, and 33^3 .cube LUT profile (F1)."""
+
+    compositing_mode: CompositingMode
+    edge_matte_hex: HexColorStr
+    white_point_normalize: bool
+    paper_shoulder_luma: float = Field(0.92, ge=0.80, le=0.98)
+    paper_shoulder_chroma: float = Field(0.08, ge=0.02, le=0.16)
+    chalk_key_d_lo: float = Field(10.0, ge=2.0, le=30.0)
+    chalk_key_d_hi: float = Field(28.0, ge=10.0, le=60.0)
+    preserve_dark_interiors: bool = True
+    vignette_feather_px: int = Field(44, ge=0, le=120)
+    pre_mean_luma_bounds: tuple[float, float]
+    mean_luma_bounds: tuple[float, float] = Field(
+        ...,
+        validation_alias=AliasChoices("mean_luma_bounds", "post_mean_luma_bounds"),
+    )
+    post_peak_luma_cap: float = Field(..., ge=0.75, le=1.0)
+    black_floor_p05_bounds: tuple[float, float] | None = None
+    ink_floor_p05_min: float | None = None
+    pre_gamut_min: float = Field(0.65, ge=0.3, le=0.95)
+    post_gamut_min: float = Field(0.82, ge=0.5, le=0.98)
+    hue_pull_strength: float = Field(0.20, ge=0.0, le=0.4)
+    neutral_chroma_max: float = Field(0.16, ge=0.05, le=0.30)
+    lut_floor_rgb: tuple[int, int, int]
+    lut_ceil_rgb: tuple[int, int, int]
+    accent_hues_deg: list[float] = Field(default_factory=list)
+
+    @property
+    def post_mean_luma_bounds(self) -> tuple[float, float]:
+        """Compatibility alias for ``mean_luma_bounds``."""
+        return self.mean_luma_bounds
+
+
+class ThemePostProdProfile(StrictModel):
+    """Step-4 FFmpeg post-production & transition profile with optical bloom hard-disabled (F4)."""
+
+    saturation_boost: float = Field(1.04, ge=1.00, le=1.15)
+    enable_bloom: Literal[False] = False
+    allow_optical_bloom: Literal[False] = False
+    edge_dip_hex: HexColorStr
+    scene_edge_fade_s: float = Field(0.25, ge=0.0, le=1.0)
+    omni_fallback_transition: OmniFallbackTransition
+    stepped_motion_fps: Literal[10, 15, 30] = 30
+
+
+class ThemeSubEngineProfile(StrictModel):
+    """Rendering sub-engine configuration for cards, D2, Matplotlib, Three.js & relighting."""
+
+    card_chrome: CardChromeStyle
+    canvas_texture: CanvasTextureStyle
+    code_polarity: CodeSurfacePolarity
+    card_radius_px: int = Field(
+        2,
+        ge=0,
+        le=6,
+        validation_alias=AliasChoices("card_radius_px", "card_radius_max_px"),
+    )
+    d2_theme_id: int
+    d2_sketch: bool
+    mpl_colormap_stops: list[HexColorStr] = Field(..., min_length=5, max_length=5)
+    threejs_bg_hex: HexColorStr
+    threejs_fog_hex: HexColorStr
+    threejs_grid_blend: Literal["mix", "add"]
+    threejs_ambient_hex: HexColorStr
+    threejs_key_light_hex: HexColorStr
+    threejs_rim_light_hex: HexColorStr
+    relight_ambient_floor: float = Field(..., ge=0.65, le=0.95)
+    relight_light_hex: HexColorStr
+    relight_specular: float = Field(..., ge=0.0, le=0.15)
+    thumbnail_strategy: ThumbnailStrategy
+
+    @property
+    def card_radius_max_px(self) -> int:
+        """Compatibility alias for ``card_radius_px``."""
+        return self.card_radius_px
+
+
+class ThemeGenMediaProfile(StrictModel):
+    """Theme-native NB3 / Omni prompt DNA, master plate prompts & diegetic motif grammar."""
+
+    immutable_prefix: str = Field(..., min_length=40)
+    negative_constraints: list[str] = Field(..., min_length=4)
+    human_rule: str = Field(..., min_length=30)
+    world_map_style_clause: str = Field(..., min_length=30)
+    thumb_negative_space_clause: str = Field(..., min_length=30)
+    omni_continuity_clause: str = Field(..., min_length=30)
+    plate_prompts: dict[VisualBiblePlateId, str]
+    cast_sheet_prompt: str = Field(
+        ...,
+        min_length=30,
+        validation_alias=AliasChoices("cast_sheet_prompt", "silhouette_sheet_prompt"),
+    )
+    diegetic_motif_grammar: dict[str, DiegeticMotifEntry]
+
+    @property
+    def silhouette_sheet_prompt(self) -> str:
+        """Compatibility alias for ``cast_sheet_prompt``."""
+        return self.cast_sheet_prompt
+
+
+ThemePromptDNA = ThemeGenMediaProfile
+
+
+class ThemeQARubric(StrictModel):
+    """Dynamic VLM Gate B.5 & Omni cohesion rubric strings for a V6 theme."""
+
+    palette_description: str
+    palette_true_desc: str
+    palette_false_desc: str
+    accent_names_desc: str
+    human_check_desc: str
+
+
+class ThemeThumbnailProfile(StrictModel):
+    """High-CTR YouTube thumbnail photometry & material contract for a V6 theme."""
+
+    strategy: ThumbnailStrategy
+    keyline_px: int = Field(0, ge=0, le=12)
+    keyline_hex: HexColorStr | None = None
+    glow_center_hex: HexColorStr | None = None
+    glow_edge_hex: HexColorStr | None = None
+    min_mean_contrast_vs_0f: float = Field(..., ge=1.0)
+    min_center_contrast_vs_0f: float | None = None
+    min_bright_mass_fraction: float | None = None
+    min_edge_contrast_vs_ff: float | None = None
+    outline_black_stroke: Literal[False] = False
+    material_clause: str = Field(..., min_length=30)
+
+
+class ThemeManifest(StrictModel):
+    """Locked V6 3-Theme Manifest validated against WCAG 2.1, APCA-W3, and CIELAB ΔE76."""
+
+    schema_version: Literal["2.0"] = "2.0"
+    theme_id: ThemeId
+    display_name: str
+    lineage: str
+    polarity: ThemePolarity
+    compositing_mode: CompositingMode
+    surfaces: ThemeSurfaceTokens
+    accents: ThemeAccentTokens
+    syntax: ThemeSyntaxTokens
+    typography: ThemeTypography
+    baker: ThemeBakerProfile
+    postprod: ThemePostProdProfile
+    sub_engines: ThemeSubEngineProfile
+    prompt_dna: ThemeGenMediaProfile
+    qa_rubric: ThemeQARubric
+    thumbnail: ThemeThumbnailProfile
+    recommended_music_profile: str = "warm_chamber_atelier"
+    theme_sha256: Sha256Str | None = None
+
+    @property
+    def palette(self) -> ThemePalette:
+        """Composite ``ThemePalette`` view over ``surfaces``, ``accents``, and ``syntax``."""
+        return ThemePalette(
+            surfaces=self.surfaces,
+            accents=self.accents,
+            syntax=self.syntax,
+        )
+
+    @field_validator("theme_id", mode="before")
+    @classmethod
+    def _reject_removed_obsidian_theme(cls, v: Any) -> Any:
+        ctl_tokens.check_not_removed_obsidian_theme(v, source="ThemeManifest.theme_id")
+        return v
+
+    @model_validator(mode="after")
+    def _validate_photometry_and_coherence(self) -> ThemeManifest:
+        if self.thumbnail.strategy != self.sub_engines.thumbnail_strategy:
+            raise ValueError(
+                f"thumbnail.strategy ({self.thumbnail.strategy!r}) != "
+                f"sub_engines.thumbnail_strategy ({self.sub_engines.thumbnail_strategy!r})"
+            )
+        missing_plates = sorted(set(PLATE_ORDER) - set(self.prompt_dna.plate_prompts.keys()))
+        if missing_plates:
+            raise ValueError(f"prompt_dna.plate_prompts missing canonical plates: {missing_plates}")
+        photometry_errors = ctl_tokens.validate_theme_photometry(self.model_dump(mode="json"))
+        if photometry_errors:
+            raise ValueError(
+                "ThemeManifest photometry/coherence validation failed: "
+                + "; ".join(photometry_errors)
+            )
+        return self
+
+
+def canonical_theme_palette(
+    theme_id: ThemeId = DEFAULT_THEME_ID,
+    *,
+    plugin_root: Path | None = None,
+) -> dict[str, str]:
+    """Return the canonical uppercase slot palette dict for one of the 3 V6 themes."""
+    theme = ctl_tokens.load_theme_dict(theme_id, plugin_root=plugin_root)
+    compiled = ctl_tokens.compile_tokens_dict(theme)
+    surfaces = compiled["surfaces"]
+    palette = dict(compiled["palette"])
+    palette.update(
+        {
+            "CANVAS_BG": surfaces["canvas_bg"],
+            "DARK_INK": surfaces["dark_ink"],
+            "SURFACE": surfaces["surface"],
+            "SURFACE_ELEVATED": surfaces["surface_elevated"],
+            "SURFACE_CODE": surfaces["surface_code"],
+            "BORDER": surfaces["border"],
+            "SCRIM": surfaces["scrim"],
+            "CARD_BG": surfaces["card_bg"],
+            "CARD_BG_ELEVATED": surfaces["card_bg_elevated"],
+            "CARD_BORDER": surfaces["card_border"],
+        }
+    )
+    return palette
+
+
+def default_visual_bible_palette(
+    theme_id: ThemeId = DEFAULT_THEME_ID,
+    *,
+    plugin_root: Path | None = None,
+) -> dict[str, str]:
+    """Return the semantic ``palette_hex`` dictionary for a ``BookVisualBible``."""
+    theme = ctl_tokens.load_theme_dict(theme_id, plugin_root=plugin_root)
+    surfaces = theme["surfaces"]
+    accents = theme["accents"]
+    return {
+        "canvas_bg": str(surfaces["canvas_bg"]),
+        "surface": str(surfaces["surface"]),
+        "surface_elevated": str(surfaces["surface_elevated"]),
+        "border": str(surfaces["border"]),
+        "text_primary": str(surfaces["text_primary"]),
+        "primary": str(accents["primary"]),
+        "secondary": str(accents["secondary"]),
+        "positive": str(accents["positive"]),
+        "warning_ink": str(accents["warning_ink"]),
+        "warning_fill": str(accents["warning_fill"]),
+        "negative": str(accents["negative"]),
+        "tertiary": str(accents["tertiary"]),
+    }
+
+
+def _default_style_lock_data() -> dict[str, Any]:
+    theme = ctl_tokens.load_theme_dict(DEFAULT_THEME_ID)
+    dna = theme["prompt_dna"]
+    return {
+        "immutable_prefix": str(dna["immutable_prefix"]),
+        "negative_constraints": list(dna["negative_constraints"]),
+        "human_rule": str(dna["human_rule"]),
+    }
+
+
+# ---------------------------------------------------------------------------
 # 10. Book Visual Bible Schema (`../visual_bible.json`)
 # ---------------------------------------------------------------------------
 
 
 class ReferencePlateRecord(StrictModel):
     plate_id: VisualBiblePlateId
-    path: str  # Relative to book_dir, e.g. "visual_bible/ref_world_isometric.png"
+    path: str  # Relative to book_dir, e.g. "visual_bible/ref_world_campus.png"
     sha256: Sha256Str
     role: str
     transparent_rgba: bool = False
     width_px: int = Field(..., ge=64)
     height_px: int = Field(..., ge=64)
 
+    @field_validator("plate_id", mode="before")
+    @classmethod
+    def _reject_removed_plate_id(cls, v: Any) -> Any:
+        ctl_tokens.check_not_removed_plate_id(v)
+        return v
+
 
 ReferencePlateEntry = ReferencePlateRecord
 
 
 class VisualBibleStyleLock(StrictModel):
-    immutable_prefix: str = (
-        "Sleek dark-obsidian isometric and minimalist editorial technical illustration "
-        "matching the exact lighting, matte dark-slate obsidian geometry (#06090F to #161B22), "
-        "crisp hairline rim highlights, and restrained glowing accents strictly limited to "
-        "cyan (#58C4DD), emerald (#83C167), amber (#FFFF00), coral (#FC6255), teal (#5CD0B3), "
-        "and purple (#9A72AC) from the attached Master Style Reference plates."
+    immutable_prefix: str = Field(
+        default_factory=lambda: str(_default_style_lock_data()["immutable_prefix"])
     )
     negative_constraints: list[str] = Field(
-        default_factory=lambda: [
-            "ABSOLUTELY ZERO text, letters, numbers, labels, captions, logos, UI words, or watermarks",
-            "NO photorealistic human faces, skin texture, or stock photography",
-            "NO bright white, cream, or light-grey backgrounds",
-            "NO cluttered cyberpunk neon glare, lens flares, or muddy rainbow gradients",
-            "NO glossy 3D plastic toys or cartoon outlines",
-        ]
+        default_factory=lambda: list(_default_style_lock_data()["negative_constraints"])
     )
-    human_rule: str = (
-        "Represent humans strictly as sleek geometric dark-slate silhouettes with subtle "
-        "cyan/emerald/coral rim-lit shoulder profiles and minimal faceted head geometry."
-    )
+    human_rule: str = Field(default_factory=lambda: str(_default_style_lock_data()["human_rule"]))
 
 
 class SilhouettePoseRecord(StrictModel):
-    """Individual tight-alpha-bbox pose cropped from the 6-pose silhouette sheet."""
+    """Individual tight-alpha-bbox pose cropped from the 6-pose cast sheet."""
 
     pose: SilhouettePoseName
     path: str  # "visual_bible/poses/pose_1_curious.png"
@@ -1443,7 +1808,7 @@ class WorldKitRecord(StrictModel):
     world_map_4k_sha256: Sha256Str | None = None
     world_map_preview_path: str | None = None  # "visual_bible/ref_world_map_preview_1080p.png"
     world_map_dimensions: tuple[int, int] | None = None
-    silhouette_sheet_path: str | None = None  # "visual_bible/silhouette_poses_rgba.png"
+    silhouette_sheet_path: str | None = None  # "visual_bible/cast_poses_rgba.png"
     silhouette_sheet_sha256: Sha256Str | None = None
     silhouette_poses: dict[SilhouettePoseName, SilhouettePoseRecord] = Field(default_factory=dict)
     districts: list[WorldDistrictRecord] = Field(default_factory=list)
@@ -1470,10 +1835,8 @@ class WorldKitRecord(StrictModel):
 class BookVisualBible(StrictModel):
     schema_version: Literal["1.0"] = "1.0"
     book_id: SlugStr
-    aesthetic_preset: AestheticPreset = "obsidian_isometric_minimal"
-    palette_hex: dict[str, HexColorStr] = Field(
-        default_factory=lambda: dict(OBSIDIAN_ISOMETRIC_DEFAULT_PALETTE)
-    )
+    aesthetic_preset: AestheticPreset = DEFAULT_THEME_ID
+    palette_hex: dict[str, HexColorStr] = Field(default_factory=default_visual_bible_palette)
     style_lock: VisualBibleStyleLock = Field(default_factory=VisualBibleStyleLock)
     reference_plates: dict[VisualBiblePlateId, ReferencePlateRecord]
     style_contact_sheet_path: str = "visual_bible/style_contact_sheet.png"
@@ -1484,15 +1847,26 @@ class BookVisualBible(StrictModel):
     visual_bible_sha256: Sha256Str
     # --- V5 Phase 2 Story World kit (optional; excluded from visual_bible_sha256) ---
     world_kit: WorldKitRecord | None = None
+    # --- V6 3-Theme Engine addition (optional canonical theme hash for surgical invalidation) ---
+    theme_sha256: Sha256Str | None = None
+
+    @field_validator("aesthetic_preset", mode="before")
+    @classmethod
+    def _reject_removed_obsidian_preset(cls, v: Any) -> Any:
+        ctl_tokens.check_not_removed_obsidian_theme(v, source="BookVisualBible.aesthetic_preset")
+        return v
+
+    @field_validator("reference_plates", mode="before")
+    @classmethod
+    def _reject_removed_plate_keys(cls, v: Any) -> Any:
+        if isinstance(v, Mapping):
+            for key in v:
+                ctl_tokens.check_not_removed_plate_id(key)
+        return v
 
     @model_validator(mode="after")
     def _validate_four_canonical_plates(self) -> BookVisualBible:
-        required = {
-            "ref_world_isometric",
-            "ref_metaphor_object",
-            "ref_human_silhouette",
-            "ref_backdrop_texture",
-        }
+        required = set(PLATE_ORDER)
         missing = sorted(required - set(self.reference_plates.keys()))
         if missing:
             raise ValueError(f"BookVisualBible missing required reference plates: {missing}")
@@ -1851,6 +2225,63 @@ def save_book_memory(memory: BookMemory, path: str | Path) -> Path:
     return save_json_atomic(target, validated)
 
 
+def compute_theme_sha256(theme: ThemeManifest | Mapping[str, Any]) -> str:
+    """Canonical ``sha256:<64hex>`` content hash over a ``ThemeManifest`` (excluding ``theme_sha256``)."""
+    data = theme.model_dump(mode="json") if isinstance(theme, BaseModel) else dict(theme)
+    payload = {k: v for k, v in data.items() if k != "theme_sha256"}
+    return canonical_sha256(payload)
+
+
+def load_theme_manifest(
+    path_or_theme_id: str | Path,
+    *,
+    plugin_root: Path | None = None,
+) -> ThemeManifest:
+    """Load and strictly validate a V6 ``ThemeManifest`` from a theme ID or JSON path."""
+    if isinstance(path_or_theme_id, str) and not path_or_theme_id.endswith(".json"):
+        raw_path = Path(path_or_theme_id)
+        if not raw_path.is_file():
+            data = ctl_tokens.load_theme_dict(path_or_theme_id, plugin_root=plugin_root)
+            manifest = ThemeManifest.model_validate(data)
+            if manifest.theme_sha256 is None:
+                manifest = manifest.model_copy(
+                    update={"theme_sha256": compute_theme_sha256(manifest)}
+                )
+            return manifest
+    target = Path(path_or_theme_id)
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if isinstance(raw, Mapping):
+        ctl_tokens.check_not_removed_obsidian_theme(
+            raw.get("theme_id"), source=f"{target} theme_id"
+        )
+    manifest = ThemeManifest.model_validate(raw)
+    if manifest.theme_sha256 is None:
+        manifest = manifest.model_copy(update={"theme_sha256": compute_theme_sha256(manifest)})
+    return manifest
+
+
+def resolve_theme_manifest(
+    workspace_or_book_dir: str | Path | None = None,
+    *,
+    explicit_theme: str | None = None,
+    plugin_root: Path | None = None,
+) -> ThemeManifest:
+    """Resolve and strictly validate the active V6 ``ThemeManifest`` for a workspace or theme ID.
+
+    Raises ``ObsidianThemeRemovedError`` immediately if any consulted source references
+    a permanently removed legacy preset or plate ID.
+    """
+    data = ctl_tokens.resolve_theme_dict(
+        workspace_or_book_dir,
+        explicit_theme=explicit_theme,
+        plugin_root=plugin_root,
+    )
+    manifest = ThemeManifest.model_validate(data)
+    if manifest.theme_sha256 is None:
+        manifest = manifest.model_copy(update={"theme_sha256": compute_theme_sha256(manifest)})
+    return manifest
+
+
 def compute_visual_bible_sha256(
     *,
     aesthetic_preset: str,
@@ -1858,26 +2289,33 @@ def compute_visual_bible_sha256(
     style_lock: VisualBibleStyleLock | Mapping[str, Any],
     reference_plates: Mapping[str, ReferencePlateRecord | Mapping[str, Any]],
     model_id: str = "gemini-nano-banana-3",
+    theme_sha256: str | None = None,
 ) -> str:
     """Canonical content hash of ``BookVisualBible`` (excludes timestamps & ``approved``)."""
+    ctl_tokens.check_not_removed_obsidian_theme(
+        aesthetic_preset, source="compute_visual_bible_sha256.aesthetic_preset"
+    )
+    for pid in reference_plates:
+        ctl_tokens.check_not_removed_plate_id(pid)
     plate_digests = {
         pid: (entry.sha256 if isinstance(entry, ReferencePlateRecord) else str(entry["sha256"]))
         for pid, entry in sorted(reference_plates.items())
     }
-    return canonical_sha256(
-        {
-            "schema": "visual_bible_v1",
-            "aesthetic_preset": aesthetic_preset,
-            "model_id": model_id,
-            "palette_hex": {k: palette_hex[k] for k in sorted(palette_hex)},
-            "style_lock": (
-                style_lock.model_dump(mode="json")
-                if isinstance(style_lock, BaseModel)
-                else dict(style_lock)
-            ),
-            "plate_sha256s": plate_digests,
-        }
-    )
+    payload: dict[str, Any] = {
+        "schema": "visual_bible_v1",
+        "aesthetic_preset": aesthetic_preset,
+        "model_id": model_id,
+        "palette_hex": {k: palette_hex[k] for k in sorted(palette_hex)},
+        "style_lock": (
+            style_lock.model_dump(mode="json")
+            if isinstance(style_lock, BaseModel)
+            else dict(style_lock)
+        ),
+        "plate_sha256s": plate_digests,
+    }
+    if theme_sha256:
+        payload["theme_sha256"] = theme_sha256
+    return canonical_sha256(payload)
 
 
 def compute_world_kit_sha256(
@@ -2116,6 +2554,7 @@ def compute_asset_spec_hash(
     tokens_sha256: str | None = None,
     vendor_sha256: str | None = None,
     data_ref_sha256: str | None = None,
+    theme_sha256: str | None = None,
 ) -> str:
     """Node N3c (`asset(s, a)`): canonical hash over asset spec, template, palette & fonts."""
     data = asset.model_dump(mode="json") if isinstance(asset, BaseModel) else dict(asset)
@@ -2147,6 +2586,8 @@ def compute_asset_spec_hash(
         payload["vendor_sha256"] = vendor_sha256
     if data_ref_sha256:
         payload["data_ref_sha256"] = data_ref_sha256
+    if theme_sha256:
+        payload["theme_sha256"] = theme_sha256
     return canonical_sha256(payload)
 
 
@@ -2169,7 +2610,7 @@ def compute_render_input_hash(
     fps: int = 30,
     resolution: tuple[int, int] = (1920, 1080),
     math_engine: str = "typst",
-    saturation_boost: float = 1.30,
+    saturation_boost: float = 1.00,
     quality: Literal["draft_480p15", "final_1080p30"] = "final_1080p30",
     enable_ambient_canvas: bool | None = None,
     enable_bloom: bool | None = None,
@@ -2181,6 +2622,7 @@ def compute_render_input_hash(
     data_payload_sha256: str | None = None,
     experiment_refs_sha256: str | None = None,
     book_lut_sha256: str | None = None,
+    theme_sha256: str | None = None,
 ) -> str:
     """Node N4 (`render(s)`): canonical hash over code, audio manifest, assets & render config."""
     if scene_engine is not None and scene_engine not in ("manim", "web"):
@@ -2233,6 +2675,8 @@ def compute_render_input_hash(
         payload["experiment_refs_sha256"] = experiment_refs_sha256
     if book_lut_sha256:
         payload["book_lut_sha256"] = book_lut_sha256
+    if theme_sha256:
+        payload["theme_sha256"] = theme_sha256
     return canonical_sha256(payload)
 
 
@@ -2247,6 +2691,7 @@ def compute_assembly_input_hash(
     sfx_events_hashes: Sequence[tuple[str, str | None]] | None = None,
     enable_sfx: bool | None = None,
     youtube_endscreen_s: float | None = None,
+    theme_sha256: str | None = None,
 ) -> str:
     """Node N5 (`assemble_final`/`assemble_draft`): canonical hash over scene MP4s, audio & music."""
     payload: dict[str, Any] = {
@@ -2263,6 +2708,8 @@ def compute_assembly_input_hash(
         payload["enable_sfx"] = bool(enable_sfx)
     if youtube_endscreen_s is not None and float(youtube_endscreen_s) > 0.0:
         payload["youtube_endscreen_s"] = round(float(youtube_endscreen_s), 3)
+    if theme_sha256:
+        payload["theme_sha256"] = theme_sha256
     return canonical_sha256(payload)
 
 
@@ -2659,6 +3106,8 @@ SCHEMA_REGISTRY: dict[str, type[StrictModel]] = {
     "experiment_artifact": ExperimentArtifact,
     "experiment_refs": ExperimentRefsManifest,
     "critic_audit_report": CriticAuditReport,
+    "theme_manifest": ThemeManifest,
+    "theme": ThemeManifest,
 }
 
 
@@ -2798,6 +3247,13 @@ def validate_artifact(
             "kind": kind,
             "path": str(target),
             "errors": formatted_errors,
+        }
+    except ObsidianThemeRemovedError as exc:
+        return 1, {
+            "valid": False,
+            "kind": kind,
+            "path": str(target),
+            "errors": [str(exc)],
         }
 
     report: dict[str, Any] = {

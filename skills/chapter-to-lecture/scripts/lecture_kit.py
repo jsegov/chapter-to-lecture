@@ -1,9 +1,11 @@
-"""TeX-free ManimCE v0.22.1 helper runtime for ``chapter-to-lecture`` scenes.
+"""TeX-free ManimCE v0.22.1 helper runtime for ``chapter-to-lecture`` scenes (V6 3-Theme Engine).
 
 Provides:
-  1. Canonical 3Blue1Brown ``_C`` / ``PALETTE`` constants, ``DARK_INK`` guard,
-     Obsidian Ambient Canvas resolvers, bundled static ``.ttf`` font registration,
-     ``ProseText``, ``MonoText``, and ``SafeTypstProse``.
+  1. Dynamic 3-theme hydration (``warm_chalkboard``, ``engineering_vellum``,
+     ``editorial_broadsheet``) via ``apply_theme()``, ``active_theme()``,
+     ``theme_tokens()``, live ``_C`` / ``PALETTE`` namespaces, ``DARK_INK_GUARD``
+     (``#010101``), themed ambient canvas resolvers, bundled static ``.ttf`` font
+     registration, ``ProseText``, ``MonoText``, and ``SafeTypstProse``.
   2. ``SafeZone`` geometry constants, ``fit_in_zone()`` legibility floor check,
      and ``StageManager`` (with ``_ctl_is_backdrop`` exemption).
   3. TeX-free wrappers covering all 10 hidden TeX classes in ManimCE v0.22.1:
@@ -13,15 +15,16 @@ Provides:
      ``SafeSampleSpace``, ``SafeTitle``, ``SafeBullets``, ``SafeLabeledDot``,
      and ``SafeGraph``.
   4. ``AnchorOverlayCard(ImageMobject)`` with exact 4-corner affine projection,
-     ``BICUBIC``-only resampling guard, ``card_group``, and ``swap_cards``.
+     ``BICUBIC``-only resampling guard, dual-mode ``multiply`` / ``chalk_key``
+     compositing, ``card_group``, and ``swap_cards``.
   5. Pure-Manim ``SafeIcon`` (96 bundled ISC Lucide ``VMobject`` stroke icons,
-     zero ``SVGMobject``), ``CinemaKit`` v2 dark-glass components (``StageGlow``,
+     zero ``SVGMobject``), theme-native ``CinemaKit`` components (``StageGlow``,
      ``GlassCard``, ``MetricStatCard``, ``CalloutBanner``, HUD-pinned
      ``HeaderBar``, ``EditorialFrame`` with multi-layer ``overlay_layer``,
      unboxed ``ParallaxDiorama``), and kinetic helpers (``Ease``, ``enter``,
      ``exit_mob``, ``stagger_enter``).
   6. ``AudioTimeline`` (with ``words[]`` syllable sync) and
-     ``LectureScene(MovingCameraScene)`` with Obsidian Ambient Canvas setup,
+     ``LectureScene(MovingCameraScene)`` with theme-native Ambient Canvas setup,
      frame-quantized sync (``actual_beat_offsets.json``), ``pin_to_hud``,
      ``swap_header``, ``hide_header``, ``load_editorial_frame``,
      ``load_diorama``, ``mount_video_slot`` (with ``FULL_BLEED`` &
@@ -40,6 +43,7 @@ import os
 import re
 import sys
 import textwrap
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,7 +52,6 @@ from typing import Any, Literal, Self
 import manimpango
 import numpy as np
 from manim import (
-    BLACK,
     DOWN,
     LEFT,
     ORIGIN,
@@ -103,6 +106,14 @@ from manim.constants import RESAMPLING_ALGORITHMS
 from PIL import Image
 
 try:
+    import ctl_tokens
+except ImportError:  # pragma: no cover - fallback when imported without scripts/ on sys.path
+    _scripts_dir = str(Path(__file__).resolve().parent)
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    import ctl_tokens
+
+try:
     from schemas import save_json_atomic
 except ImportError:
     from pathlib import Path as _Path
@@ -121,16 +132,14 @@ except ImportError:
 
 
 # ---------------------------------------------------------------------------
-# 1.1 Theme, Canonical _C Palette & Bundled Typography
+# 1.1 Dynamic V6 3-Theme Hydration, Live _C Palette & Bundled Typography
 # ---------------------------------------------------------------------------
 
-CANVAS_BG: str = "#000000"
-OBSIDIAN_DIM_BG: str = "#04060A"
-SCRIM_BG: str = "#05080E"
-CARD_BG: str = "#0D1117"
-CARD_BG_ELEVATED: str = "#161B22"
-CARD_BORDER: str = "#30363D"
+ObsidianThemeRemovedError = ctl_tokens.ObsidianThemeRemovedError
+
 DARK_INK: str = "#010101"
+DARK_INK_GUARD: str = "#010101"
+WHITE: str = "#FFFFFF"
 
 CTL_PLANES: tuple[str, ...] = ("backdrop", "diorama", "scrim", "content", "hud")
 
@@ -140,12 +149,8 @@ PARALLAX_SPATIAL_SHIFT: float = -0.14
 PARALLAX_SPATIAL_ZOOM: float = 0.08
 PARALLAX_HUD_SHIFT: float = -0.16
 
-AMBIENT_MOOD_FILES: dict[str, str] = {
-    "curiosity": "obsidian_curiosity.png",
-    "build": "obsidian_build.png",
-    "derivation": "obsidian_derivation.png",
-    "resolution": "obsidian_resolution.png",
-}
+AMBIENT_MOOD_NAMES: tuple[str, ...] = ("curiosity", "build", "derivation", "resolution")
+AMBIENT_MOOD_FILES: dict[str, str] = {}
 
 SFX_CUE_NAMES: frozenset[str] = frozenset(
     {
@@ -167,93 +172,87 @@ _SFX_IMPACT_CUES: frozenset[str] = frozenset(
 SFX_SWELL_LEAD_S: float = -0.08
 SFX_REFRACTORY_S: float = 0.450
 
-BLUE_C: str = "#58C4DD"
-YELLOW_C: str = "#FFFF00"
-TEAL_C: str = "#5CD0B3"
-GREEN_C: str = "#83C167"
-RED_C: str = "#FC6255"
-ORANGE_C: str = "#FF862F"
-GOLD_C: str = "#F0AC5F"
-PURPLE_C: str = "#9A72AC"
-PINK_C: str = "#D147BD"
-WHITE: str = "#FFFFFF"
-GREY_A: str = "#DDDDDD"
-GREY_B: str = "#BBBBBB"
-GREY_C: str = "#888888"
-GREY_D: str = "#444444"
-GREY_E: str = "#222222"
+# Dynamically hydrated module-level theme globals (initialized by apply_theme() below)
+_ACTIVE_THEME: dict[str, Any] = {}
+_ACTIVE_TOKENS: dict[str, Any] = {}
 
-PALETTE: dict[str, str] = {
-    "BLACK": CANVAS_BG,
-    "CANVAS_BG": CANVAS_BG,
-    "SCRIM_BG": SCRIM_BG,
-    "CARD_BG": CARD_BG,
-    "CARD_BG_ELEVATED": CARD_BG_ELEVATED,
-    "CARD_BORDER": CARD_BORDER,
-    "DARK_INK": DARK_INK,
-    "BLUE": BLUE_C,
-    "BLUE_A": "#C7E9F1",
-    "BLUE_B": "#9CDCEB",
-    "BLUE_C": BLUE_C,
-    "BLUE_D": "#29ABCA",
-    "BLUE_E": "#236B8E",
-    "YELLOW": YELLOW_C,
-    "YELLOW_A": "#FFF1B6",
-    "YELLOW_B": "#FFEA94",
-    "YELLOW_C": YELLOW_C,
-    "YELLOW_D": "#F4D345",
-    "YELLOW_E": "#E8C11C",
-    "TEAL": TEAL_C,
-    "TEAL_A": "#ACEAD7",
-    "TEAL_B": "#76DDC0",
-    "TEAL_C": TEAL_C,
-    "TEAL_D": "#55C1A7",
-    "TEAL_E": "#49A88F",
-    "GREEN": GREEN_C,
-    "GREEN_A": "#C9E2AE",
-    "GREEN_B": "#A6CF8C",
-    "GREEN_C": GREEN_C,
-    "GREEN_D": "#77B05D",
-    "GREEN_E": "#699C52",
-    "RED": RED_C,
-    "RED_A": "#F7A1A3",
-    "RED_B": "#FF8080",
-    "RED_C": RED_C,
-    "RED_D": "#E65A4C",
-    "RED_E": "#CF5044",
-    "ORANGE": ORANGE_C,
-    "GOLD": GOLD_C,
-    "GOLD_A": "#F7C797",
-    "GOLD_B": "#F9B775",
-    "GOLD_C": GOLD_C,
-    "GOLD_D": "#E1A158",
-    "GOLD_E": "#C78D46",
-    "PURPLE": PURPLE_C,
-    "PURPLE_A": "#CAA3E8",
-    "PURPLE_B": "#B189C6",
-    "PURPLE_C": PURPLE_C,
-    "PURPLE_D": "#715582",
-    "PURPLE_E": "#644172",
-    "PINK": PINK_C,
-    "WHITE": WHITE,
-    "GREY_A": GREY_A,
-    "GREY_B": GREY_B,
-    "GREY_C": GREY_C,
-    "GREY_D": GREY_D,
-    "GREY_E": GREY_E,
-}
+CANVAS_BG: str = "#19231F"
+CANVAS_CENTER: str = "#202D28"
+CANVAS_EDGE: str = "#121A17"
+SURFACE_BG: str = "#202D28"
+SURFACE_ELEVATED: str = "#25342E"
+SURFACE_CODE: str = "#131B18"
+SCRIM_BG: str = "#111815"
+DIM_SCRIM_BG: str = "#111815"
+CARD_BG: str = "#202D28"
+CARD_BG_ELEVATED: str = "#25342E"
+CARD_BORDER: str = "#465C52"
+BORDER_SOFT: str = "#34463E"
+TEXT_PRIMARY: str = "#F2EDE2"
+TEXT_MUTED: str = "#BCC2B7"
+TEXT_ON_ACCENT: str = "#19231F"
+CODE_INK: str = "#F0EBE0"
+INK: str = "#F2EDE2"
+
+BLUE_C: str = "#93D2EC"
+YELLOW_C: str = "#F2CF6D"
+TEAL_C: str = "#7AD8C5"
+GREEN_C: str = "#8DD4A0"
+RED_C: str = "#FAA99B"
+ORANGE_C: str = "#F5B878"
+GOLD_C: str = "#F2CF6D"
+PURPLE_C: str = "#CBB3EB"
+PINK_C: str = "#EFA9CE"
+PRIMARY_C: str = "#93D2EC"
+SECONDARY_C: str = "#7AD8C5"
+POSITIVE_C: str = "#8DD4A0"
+WARNING_C: str = "#F2CF6D"
+WARNING_FILL_C: str = "#F2CF6D"
+NEGATIVE_C: str = "#FAA99B"
+TERTIARY_C: str = "#CBB3EB"
+GREY_A: str = "#E2DED3"
+GREY_B: str = "#BCC2B7"
+GREY_C: str = "#85938B"
+GREY_D: str = "#465C52"
+GREY_E: str = "#202D28"
+
+PALETTE: dict[str, str] = {}
 
 
 class _C:
-    """Ergonomic 3b1b color namespace matching ``rules/AGENTS.md``."""
+    """Live theme-hydrated semantic & slot color namespace updated in-place by ``apply_theme()``."""
 
     BLACK = CANVAS_BG
     CANVAS_BG = CANVAS_BG
+    CANVAS_CENTER = CANVAS_CENTER
+    CANVAS_EDGE = CANVAS_EDGE
+    SURFACE = SURFACE_BG
+    SURFACE_ELEVATED = SURFACE_ELEVATED
+    SURFACE_CODE = SURFACE_CODE
     SCRIM_BG = SCRIM_BG
+    SCRIM = SCRIM_BG
     CARD_BG = CARD_BG
     CARD_BG_ELEVATED = CARD_BG_ELEVATED
     CARD_BORDER = CARD_BORDER
+    BORDER = CARD_BORDER
+    BORDER_SOFT = BORDER_SOFT
     DARK_INK = DARK_INK
+    DARK_INK_GUARD = DARK_INK_GUARD
+    INK = TEXT_PRIMARY
+    TEXT = TEXT_PRIMARY
+    TEXT_PRIMARY = TEXT_PRIMARY
+    MUTED = TEXT_MUTED
+    TEXT_MUTED = TEXT_MUTED
+    TEXT_ON_ACCENT = TEXT_ON_ACCENT
+    CODE_INK = CODE_INK
+    PRIMARY = PRIMARY_C
+    SECONDARY = SECONDARY_C
+    POSITIVE = POSITIVE_C
+    WARNING = WARNING_C
+    WARNING_INK = WARNING_C
+    WARNING_FILL = WARNING_FILL_C
+    NEGATIVE = NEGATIVE_C
+    TERTIARY = TERTIARY_C
     BLUE = BLUE_C
     YELLOW = YELLOW_C
     TEAL = TEAL_C
@@ -270,6 +269,222 @@ class _C:
     GREY_D = GREY_D
     GREY_E = GREY_E
 
+
+def _blend_hex(hex_a: str, hex_b: str, weight_b: float) -> str:
+    ra, ga, ba = ctl_tokens.hex_to_rgb(hex_a)
+    rb, gb, bb = ctl_tokens.hex_to_rgb(hex_b)
+    w = max(0.0, min(1.0, float(weight_b)))
+    r = round(ra * (1.0 - w) + rb * w)
+    g = round(ga * (1.0 - w) + gb * w)
+    b = round(ba * (1.0 - w) + bb * w)
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def resolve_ambient_backdrop_filename(
+    theme_id: str | None = None,
+    mood: str = "curiosity",
+) -> str:
+    """Return canonical ``<theme_id>_<mood>.png`` filename for a V6 theme & mood."""
+    tid = theme_id or str(_ACTIVE_THEME.get("theme_id") or ctl_tokens.DEFAULT_THEME_ID)
+    ctl_tokens.check_not_removed_obsidian_theme(tid, source="theme_id")
+    if tid not in ctl_tokens.VALID_THEME_IDS:
+        raise ValueError(
+            f"Unsupported theme_id {tid!r}; expected one of {ctl_tokens.VALID_THEME_IDS}"
+        )
+    mood_key = mood.strip().lower()
+    if mood_key not in AMBIENT_MOOD_NAMES:
+        raise ValueError(f"Unsupported mood {mood!r}; expected one of {AMBIENT_MOOD_NAMES}")
+    return f"{tid}_{mood_key}.png"
+
+
+def active_theme() -> dict[str, Any]:
+    """Return a copy of the currently active V6 ``ThemeManifest`` dictionary."""
+    if not _ACTIVE_THEME:
+        apply_theme(os.environ.get("CTL_THEME") or ctl_tokens.DEFAULT_THEME_ID)
+    return copy.deepcopy(_ACTIVE_THEME)
+
+
+def theme_tokens() -> dict[str, Any]:
+    """Return a copy of the compiled v2.0 ``ctl_tokens`` dictionary for the active V6 theme."""
+    if not _ACTIVE_TOKENS:
+        apply_theme(os.environ.get("CTL_THEME") or ctl_tokens.DEFAULT_THEME_ID)
+    return copy.deepcopy(_ACTIVE_TOKENS)
+
+
+def apply_theme(
+    theme_or_id: str | Mapping[str, Any] | None = None,
+    *,
+    workspace: str | Path | None = None,
+) -> dict[str, Any]:
+    """Hydrate module globals, ``_C``, ``PALETTE``, ``AMBIENT_MOOD_FILES`` & ``config.background_color``."""
+    global _ACTIVE_THEME, _ACTIVE_TOKENS
+    global CANVAS_BG, CANVAS_CENTER, CANVAS_EDGE, SURFACE_BG, SURFACE_ELEVATED, SURFACE_CODE
+    global SCRIM_BG, DIM_SCRIM_BG, CARD_BG, CARD_BG_ELEVATED, CARD_BORDER, BORDER_SOFT
+    global TEXT_PRIMARY, TEXT_MUTED, TEXT_ON_ACCENT, CODE_INK, INK
+    global BLUE_C, YELLOW_C, TEAL_C, GREEN_C, RED_C, ORANGE_C, GOLD_C, PURPLE_C, PINK_C
+    global PRIMARY_C, SECONDARY_C, POSITIVE_C, WARNING_C, WARNING_FILL_C, NEGATIVE_C, TERTIARY_C
+    global GREY_A, GREY_B, GREY_C, GREY_D, GREY_E
+
+    if isinstance(theme_or_id, Mapping):
+        ctl_tokens.check_not_removed_obsidian_theme(
+            theme_or_id.get("theme_id"),
+            source="apply_theme",
+        )
+        theme_dict = copy.deepcopy(dict(theme_or_id))
+    else:
+        explicit = (
+            theme_or_id.strip() if isinstance(theme_or_id, str) and theme_or_id.strip() else None
+        )
+        theme_dict = ctl_tokens.resolve_theme_dict(workspace, explicit_theme=explicit)
+
+    compiled = ctl_tokens.compile_tokens_dict(theme_dict)
+    _ACTIVE_THEME = theme_dict
+    _ACTIVE_TOKENS = compiled
+
+    surf = compiled["surfaces"]
+    acc = compiled["accents"]
+    pal = compiled["palette"]
+    tid = str(compiled["theme_id"])
+    polarity = str(compiled["polarity"])
+
+    CANVAS_BG = str(surf["canvas_bg"])
+    CANVAS_CENTER = str(surf["canvas_center"])
+    CANVAS_EDGE = str(surf["canvas_edge"])
+    SURFACE_BG = str(surf["surface"])
+    SURFACE_ELEVATED = str(surf["surface_elevated"])
+    SURFACE_CODE = str(surf["surface_code"])
+    SCRIM_BG = str(surf["scrim"])
+    DIM_SCRIM_BG = SCRIM_BG
+    CARD_BG = str(surf["card_bg"])
+    CARD_BG_ELEVATED = str(surf["card_bg_elevated"])
+    CARD_BORDER = str(surf["card_border"])
+    BORDER_SOFT = str(surf["border_soft"])
+    TEXT_PRIMARY = str(surf["text_primary"])
+    TEXT_MUTED = str(surf["text_muted"])
+    TEXT_ON_ACCENT = str(surf["text_on_accent"])
+    CODE_INK = str(surf["code_ink"])
+    INK = TEXT_PRIMARY
+
+    PRIMARY_C = str(acc["primary"])
+    SECONDARY_C = str(acc["secondary"])
+    POSITIVE_C = str(acc["positive"])
+    WARNING_C = str(acc["warning_ink"])
+    WARNING_FILL_C = str(acc["warning_fill"])
+    NEGATIVE_C = str(acc["negative"])
+    TERTIARY_C = str(acc["tertiary"])
+
+    BLUE_C = PRIMARY_C
+    YELLOW_C = WARNING_C
+    TEAL_C = SECONDARY_C
+    GREEN_C = POSITIVE_C
+    RED_C = NEGATIVE_C
+    ORANGE_C = str(acc["orange"])
+    GOLD_C = WARNING_FILL_C
+    PURPLE_C = TERTIARY_C
+    PINK_C = str(acc["pink"])
+
+    GREY_A = str(pal["GREY_A"])
+    GREY_B = str(pal["GREY_B"])
+    GREY_C = str(pal["GREY_C"])
+    GREY_D = str(pal["GREY_D"])
+    GREY_E = str(pal["GREY_E"])
+
+    # Update _C class attributes in place so existing `from lecture_kit import _C` sees live colors
+    _C.BLACK = CANVAS_BG
+    _C.CANVAS_BG = CANVAS_BG
+    _C.CANVAS_CENTER = CANVAS_CENTER
+    _C.CANVAS_EDGE = CANVAS_EDGE
+    _C.SURFACE = SURFACE_BG
+    _C.SURFACE_ELEVATED = SURFACE_ELEVATED
+    _C.SURFACE_CODE = SURFACE_CODE
+    _C.SCRIM_BG = SCRIM_BG
+    _C.SCRIM = SCRIM_BG
+    _C.CARD_BG = CARD_BG
+    _C.CARD_BG_ELEVATED = CARD_BG_ELEVATED
+    _C.CARD_BORDER = CARD_BORDER
+    _C.BORDER = CARD_BORDER
+    _C.BORDER_SOFT = BORDER_SOFT
+    _C.DARK_INK = DARK_INK
+    _C.DARK_INK_GUARD = DARK_INK_GUARD
+    _C.INK = TEXT_PRIMARY
+    _C.TEXT = TEXT_PRIMARY
+    _C.TEXT_PRIMARY = TEXT_PRIMARY
+    _C.MUTED = TEXT_MUTED
+    _C.TEXT_MUTED = TEXT_MUTED
+    _C.TEXT_ON_ACCENT = TEXT_ON_ACCENT
+    _C.CODE_INK = CODE_INK
+    _C.PRIMARY = PRIMARY_C
+    _C.SECONDARY = SECONDARY_C
+    _C.POSITIVE = POSITIVE_C
+    _C.WARNING = WARNING_C
+    _C.WARNING_INK = WARNING_C
+    _C.WARNING_FILL = WARNING_FILL_C
+    _C.NEGATIVE = NEGATIVE_C
+    _C.TERTIARY = TERTIARY_C
+    _C.BLUE = BLUE_C
+    _C.YELLOW = YELLOW_C
+    _C.TEAL = TEAL_C
+    _C.GREEN = GREEN_C
+    _C.RED = RED_C
+    _C.ORANGE = ORANGE_C
+    _C.GOLD = GOLD_C
+    _C.PURPLE = PURPLE_C
+    _C.PINK = PINK_C
+    _C.WHITE = WHITE
+    _C.GREY_A = GREY_A
+    _C.GREY_B = GREY_B
+    _C.GREY_C = GREY_C
+    _C.GREY_D = GREY_D
+    _C.GREY_E = GREY_E
+
+    # Compute theme-coherent tint/shade ramps dynamically from active theme accents
+    light_pole = TEXT_PRIMARY if polarity == "dark_matte" else CANVAS_BG
+    dark_pole = CANVAS_BG if polarity == "dark_matte" else TEXT_PRIMARY
+    ramps: dict[str, str] = {}
+    for slot_name, base_hex in (
+        ("BLUE", BLUE_C),
+        ("YELLOW", YELLOW_C),
+        ("TEAL", TEAL_C),
+        ("GREEN", GREEN_C),
+        ("RED", RED_C),
+        ("GOLD", GOLD_C),
+        ("PURPLE", PURPLE_C),
+    ):
+        ramps[f"{slot_name}_A"] = _blend_hex(base_hex, light_pole, 0.42)
+        ramps[f"{slot_name}_B"] = _blend_hex(base_hex, light_pole, 0.22)
+        ramps[f"{slot_name}_C"] = base_hex
+        ramps[f"{slot_name}_D"] = _blend_hex(base_hex, dark_pole, 0.22)
+        ramps[f"{slot_name}_E"] = _blend_hex(base_hex, dark_pole, 0.42)
+
+    PALETTE.clear()
+    PALETTE.update(pal)
+    PALETTE.update(ramps)
+    PALETTE.update(
+        {
+            "BLACK": CANVAS_BG,
+            "CANVAS_BG": CANVAS_BG,
+            "SURFACE": SURFACE_BG,
+            "SURFACE_ELEVATED": SURFACE_ELEVATED,
+            "SURFACE_CODE": SURFACE_CODE,
+            "SCRIM_BG": SCRIM_BG,
+            "CARD_BG": CARD_BG,
+            "CARD_BG_ELEVATED": CARD_BG_ELEVATED,
+            "CARD_BORDER": CARD_BORDER,
+            "DARK_INK": DARK_INK,
+            "DARK_INK_GUARD": DARK_INK_GUARD,
+        }
+    )
+
+    AMBIENT_MOOD_FILES.clear()
+    for mood_key in AMBIENT_MOOD_NAMES:
+        AMBIENT_MOOD_FILES[mood_key] = f"{tid}_{mood_key}.png"
+
+    config.background_color = CANVAS_BG
+    return copy.deepcopy(_ACTIVE_THEME)
+
+
+# Import-time hydration (defaults to warm_chalkboard #19231F or CTL_THEME env var)
+apply_theme(os.environ.get("CTL_THEME") or ctl_tokens.DEFAULT_THEME_ID)
 
 _FONTS_REGISTERED: bool = False
 _PURE_BLACK_TYPST_RE = re.compile(
@@ -290,7 +505,7 @@ def resolve_assets_root() -> Path:
 
 
 def resolve_backgrounds_dir() -> Path:
-    """Resolve bundled ``assets/backgrounds`` directory for Obsidian Ambient Canvases."""
+    """Resolve bundled ``assets/backgrounds`` directory for themed V6 Ambient Canvases."""
     return resolve_assets_root() / "backgrounds"
 
 
@@ -319,6 +534,30 @@ def register_bundled_fonts() -> list[str]:
     return registered
 
 
+def _resolve_pango_font(preferred: str, fallback: str = "sans-serif") -> str:
+    register_bundled_fonts()
+    avail = manimpango.list_fonts()
+    if preferred in avail:
+        return preferred
+    return fallback
+
+
+def _active_display_font() -> str:
+    typo = _ACTIVE_THEME.get("typography") or {}
+    return str(typo.get("display_serif") or "Source Serif 4")
+
+
+def _active_body_font() -> str:
+    typo = _ACTIVE_THEME.get("typography") or {}
+    return str(typo.get("body_sans") or "Inter")
+
+
+def _active_mono_font() -> str:
+    typo = _ACTIVE_THEME.get("typography") or {}
+    preferred = str(typo.get("mono") or "JetBrains Mono NL")
+    return _resolve_pango_font(preferred, fallback="monospace")
+
+
 def load_symbol_palette(storyboard_or_path: str | Path | dict[str, Any]) -> dict[str, str]:
     """Extract ``{symbol: hex}`` mapping from a ``director_storyboard.json`` dict or path."""
     if isinstance(storyboard_or_path, dict):
@@ -337,7 +576,9 @@ def load_symbol_palette(storyboard_or_path: str | Path | dict[str, Any]) -> dict
 
 
 def _sanitize_typst_color(color: str) -> str:
-    return DARK_INK if str(color).strip().lower() in ("#000000", "#000", "black") else str(color)
+    return (
+        DARK_INK_GUARD if str(color).strip().lower() in ("#000000", "#000", "black") else str(color)
+    )
 
 
 def _guard_typst_dark_ink(source: str) -> str:
@@ -346,69 +587,78 @@ def _guard_typst_dark_ink(source: str) -> str:
     def _repl(match: re.Match[str]) -> str:
         tok = match.group(0)
         if tok.lower().startswith("fill"):
-            return f'fill: rgb("{DARK_INK}")'
-        return f'rgb("{DARK_INK}")'
+            return f'fill: rgb("{DARK_INK_GUARD}")'
+        return f'rgb("{DARK_INK_GUARD}")'
 
     return _PURE_BLACK_TYPST_RE.sub(_repl, source)
 
 
 class _CMUText(Text):
-    """Internal ``Text`` subclass pinned to bundled ``CMU Serif`` for ``DecimalNumber``."""
+    """Internal ``Text`` subclass inheriting active V6 theme ink and display font for numeric ticks."""
 
-    def __init__(self, text: str, font: str = "CMU Serif", **kwargs: Any) -> None:
+    def __init__(self, text: str, font: str | None = None, **kwargs: Any) -> None:
         register_bundled_fonts()
         kwargs.setdefault("disable_ligatures", False)
-        super().__init__(str(text), font=font, **kwargs)
+        kwargs.setdefault("color", _C.INK)
+        resolved_font = font or _active_display_font()
+        super().__init__(str(text), font=resolved_font, **kwargs)
 
 
 def ProseText(
     text: str,
     font_size: float = 34,
-    color: str = WHITE,
-    font: str = "CMU Serif",
+    color: str | None = None,
+    font: str | None = None,
     backstroke: bool = False,
     backstroke_width: float = 4.0,
     **kwargs: Any,
 ) -> Text:
-    """Construct Manim ``Text`` with bundled ``CMU Serif`` (or ``Inter``) and optional halo."""
+    """Construct Manim ``Text`` with active V6 theme typography, ink, and canvas-matched halo."""
     register_bundled_fonts()
     kwargs.setdefault("disable_ligatures", False)
-    mob = Text(str(text), font_size=font_size, color=color, font=font, **kwargs)
+    resolved_color = color if color is not None else _C.INK
+    resolved_font = font if font is not None else _active_display_font()
+    mob = Text(str(text), font_size=font_size, color=resolved_color, font=resolved_font, **kwargs)
     if backstroke:
-        mob.set_background_stroke(BLACK, width=backstroke_width)
+        mob.set_background_stroke(color=_C.CANVAS_BG, width=backstroke_width)
     return mob
 
 
 def MonoText(
     text: str,
     font_size: float = 26,
-    color: str = WHITE,
+    color: str | None = None,
+    font: str | None = None,
     **kwargs: Any,
 ) -> Text:
-    """Construct Manim ``Text`` with bundled ``JetBrains Mono NL`` (no-ligatures)."""
+    """Construct Manim ``Text`` with active V6 theme monospace (``JetBrains Mono NL`` / ``IBM Plex Mono``)."""
     register_bundled_fonts()
     kwargs.setdefault("disable_ligatures", False)
-    avail = manimpango.list_fonts()
-    font_name = "JetBrains Mono NL" if "JetBrains Mono NL" in avail else "monospace"
-    return Text(str(text), font_size=font_size, color=color, font=font_name, **kwargs)
+    resolved_color = color if color is not None else _C.INK
+    resolved_font = (
+        _resolve_pango_font(font, fallback="monospace") if font is not None else _active_mono_font()
+    )
+    return Text(str(text), font_size=font_size, color=resolved_color, font=resolved_font, **kwargs)
 
 
 def SafeTypstProse(
     markup: str,
     width_pt: float = 360.0,
     font_size_pt: float = 14.0,
-    color: str = WHITE,
-    font: str = "CMU Serif",
+    color: str | None = None,
+    font: str | None = None,
     **kwargs: Any,
 ) -> Typst:
-    """Render short wrapped Typst callouts/pills with bundled fonts and ``DARK_INK`` auto-guard."""
+    """Render short wrapped Typst callouts/pills with bundled fonts and ``DARK_INK_GUARD`` auto-guard."""
     register_bundled_fonts()
-    safe_color = _sanitize_typst_color(color)
+    resolved_color = color if color is not None else _C.INK
+    resolved_font = font if font is not None else _active_display_font()
+    safe_color = _sanitize_typst_color(resolved_color)
     safe_markup = _guard_typst_dark_ink(markup)
     fonts_dir = resolve_fonts_dir()
     typst_code = (
         f"#set page(width: {width_pt}pt, height: auto, margin: 0pt, fill: none)\n"
-        f'#set text(font: "{font}", size: {font_size_pt}pt, fill: rgb("{safe_color}"))\n'
+        f'#set text(font: "{resolved_font}", size: {font_size_pt}pt, fill: rgb("{safe_color}"))\n'
         f"{safe_markup}"
     )
     font_paths = kwargs.pop("font_paths", [str(fonts_dir)] if fonts_dir.is_dir() else None)
@@ -706,10 +956,11 @@ class StageManager:
         self,
         *keep: str | Mobject,
         scrim_opacity: float = 0.52,
-        scrim_color: str = SCRIM_BG,
+        scrim_color: str | None = None,
         run_time: float = 0.45,
     ) -> AnimationGroup:
         """Insert a ``_ctl_plane='scrim'`` dimming backdrop behind ``keep`` targets without wiping them."""
+        resolved_scrim = scrim_color if scrim_color is not None else _C.SCRIM_BG
         keep_mobs: list[Mobject] = []
         for target in keep:
             if isinstance(target, str):
@@ -732,7 +983,7 @@ class StageManager:
             scrim = Rectangle(
                 width=FULL_BLEED.width * 1.5,
                 height=FULL_BLEED.height * 1.5,
-                fill_color=scrim_color,
+                fill_color=resolved_scrim,
                 fill_opacity=0.0,
                 stroke_width=0.0,
             ).move_to(cam_c)
@@ -744,7 +995,7 @@ class StageManager:
             self._rack_focus_scrim = scrim
             introducer = True
         else:
-            scrim.set_fill(color=scrim_color)
+            scrim.set_fill(color=resolved_scrim)
             scrim.move_to(cam_c)
             scrim.set_z_index(scrim_z)
 
@@ -795,18 +1046,19 @@ class StageManager:
     def badge(
         self,
         text: str,
-        color: str = YELLOW_C,
+        color: str | None = None,
         corner: np.ndarray = UR,
     ) -> VGroup:
-        """Render a compact dark pill badge pinned inside ``TOP_HEADER``."""
-        lbl = ProseText(text, font_size=22, color=color, font="Inter")
+        """Render a compact themed pill badge pinned inside ``TOP_HEADER``."""
+        resolved_color = color if color is not None else _C.WARNING
+        lbl = ProseText(text, font_size=22, color=resolved_color, font=_active_body_font())
         pill = RoundedRectangle(
             width=lbl.width + 0.36,
             height=max(0.42, lbl.height + 0.18),
-            corner_radius=0.12,
-            fill_color=CARD_BG_ELEVATED,
-            fill_opacity=0.92,
-            stroke_color=color,
+            corner_radius=0.06,
+            fill_color=_C.CARD_BG_ELEVATED,
+            fill_opacity=0.95,
+            stroke_color=resolved_color,
             stroke_width=2.0,
         )
         lbl.move_to(pill.get_center())
@@ -940,27 +1192,28 @@ def Formula(
     engine: str | None = None,
     font_size: float = 44,
     backstroke: bool = False,
-    color: str = WHITE,
+    color: str | None = None,
     **kwargs: Any,
 ) -> MathTypst | MathTex:
     """TeX-free math expression via ``tex2typst`` + ``MathTypst`` (opt-in ``engine='latex'``)."""
     register_bundled_fonts()
+    resolved_color = color if color is not None else _C.INK
     chosen = (engine or os.environ.get("CTL_MATH_ENGINE", "typst")).strip().lower()
     if chosen == "latex":
         mob: MathTypst | MathTex = MathTex(
             _strip_group_delimiters_for_latex(expr),
             font_size=font_size,
-            color=color,
+            color=resolved_color,
             **kwargs,
         )
         mob._formula_engine = "latex"
         mob._raw_expr = expr
         if backstroke:
-            mob.set_background_stroke(BLACK, width=4.0)
+            mob.set_background_stroke(color=_C.CANVAS_BG, width=4.0)
         return mob
 
     typst_expr = translate_formula_to_typst(expr)
-    safe_color = _sanitize_typst_color(color)
+    safe_color = _sanitize_typst_color(resolved_color)
     fonts_dir = resolve_fonts_dir()
     font_paths = kwargs.pop("font_paths", [str(fonts_dir)] if fonts_dir.is_dir() else None)
     try:
@@ -980,7 +1233,7 @@ def Formula(
         for key, hex_val in color_map.items():
             mob.select(key).set_color(_sanitize_typst_color(hex_val))
     if backstroke:
-        mob.set_background_stroke(BLACK, width=4.0)
+        mob.set_background_stroke(color=_C.CANVAS_BG, width=4.0)
     mob._formula_engine = "typst"
     mob._raw_expr = expr
     mob._typst_source = typst_expr
@@ -1080,10 +1333,11 @@ class SafeDecimal(VGroup):
         num_decimal_places: int = 2,
         unit: str | None = None,
         font_size: float = 36,
-        color: str = WHITE,
+        color: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__()
+        resolved_color = color if color is not None else _C.INK
         kwargs.pop("mob_class", None)
         kwargs.pop("unit", None)
         self.decimal = DecimalNumber(
@@ -1091,13 +1345,13 @@ class SafeDecimal(VGroup):
             num_decimal_places=num_decimal_places,
             mob_class=_CMUText,
             font_size=font_size,
-            color=color,
+            color=resolved_color,
             **kwargs,
         )
         self.add(self.decimal)
         self.unit_mob: Text | None = None
         if unit:
-            self.unit_mob = ProseText(unit, font_size=font_size * 0.85, color=color)
+            self.unit_mob = ProseText(unit, font_size=font_size * 0.85, color=resolved_color)
             self.unit_mob.next_to(self.decimal, RIGHT, buff=0.06)
             self.add(self.unit_mob)
 
@@ -1119,7 +1373,7 @@ def SafeInteger(
     number: float = 0,
     unit: str | None = None,
     font_size: float = 36,
-    color: str = WHITE,
+    color: str | None = None,
     **kwargs: Any,
 ) -> SafeDecimal:
     """TeX-free ``Integer`` wrapper delegating to ``SafeDecimal(..., num_decimal_places=0)``."""
@@ -1129,7 +1383,7 @@ def SafeInteger(
         num_decimal_places=0,
         unit=unit,
         font_size=font_size,
-        color=color,
+        color=color if color is not None else _C.INK,
         **kwargs,
     )
 
@@ -1143,7 +1397,7 @@ class SafeNumberLine(NumberLine):
         length: float = 10.0,
         include_numbers: bool = True,
         font_size: float = 28,
-        color: str = GREY_B,
+        color: str | None = None,
         stroke_width: float = 2.5,
         **kwargs: Any,
     ) -> None:
@@ -1154,7 +1408,7 @@ class SafeNumberLine(NumberLine):
             length=length,
             include_numbers=include_numbers,
             font_size=font_size,
-            color=color,
+            color=color if color is not None else _C.MUTED,
             stroke_width=stroke_width,
             **kwargs,
         )
@@ -1197,7 +1451,7 @@ class SafeNumberLine(NumberLine):
         ).move_to((p_a + p_b) / 2.0)
         group = VGroup(band)
         if label:
-            lbl = ProseText(label, font_size=20, color=color, font="Inter")
+            lbl = ProseText(label, font_size=20, color=color, font=_active_body_font())
             lbl.next_to(band, UP, buff=0.10)
             group.add(lbl)
         self.add(group)
@@ -1219,7 +1473,7 @@ class SafeAxes(Axes):
         register_bundled_fonts()
         axis_cfg = dict(kwargs.pop("axis_config", None) or {})
         axis_cfg.setdefault("label_constructor", _CMUText)
-        axis_cfg.setdefault("color", GREY_B)
+        axis_cfg.setdefault("color", _C.MUTED)
         x_cfg = dict(kwargs.pop("x_axis_config", None) or {})
         x_cfg.setdefault("label_constructor", _CMUText)
         y_cfg = dict(kwargs.pop("y_axis_config", None) or {})
@@ -1238,14 +1492,15 @@ class SafeAxes(Axes):
 
     @staticmethod
     def _make_label(
-        label: float | str | Mobject, *, is_math: bool = False, color: str = WHITE
+        label: float | str | Mobject, *, is_math: bool = False, color: str | None = None
     ) -> Mobject:
         if isinstance(label, Mobject):
             return label
+        resolved_color = color if color is not None else _C.INK
         text = str(label)
         if is_math or _needs_tex2typst(text):
-            return Formula(text, font_size=30, color=color)
-        return ProseText(text, font_size=26, color=color)
+            return Formula(text, font_size=30, color=resolved_color)
+        return ProseText(text, font_size=26, color=resolved_color)
 
     def get_x_axis_label(
         self,
@@ -1305,7 +1560,7 @@ class SafeAxes(Axes):
         **kwargs: Any,
     ) -> VGroup:
         mob = (
-            self._make_label(label, color=str(label_color or WHITE)) if label is not None else None
+            self._make_label(label, color=str(label_color or _C.INK)) if label is not None else None
         )
         return super().get_T_label(x_val, graph, label=mob, label_color=label_color, **kwargs)
 
@@ -1319,25 +1574,27 @@ class SafeVariable(VGroup):
         label: str | Mobject,
         num_decimal_places: int = 2,
         is_math: bool = True,
-        color: str = YELLOW_C,
-        label_color: str = WHITE,
+        color: str | None = None,
+        label_color: str | None = None,
         font_size: float = 36,
         **kwargs: Any,
     ) -> None:
         super().__init__()
+        resolved_color = color if color is not None else _C.WARNING
+        resolved_label_color = label_color if label_color is not None else _C.INK
         self.tracker = ValueTracker(float(var))
         if isinstance(label, Mobject):
             self.label: Mobject = label
         elif is_math:
-            self.label = Formula(label, font_size=font_size, color=label_color)
+            self.label = Formula(label, font_size=font_size, color=resolved_label_color)
         else:
-            self.label = ProseText(label, font_size=font_size * 0.85, color=label_color)
-        self.equals = ProseText("=", font_size=font_size * 0.85, color=label_color)
+            self.label = ProseText(label, font_size=font_size * 0.85, color=resolved_label_color)
+        self.equals = ProseText("=", font_size=font_size * 0.85, color=resolved_label_color)
         self.value = SafeDecimal(
             var,
             num_decimal_places=num_decimal_places,
             font_size=font_size,
-            color=color,
+            color=resolved_color,
             **kwargs,
         )
         self.add(self.label, self.equals, self.value)
@@ -1353,12 +1610,14 @@ class SafeMatrix(VGroup):
         entries: Sequence[Sequence[Any]],
         h_buff: float = 1.0,
         v_buff: float = 0.7,
-        bracket_color: str = GREY_A,
+        bracket_color: str | None = None,
         is_math: bool = False,
         font_size: float = 32,
-        color: str = WHITE,
+        color: str | None = None,
     ) -> None:
         super().__init__()
+        resolved_bracket = bracket_color if bracket_color is not None else _C.MUTED
+        resolved_color = color if color is not None else _C.INK
         self._rows: list[list[Mobject]] = []
         n_rows = len(entries)
         n_cols = max((len(r) for r in entries), default=0)
@@ -1369,9 +1628,9 @@ class SafeMatrix(VGroup):
                 if isinstance(val, Mobject):
                     cell = val
                 elif is_math:
-                    cell = Formula(str(val), font_size=font_size, color=color)
+                    cell = Formula(str(val), font_size=font_size, color=resolved_color)
                 else:
-                    cell = ProseText(str(val), font_size=font_size, color=color)
+                    cell = ProseText(str(val), font_size=font_size, color=resolved_color)
                 cell.move_to(np.array([c_idx * h_buff, -r_idx * v_buff, 0.0]))
                 row_mobs.append(cell)
                 grid.add(cell)
@@ -1382,7 +1641,7 @@ class SafeMatrix(VGroup):
         half_h = max(grid.height / 2.0 + 0.18, 0.45) if n_rows else 0.45
         half_w = max(grid.width / 2.0 + 0.25, 0.45) if n_cols else 0.45
         tip = 0.16
-        left_bracket = VMobject(color=bracket_color, stroke_width=3.0).set_points_as_corners(
+        left_bracket = VMobject(color=resolved_bracket, stroke_width=3.0).set_points_as_corners(
             [
                 np.array([-half_w + tip, half_h, 0.0]),
                 np.array([-half_w, half_h, 0.0]),
@@ -1390,7 +1649,7 @@ class SafeMatrix(VGroup):
                 np.array([-half_w + tip, -half_h, 0.0]),
             ]
         )
-        right_bracket = VMobject(color=bracket_color, stroke_width=3.0).set_points_as_corners(
+        right_bracket = VMobject(color=resolved_bracket, stroke_width=3.0).set_points_as_corners(
             [
                 np.array([half_w - tip, half_h, 0.0]),
                 np.array([half_w, half_h, 0.0]),
@@ -1411,16 +1670,17 @@ class SafeMatrix(VGroup):
         self,
         row: int,
         col: int,
-        color: str = YELLOW_C,
+        color: str | None = None,
         buff: float = 0.12,
         stroke_width: float = 3.0,
     ) -> RoundedRectangle:
+        resolved_color = color if color is not None else _C.WARNING
         cell = self.get_entry(row, col)
         rect = RoundedRectangle(
             width=cell.width + 2.0 * buff,
             height=cell.height + 2.0 * buff,
-            corner_radius=0.06,
-            stroke_color=color,
+            corner_radius=0.04,
+            stroke_color=resolved_color,
             stroke_width=stroke_width,
             fill_opacity=0.0,
         ).move_to(cell.get_center())
@@ -1437,19 +1697,20 @@ class SafeBraceLabel(VGroup):
         label: str | Mobject,
         direction: np.ndarray = DOWN,
         is_math: bool = False,
-        color: str = WHITE,
+        color: str | None = None,
         buff: float = 0.12,
         font_size: float = 30,
         **kwargs: Any,
     ) -> None:
         super().__init__()
-        self.brace = Brace(mobj, direction=direction, color=color, **kwargs)
+        resolved_color = color if color is not None else _C.INK
+        self.brace = Brace(mobj, direction=direction, color=resolved_color, **kwargs)
         if isinstance(label, Mobject):
             self.label: Mobject = label
         elif is_math:
-            self.label = Formula(label, font_size=font_size, color=color)
+            self.label = Formula(label, font_size=font_size, color=resolved_color)
         else:
-            self.label = ProseText(label, font_size=font_size, color=color)
+            self.label = ProseText(label, font_size=font_size, color=resolved_color)
         self.label.next_to(self.brace, direction, buff=buff)
         self.add(self.brace, self.label)
 
@@ -1469,12 +1730,15 @@ class SafeBarChart(BarChart):
     ) -> None:
         register_bundled_fonts()
         self._discrete_bar_colors = list(
-            bar_colors or [BLUE_C, TEAL_C, GREEN_C, YELLOW_C, ORANGE_C, RED_C]
+            bar_colors
+            or [_C.PRIMARY, _C.SECONDARY, _C.POSITIVE, _C.WARNING_FILL, _C.ORANGE, _C.NEGATIVE]
         )
         x_cfg = dict(kwargs.pop("x_axis_config", None) or {})
         x_cfg.setdefault("label_constructor", _CMUText)
+        x_cfg.setdefault("color", _C.MUTED)
         y_cfg = dict(kwargs.pop("y_axis_config", None) or {})
         y_cfg.setdefault("label_constructor", _CMUText)
+        y_cfg.setdefault("color", _C.MUTED)
         super().__init__(
             values=list(values),
             bar_names=list(bar_names) if bar_names is not None else None,
@@ -1501,7 +1765,7 @@ class SafeBarChart(BarChart):
         label_constructor: type[Any] | None = None,
     ) -> VGroup:
         return super().get_bar_labels(
-            color=color,
+            color=color if color is not None else _C.INK,
             font_size=font_size,
             buff=buff,
             label_constructor=label_constructor or _CMUText,
@@ -1515,7 +1779,7 @@ class SafeSampleSpace(SampleSpace):
         super().__init__(height=height, width=width, **kwargs)
 
     def add_title(self, title: str = "Sample space", buff: float = 0.25) -> Self:
-        title_mob = ProseText(title, font_size=28, color=WHITE)
+        title_mob = ProseText(title, font_size=28, color=_C.INK)
         if title_mob.width > self.width:
             title_mob.scale_to_fit_width(self.width)
         title_mob.next_to(self, UP, buff=buff)
@@ -1558,13 +1822,13 @@ class SafeSampleSpace(SampleSpace):
         label_mobs = VGroup()
         braces = VGroup()
         for label, part in zip(labels, parts, strict=False):
-            brace = Brace(part, direction, buff=buff)
+            brace = Brace(part, direction, buff=buff, color=_C.INK)
             if isinstance(label, Mobject):
                 label_mob = label
             elif is_math or _needs_tex2typst(str(label)):
-                label_mob = Formula(str(label), font_size=28, color=WHITE)
+                label_mob = Formula(str(label), font_size=28, color=_C.INK)
             else:
-                label_mob = ProseText(str(label), font_size=24, color=WHITE)
+                label_mob = ProseText(str(label), font_size=24, color=_C.INK)
             label_mob.scale(self.default_label_scale_val)
             label_mob.next_to(brace, direction, buff)
             braces.add(brace)
@@ -1576,17 +1840,19 @@ class SafeSampleSpace(SampleSpace):
 
 def SafeTitle(
     text: str,
-    color: str = WHITE,
+    color: str | None = None,
     font_size: float = 36,
-    underline_color: str = GREY_D,
+    underline_color: str | None = None,
     **kwargs: Any,
 ) -> VGroup:
     """TeX-free title + thin underline placed inside ``TOP_HEADER``."""
-    heading = ProseText(text, font_size=font_size, color=color, **kwargs)
+    resolved_color = color if color is not None else _C.INK
+    resolved_underline = underline_color if underline_color is not None else _C.CARD_BORDER
+    heading = ProseText(text, font_size=font_size, color=resolved_color, **kwargs)
     line = Line(
         np.array([-TOP_HEADER.width / 2.0 + 0.3, 0.0, 0.0]),
         np.array([TOP_HEADER.width / 2.0 - 0.3, 0.0, 0.0]),
-        color=underline_color,
+        color=resolved_underline,
         stroke_width=1.5,
     )
     line.next_to(heading, DOWN, buff=0.10)
@@ -1599,15 +1865,16 @@ def SafeTitle(
 def SafeBullets(
     *items: str,
     font_size: float = 28,
-    color: str = WHITE,
+    color: str | None = None,
     bullet: str = "•",
     buff: float = 0.28,
     **kwargs: Any,
 ) -> VGroup:
     """TeX-free aligned bullet list (keep <= 4 concise items)."""
+    resolved_color = color if color is not None else _C.INK
     rows = VGroup(
         *(
-            ProseText(f"{bullet}  {item}", font_size=font_size, color=color, **kwargs)
+            ProseText(f"{bullet}  {item}", font_size=font_size, color=resolved_color, **kwargs)
             for item in items
         )
     )
@@ -1618,21 +1885,25 @@ def SafeBullets(
 def SafeLabeledDot(
     label: str,
     radius: float = 0.32,
-    color: str = BLUE_C,
-    label_color: str = DARK_INK,
+    color: str | None = None,
+    label_color: str | None = None,
     font_size: float = 24,
     **kwargs: Any,
 ) -> VGroup:
     """TeX-free labeled dot with crisp readable sizing (no giant norm-radius bloat)."""
+    resolved_color = color if color is not None else _C.PRIMARY
+    resolved_label_color = label_color if label_color is not None else _C.TEXT_ON_ACCENT
     dot = Circle(
         radius=radius,
-        fill_color=color,
+        fill_color=resolved_color,
         fill_opacity=1.0,
-        stroke_color=WHITE,
+        stroke_color=_C.CANVAS_BG,
         stroke_width=1.5,
         **kwargs,
     )
-    txt = ProseText(str(label), font_size=font_size, color=label_color, font="Inter")
+    txt = ProseText(
+        str(label), font_size=font_size, color=resolved_label_color, font=_active_body_font()
+    )
     if txt.width > radius * 1.65:
         txt.scale_to_fit_width(radius * 1.65)
     txt.move_to(dot.get_center())
@@ -1643,21 +1914,28 @@ def SafeGraph(
     vertices: Sequence[Any],
     edges: Sequence[tuple[Any, Any]],
     layout: str | dict[Any, Any] = "spring",
-    vertex_color: str = BLUE_C,
-    edge_color: str = GREY_B,
-    label_color: str = DARK_INK,
+    vertex_color: str | None = None,
+    edge_color: str | None = None,
+    label_color: str | None = None,
     **kwargs: Any,
 ) -> Graph:
     """TeX-free ``Graph`` for compact <=5-node diagrams using ``ProseText`` labels."""
+    resolved_vertex = vertex_color if vertex_color is not None else _C.PRIMARY
+    resolved_edge = edge_color if edge_color is not None else _C.MUTED
+    resolved_label = label_color if label_color is not None else _C.TEXT_ON_ACCENT
+    body_font = _active_body_font()
     labels = kwargs.pop(
         "labels",
-        {v: ProseText(str(v), font_size=22, color=label_color, font="Inter") for v in vertices},
+        {
+            v: ProseText(str(v), font_size=22, color=resolved_label, font=body_font)
+            for v in vertices
+        },
     )
     vertex_config = dict(kwargs.pop("vertex_config", None) or {})
-    vertex_config.setdefault("fill_color", vertex_color)
+    vertex_config.setdefault("fill_color", resolved_vertex)
     vertex_config.setdefault("radius", 0.32)
     edge_config = dict(kwargs.pop("edge_config", None) or {})
-    edge_config.setdefault("stroke_color", edge_color)
+    edge_config.setdefault("stroke_color", resolved_edge)
     return Graph(
         list(vertices),
         list(edges),
@@ -1700,8 +1978,153 @@ def _validate_resampling(resampling_algorithm: int | str) -> int:
     return val
 
 
+def _image_has_transparent_border(
+    raw_arr: np.ndarray,
+    *,
+    pad: int = 4,
+    alpha_thresh: int = 16,
+) -> bool:
+    """Return True if an RGBA array already has transparent outer ``pad``-px perimeter."""
+    if raw_arr.ndim != 3 or raw_arr.shape[2] < 4:
+        return False
+    h, w = raw_arr.shape[0], raw_arr.shape[1]
+    p = max(1, min(int(pad), h, w))
+    max_border_alpha = max(
+        int(raw_arr[:p, :, 3].max()),
+        int(raw_arr[-p:, :, 3].max()),
+        int(raw_arr[:, :p, 3].max()),
+        int(raw_arr[:, -p:, 3].max()),
+    )
+    return max_border_alpha < alpha_thresh
+
+
+def _bfs_exterior_mask(bg_mask: np.ndarray) -> np.ndarray:
+    """4-connected exterior flood fill using stdlib ``collections.deque`` (zero ``scipy``)."""
+    h, w = bg_mask.shape
+    visited = np.zeros((h, w), dtype=bool)
+    if h == 0 or w == 0:
+        return visited
+    q: deque[tuple[int, int]] = deque()
+    for x in range(w):
+        if bg_mask[0, x] and not visited[0, x]:
+            visited[0, x] = True
+            q.append((0, x))
+        if bg_mask[h - 1, x] and not visited[h - 1, x]:
+            visited[h - 1, x] = True
+            q.append((h - 1, x))
+    for y in range(1, h - 1):
+        if bg_mask[y, 0] and not visited[y, 0]:
+            visited[y, 0] = True
+            q.append((y, 0))
+        if bg_mask[y, w - 1] and not visited[y, w - 1]:
+            visited[y, w - 1] = True
+            q.append((y, w - 1))
+
+    while q:
+        cy, cx = q.popleft()
+        if cy > 0 and bg_mask[cy - 1, cx] and not visited[cy - 1, cx]:
+            visited[cy - 1, cx] = True
+            q.append((cy - 1, cx))
+        if cy + 1 < h and bg_mask[cy + 1, cx] and not visited[cy + 1, cx]:
+            visited[cy + 1, cx] = True
+            q.append((cy + 1, cx))
+        if cx > 0 and bg_mask[cy, cx - 1] and not visited[cy, cx - 1]:
+            visited[cy, cx - 1] = True
+            q.append((cy, cx - 1))
+        if cx + 1 < w and bg_mask[cy, cx + 1] and not visited[cy, cx + 1]:
+            visited[cy, cx + 1] = True
+            q.append((cy, cx + 1))
+    return visited
+
+
+def extract_chalk_key_rgba(
+    raw_arr: np.ndarray,
+    target_bg_rgb: tuple[int, int, int] | None = None,
+    *,
+    d_lo: float = 10.0,
+    d_hi: float = 28.0,
+) -> np.ndarray:
+    """Pure-NumPy + stdlib ``deque`` exterior-aware chalk-alpha extraction (zero ``scipy``)."""
+    if target_bg_rgb is None:
+        target_bg_rgb = ctl_tokens.hex_to_rgb(_C.CANVAS_BG)
+    rgb = raw_arr[..., :3].astype(np.float32)
+    h, w, _ = rgb.shape
+    pad = max(4, min(16, min(h, w) // 16 if min(h, w) >= 64 else min(h, w) // 4 or 1))
+    border = np.concatenate(
+        [
+            rgb[:pad].reshape(-1, 3),
+            rgb[-pad:].reshape(-1, 3),
+            rgb[:, :pad].reshape(-1, 3),
+            rgb[:, -pad:].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    bg_med = np.median(border, axis=0)
+    dist = np.linalg.norm(rgb - bg_med[None, None, :], axis=2)
+
+    # Exterior-only 4-connected BFS mask at 2x downsample (~3ms at 1080p); interior dark regions
+    # (hair, eyes, dark green coats) disconnected from the frame edge stay 100% opaque.
+    step = 2 if min(h, w) >= 64 else 1
+    small_bg = dist[::step, ::step] <= float(d_hi)
+    ext_small = _bfs_exterior_mask(small_bg)
+    if step > 1:
+        ext_mask = np.repeat(np.repeat(ext_small, step, axis=0), step, axis=1)[:h, :w]
+    else:
+        ext_mask = ext_small
+
+    t = np.clip((dist - float(d_lo)) / max(float(d_hi) - float(d_lo), 1.0), 0.0, 1.0)
+    smooth_a = t * t * (3.0 - 2.0 * t)
+    alpha = np.where(ext_mask, smooth_a, 1.0)
+
+    # Preserve truly dark ink/strokes (luma < bg_luma - 7) even near borders
+    luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+    bg_luma = float(0.299 * bg_med[0] + 0.587 * bg_med[1] + 0.114 * bg_med[2])
+    alpha = np.maximum(alpha, np.clip((bg_luma - 7.0 - luma) / 10.0, 0.0, 1.0))
+
+    # L6 superellipse perimeter feather (r: 0.90 -> 1.00) guarantees 0.00 border seam
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    nx = (xx / max(w - 1, 1) - 0.5) * 2.0
+    ny = (yy / max(h - 1, 1) - 0.5) * 2.0
+    r = (np.abs(nx) ** 6 + np.abs(ny) ** 6) ** (1.0 / 6.0)
+    edge_a = 1.0 - np.clip((r - 0.90) / 0.10, 0.0, 1.0)
+    alpha *= edge_a * edge_a * (3.0 - 2.0 * edge_a)
+
+    # Shift semi-transparent powdery chalk edges cleanly toward active canvas_bg
+    target = np.array(target_bg_rgb, dtype=np.float32)
+    out_rgb = np.clip(
+        rgb + (target - bg_med)[None, None, :] * (1.0 - alpha[..., None]),
+        0.0,
+        255.0,
+    )
+    in_a = (raw_arr[..., 3].astype(np.float32) / 255.0) if raw_arr.shape[2] >= 4 else 1.0
+    out_a = np.clip(alpha * in_a * 255.0, 0.0, 255.0)
+    return np.dstack([out_rgb, out_a]).astype(np.uint8)
+
+
+_extract_chalk_key_rgba = extract_chalk_key_rgba
+
+
+def composite_multiply_rgba(dst_arr: np.ndarray, src_rgba: np.ndarray) -> np.ndarray:
+    """Exact 8-line NumPy Porter-Duff multiply over opaque paper backdrop (``#FFFFFF -> 0.0`` seam)."""
+    dst_f = np.asarray(dst_arr[..., :3], dtype=np.float32) / 255.0
+    src_f = np.asarray(src_rgba, dtype=np.float32) / 255.0
+    a_s = (
+        src_f[..., 3:4]
+        if src_f.shape[2] >= 4
+        else np.ones(src_f.shape[:2] + (1,), dtype=np.float32)
+    )
+    out_rgb = dst_f * (1.0 - a_s + a_s * src_f[..., :3])
+    out_u8 = np.clip(np.rint(out_rgb * 255.0), 0.0, 255.0).astype(np.uint8)
+    if dst_arr.shape[2] >= 4:
+        out = np.empty_like(dst_arr, dtype=np.uint8)
+        out[..., :3] = out_u8
+        out[..., 3] = 255
+        return out
+    return out_u8
+
+
 class AnchorOverlayCard(ImageMobject):
-    """Build-time 3x RGBA PNG card with exact 4-corner affine anchor & route projection."""
+    """Build-time 3x RGBA PNG card with exact 4-corner affine anchor, route & dual-mode blend."""
 
     def __init__(
         self,
@@ -1709,6 +2132,7 @@ class AnchorOverlayCard(ImageMobject):
         anchors_path: str | Path | None = None,
         zone: SafeZone | None = None,
         buff: float = 0.15,
+        blend_mode: Literal["auto", "alpha", "multiply", "chalk_key"] = "auto",
         **kwargs: Any,
     ) -> None:
         if "resampling_algorithm" in kwargs:
@@ -1730,9 +2154,34 @@ class AnchorOverlayCard(ImageMobject):
             self.anchors = dict(self.anchors_manifest.get("anchors", {}))
             self.routes = dict(self.anchors_manifest.get("routes", {}))
         self._ctl_name = self.anchors_manifest.get("asset_id") or img_path.stem
+        self._ctl_blend_mode: str = self._resolve_blend_mode(blend_mode)
 
         if zone is not None:
             fit_in_zone(self, zone, buff=buff)
+
+    def _resolve_blend_mode(
+        self,
+        blend_mode: Literal["auto", "alpha", "multiply", "chalk_key"],
+    ) -> str:
+        mode = str(blend_mode).strip().lower()
+        if mode in ("alpha", "multiply", "chalk_key"):
+            return mode
+        if mode != "auto":
+            raise ValueError(
+                f"Unsupported blend_mode {blend_mode!r}; expected 'auto', 'alpha', 'multiply', or 'chalk_key'"
+            )
+        manifest_bm = str(self.anchors_manifest.get("blend_mode", "")).strip().lower()
+        if manifest_bm in ("alpha", "multiply", "chalk_key"):
+            return manifest_bm
+        producer = str(self.anchors_manifest.get("producer", "")).strip().lower()
+        if producer in ("html_card", "d2_diagram", "mpl_chart", "icon_emblem", "html_motion"):
+            return "alpha"
+        raw_arr = self.get_pixel_array()
+        if _image_has_transparent_border(raw_arr):
+            return "alpha"
+        if producer in ("editorial_plate", "normal_relight", "omni_video"):
+            return str(_ACTIVE_THEME.get("compositing_mode") or "chalk_key")
+        return "alpha"
 
     def set_resampling_algorithm(self, resampling_algorithm: int | str) -> Self:
         """Enforce BICUBIC-compatible resampling, rejecting LANCZOS/ANTIALIAS at runtime."""
@@ -1767,13 +2216,14 @@ class AnchorOverlayCard(ImageMobject):
         self,
         name: str,
         buff: float = 0.04,
-        color: str = YELLOW_C,
+        color: str | None = None,
         stroke_width: float = 3.0,
         corner_radius: float = 0.06,
         fill_opacity: float = 0.0,
         **kwargs: Any,
     ) -> RoundedRectangle:
         """Return a crisp border aligned exactly to normalized anchor ``name``."""
+        resolved_color = color if color is not None else _C.WARNING
         box = self._get_anchor_box(name)
         _, _, len_u, len_v, angle = self._card_basis()
         center = self.point_at(box["x"] + box["w"] / 2.0, box["y"] + box["h"] / 2.0)
@@ -1781,9 +2231,9 @@ class AnchorOverlayCard(ImageMobject):
             width=max(box["w"] * len_u + 2.0 * buff, 0.05),
             height=max(box["h"] * len_v + 2.0 * buff, 0.05),
             corner_radius=corner_radius,
-            stroke_color=color,
+            stroke_color=resolved_color,
             stroke_width=stroke_width,
-            fill_color=color,
+            fill_color=resolved_color,
             fill_opacity=fill_opacity,
             **kwargs,
         )
@@ -1797,13 +2247,19 @@ class AnchorOverlayCard(ImageMobject):
     def spotlight(
         self,
         name: str | list[str],
-        color: str = YELLOW_C,
-        dim_opacity: float = 0.65,
+        color: str | None = None,
+        dim_opacity: float | None = None,
         buff: float = 0.04,
         border_width: float = 3.0,
         z_index: float = 5.0,
     ) -> VGroup:
-        """Return a 4-quadrant obsidian dim mask bounded to the card + crisp highlight border."""
+        """Return a 4-quadrant theme-native scrim mask bounded to the card + crisp highlight border."""
+        resolved_color = color if color is not None else _C.WARNING
+        if dim_opacity is None:
+            resolved_dim_op = 0.55 if _ACTIVE_THEME.get("polarity") == "light_paper" else 0.65
+        else:
+            resolved_dim_op = float(dim_opacity)
+
         names = [name] if isinstance(name, str) else list(name)
         boxes = [self._get_anchor_box(n) for n in names]
         _, _, len_u, len_v, angle = self._card_basis()
@@ -1822,8 +2278,8 @@ class AnchorOverlayCard(ImageMobject):
                 self.point_at(qc, qb),
                 self.point_at(qc, qd),
                 self.point_at(qa, qd),
-                fill_color=OBSIDIAN_DIM_BG,
-                fill_opacity=dim_opacity,
+                fill_color=_C.SCRIM_BG,
+                fill_opacity=resolved_dim_op,
                 stroke_width=0.0,
             )
 
@@ -1841,8 +2297,8 @@ class AnchorOverlayCard(ImageMobject):
         border = RoundedRectangle(
             width=max((u1 - u0) * len_u, 0.05),
             height=max((v1 - v0) * len_v, 0.05),
-            corner_radius=0.06,
-            stroke_color=color,
+            corner_radius=0.04,
+            stroke_color=resolved_color,
             stroke_width=border_width,
             fill_opacity=0.0,
         )
@@ -1864,22 +2320,23 @@ class AnchorOverlayCard(ImageMobject):
         target_mobj: Mobject,
         side: np.ndarray = RIGHT,
         target_side: np.ndarray = LEFT,
-        color: str = BLUE_C,
+        color: str | None = None,
         curved: bool = True,
         angle: float = -0.35,
         buff: float = 0.12,
         **kwargs: Any,
     ) -> VMobject:
         """Draw a ``CurvedArrow``/``Arrow`` from anchor edge directly to a Manim mobject."""
+        resolved_color = color if color is not None else _C.PRIMARY
         box = self._get_anchor_box(anchor_name)
         u = box["x"] + box["w"] * (0.5 + 0.5 * float(side[0]))
         v = box["y"] + box["h"] * (0.5 - 0.5 * float(side[1]))
         start = self.point_at(u, v)
         end = target_mobj.get_edge_center(target_side)
         if curved:
-            arrow: VMobject = CurvedArrow(start, end, angle=angle, color=color, **kwargs)
+            arrow: VMobject = CurvedArrow(start, end, angle=angle, color=resolved_color, **kwargs)
         else:
-            arrow = Arrow(start, end, buff=buff, color=color, **kwargs)
+            arrow = Arrow(start, end, buff=buff, color=resolved_color, **kwargs)
         arrow._ctl_ignore_overlap = True
         arrow._ctl_parent_card = self
         return arrow
@@ -1914,17 +2371,18 @@ class AnchorOverlayCard(ImageMobject):
     def route_mobject(
         self,
         edge_id: str,
-        color: str = YELLOW_C,
+        color: str | None = None,
         stroke_width: float = 4.0,
     ) -> VMobject:
         """Project D2 ``routes[edge_id]`` normalized polyline into world-space ``VMobject``."""
+        resolved_color = color if color is not None else _C.WARNING
         if edge_id not in self.routes:
             avail = ", ".join(sorted(self.routes)) or "<none>"
             raise KeyError(
                 f"Unknown route {edge_id!r} on card {self._ctl_name!r} (available: {avail})"
             )
         pts = [self.point_at(pt[0], pt[1]) for pt in self.routes[edge_id]]
-        mob = VMobject(color=color, stroke_width=stroke_width)
+        mob = VMobject(color=resolved_color, stroke_width=stroke_width)
         if len(pts) >= 2:
             mob.set_points_as_corners(pts)
         mob._ctl_ignore_overlap = True
@@ -1935,7 +2393,7 @@ class AnchorOverlayCard(ImageMobject):
         self,
         edge_id: str,
         *,
-        color: str = YELLOW_C,
+        color: str | None = None,
         dot_color: str | None = None,
         stroke_width: float = 4.5,
         dot_radius: float = 0.10,
@@ -1950,6 +2408,7 @@ class AnchorOverlayCard(ImageMobject):
         layered cleanly above the card via ``z_index``, and introduced into the scene
         automatically (``introducer=True``) without requiring prior ``self.add(...)``.
         """
+        resolved_color = color if color is not None else _C.WARNING
         if edge_id not in self.routes:
             avail = ", ".join(sorted(self.routes)) or "<none>"
             raise KeyError(
@@ -1990,13 +2449,13 @@ class AnchorOverlayCard(ImageMobject):
             return pts, pts[-1]
 
         base_z = float(z_index) if z_index is not None else float(self.z_index) + 1.0
-        route = VMobject(color=color, stroke_width=stroke_width)
+        route = VMobject(color=resolved_color, stroke_width=stroke_width)
         route.set_points_as_corners(pts)
         route.set_z_index(base_z)
         route._ctl_ignore_overlap = True
         route._ctl_parent_card = self
 
-        dot = Dot(point=pts[0].copy(), radius=dot_radius, color=dot_color or color)
+        dot = Dot(point=pts[0].copy(), radius=dot_radius, color=dot_color or resolved_color)
         dot.set_z_index(base_z + 0.1)
         dot._ctl_ignore_overlap = True
         dot._ctl_parent_card = self
@@ -2455,7 +2914,7 @@ def _build_lucide_primitive(
 def SafeIcon(
     name: str,
     *,
-    color: str = WHITE,
+    color: str | None = None,
     size: float = 0.42,
     stroke_width: float = 2.4,
     opacity: float = 1.0,
@@ -2465,6 +2924,7 @@ def SafeIcon(
     Uses zero ``SVGMobject`` calls (100% ``CTL006``-clean, zero ``IMAGE_BUDGET`` slots,
     supports ``Create()`` animation and ``.animate.set_color()``).
     """
+    resolved_color = color if color is not None else _C.INK
     manifest = _load_lucide_manifest()
     icons: dict[str, Any] = manifest.get("icons") or {}
     key = name.strip().lower().replace("_", "-")
@@ -2487,7 +2947,7 @@ def SafeIcon(
 
     style_kwargs: dict[str, Any] = {
         "fill_opacity": 0.0,
-        "stroke_color": color,
+        "stroke_color": resolved_color,
         "stroke_width": stroke_width,
         "stroke_opacity": opacity,
         "joint_type": LineJointType.ROUND,
@@ -2503,7 +2963,7 @@ def SafeIcon(
 
 
 # ---------------------------------------------------------------------------
-# 1.4c CinemaKit v2 Components & Kinetic Choreography
+# 1.4c Theme-Native CinemaKit Components & Kinetic Choreography
 # ---------------------------------------------------------------------------
 
 
@@ -2581,23 +3041,27 @@ def stagger_enter(
 
 def StageGlow(
     radius: float = 2.6,
-    color: str = BLUE_C,
+    color: str | None = None,
     peak_opacity: float = 0.14,
     rings: int = 5,
     z_index: float = -10.0,
 ) -> VGroup:
-    """Lightweight concentric translucent Cairo ambient halo (zero ``IMAGE_BUDGET`` slots)."""
+    """Lightweight concentric translucent Cairo ambient wash (zero ``IMAGE_BUDGET`` slots)."""
+    resolved_color = color if color is not None else _C.PRIMARY
+    eff_peak = float(peak_opacity)
+    if _ACTIVE_THEME.get("polarity") == "light_paper":
+        eff_peak = min(eff_peak, 0.08)
     n_rings = max(1, int(rings))
     norm = max(n_rings * 0.35, 1.0)
     circles: list[Circle] = []
     # Draw outer-to-inner for clean compositing
     for i in range(n_rings - 1, -1, -1):
         r_i = float(radius) * (i + 1) / n_rings
-        op_i = float(peak_opacity) * ((1.0 - i / n_rings) ** 1.8) / norm
+        op_i = eff_peak * ((1.0 - i / n_rings) ** 1.8) / norm
         circles.append(
             Circle(
                 radius=r_i,
-                fill_color=color,
+                fill_color=resolved_color,
                 fill_opacity=op_i,
                 stroke_width=0.0,
             )
@@ -2606,7 +3070,7 @@ def StageGlow(
     grp.set_z_index(z_index)
     grp._ctl_is_backdrop = True
     grp._ctl_ignore_overlap = True
-    grp._ctl_name = f"stage_glow:{color}"
+    grp._ctl_name = f"stage_glow:{resolved_color}"
     return grp
 
 
@@ -2621,40 +3085,107 @@ def _build_glass_box_layers(
     accent_color: str,
     glow: bool,
     border_width: float = 1.6,
-) -> tuple[RoundedRectangle, VGroup | None, RoundedRectangle, Line]:
-    """Construct shared dark-glass container chrome (bg, optional glow, border, specular sheen)."""
-    cr = min(float(corner_radius), width / 2.0 - 0.01, height / 2.0 - 0.01)
+) -> tuple[RoundedRectangle, VMobject | None, RoundedRectangle, VMobject]:
+    """Construct theme-native card chrome (``chalk_outline`` / ``vellum_drafting`` / ``editorial_paper``).
+
+    Returns ``(bg, depth_or_none, border, top_rule)`` with zero neon halos and zero white sheen.
+    """
+    _ = glow  # V6 disables neon double-stroke halos across all 3 themes
+    sub_engines = _ACTIVE_THEME.get("sub_engines") or {}
+    chrome_mode = str(sub_engines.get("card_chrome") or "chalk_outline")
+
+    max_cr_by_mode = {
+        "chalk_outline": 0.08,
+        "vellum_drafting": 0.04,
+        "editorial_paper": 0.02,
+    }
+    cr_cap = max_cr_by_mode.get(chrome_mode, 0.08)
+    cr = min(float(corner_radius), cr_cap, width / 2.0 - 0.01, height / 2.0 - 0.01)
     cr = max(0.02, cr)
+
+    if chrome_mode == "vellum_drafting":
+        eff_fill_opacity = max(float(fill_opacity), 0.98)
+        eff_border_w = min(float(border_width), 1.4)
+        bg = RoundedRectangle(
+            width=width,
+            height=height,
+            corner_radius=cr,
+            fill_color=fill_color,
+            fill_opacity=eff_fill_opacity,
+            stroke_width=0.0,
+        )
+        depth_layer: VMobject | None = RoundedRectangle(
+            width=width,
+            height=height,
+            corner_radius=cr,
+            fill_color=_C.INK,
+            fill_opacity=0.06,
+            stroke_width=0.0,
+        ).shift(np.array([0.04, -0.05, 0.0]))
+        depth_layer.set_z_index(-0.1)
+        depth_layer._ctl_ignore_overlap = True
+        border = RoundedRectangle(
+            width=width,
+            height=height,
+            corner_radius=cr,
+            fill_opacity=0.0,
+            stroke_color=border_color,
+            stroke_width=eff_border_w,
+        )
+        top_rule: VMobject = VMobject()
+        top_rule._ctl_ignore_overlap = True
+        return bg, depth_layer, border, top_rule
+
+    if chrome_mode == "editorial_paper":
+        eff_fill_opacity = max(float(fill_opacity), 0.98)
+        eff_border_w = min(float(border_width), 1.2)
+        bg = RoundedRectangle(
+            width=width,
+            height=height,
+            corner_radius=cr,
+            fill_color=fill_color,
+            fill_opacity=eff_fill_opacity,
+            stroke_width=0.0,
+        )
+        depth_layer = RoundedRectangle(
+            width=width,
+            height=height,
+            corner_radius=cr,
+            fill_color=_C.INK,
+            fill_opacity=0.05,
+            stroke_width=0.0,
+        ).shift(np.array([0.03, -0.04, 0.0]))
+        depth_layer.set_z_index(-0.1)
+        depth_layer._ctl_ignore_overlap = True
+        border = RoundedRectangle(
+            width=width,
+            height=height,
+            corner_radius=cr,
+            fill_opacity=0.0,
+            stroke_color=border_color,
+            stroke_width=eff_border_w,
+        )
+        rule_half_w = max(0.05, width / 2.0 - cr)
+        top_rule = Line(
+            np.array([-rule_half_w, height / 2.0 - 0.015, 0.0]),
+            np.array([rule_half_w, height / 2.0 - 0.015, 0.0]),
+            stroke_color=accent_color or _C.INK,
+            stroke_opacity=0.95,
+            stroke_width=2.0,
+        )
+        top_rule._ctl_ignore_overlap = True
+        return bg, depth_layer, border, top_rule
+
+    # Default: chalk_outline (warm_chalkboard) — dry matte slate surface, zero neon halo
+    eff_fill_opacity = max(float(fill_opacity), 0.96)
     bg = RoundedRectangle(
         width=width,
         height=height,
         corner_radius=cr,
         fill_color=fill_color,
-        fill_opacity=fill_opacity,
+        fill_opacity=eff_fill_opacity,
         stroke_width=0.0,
     )
-    glow_group: VGroup | None = None
-    if glow:
-        halo_inner = RoundedRectangle(
-            width=width,
-            height=height,
-            corner_radius=cr,
-            fill_opacity=0.0,
-            stroke_color=accent_color,
-            stroke_width=6.0,
-            stroke_opacity=0.12,
-        )
-        halo_outer = RoundedRectangle(
-            width=width,
-            height=height,
-            corner_radius=cr,
-            fill_opacity=0.0,
-            stroke_color=accent_color,
-            stroke_width=13.0,
-            stroke_opacity=0.045,
-        )
-        glow_group = VGroup(halo_outer, halo_inner)
-        glow_group._ctl_ignore_overlap = True
     border = RoundedRectangle(
         width=width,
         height=height,
@@ -2663,20 +3194,23 @@ def _build_glass_box_layers(
         stroke_color=border_color,
         stroke_width=border_width,
     )
-    sheen_half_w = max(0.05, width / 2.0 - cr)
-    sheen = Line(
-        np.array([-sheen_half_w, height / 2.0 - 0.015, 0.0]),
-        np.array([sheen_half_w, height / 2.0 - 0.015, 0.0]),
-        stroke_color=WHITE,
-        stroke_opacity=0.18,
-        stroke_width=1.2,
+    hairline_half_w = max(0.05, width / 2.0 - cr)
+    top_rule = Line(
+        np.array([-hairline_half_w, height / 2.0 - 0.015, 0.0]),
+        np.array([hairline_half_w, height / 2.0 - 0.015, 0.0]),
+        stroke_color=_C.INK,
+        stroke_opacity=0.08,
+        stroke_width=1.0,
     )
-    sheen._ctl_ignore_overlap = True
-    return bg, glow_group, border, sheen
+    top_rule._ctl_ignore_overlap = True
+    return bg, None, border, top_rule
+
+
+_build_card_chrome_layers = _build_glass_box_layers
 
 
 class GlassCard(VGroup):
-    """Dark-glass broadcast card with top specular sheen, accent bar, and ``CTL015``-safe chrome."""
+    """Theme-native broadcast card with accent rule and ``CTL015``-safe index-0 ``self.bg``."""
 
     def __init__(
         self,
@@ -2685,38 +3219,43 @@ class GlassCard(VGroup):
         *,
         icon: str | Mobject | None = None,
         eyebrow: str | None = None,
-        accent_color: str = BLUE_C,
+        accent_color: str | None = None,
         width: float = 3.8,
         height: float | None = None,
-        corner_radius: float = 0.14,
-        fill_color: str = CARD_BG,
-        fill_opacity: float = 0.94,
-        border_color: str = CARD_BORDER,
+        corner_radius: float = 0.08,
+        fill_color: str | None = None,
+        fill_opacity: float = 0.96,
+        border_color: str | None = None,
         accent_edge: Literal["top", "left", "none"] = "top",
-        glow: bool = True,
+        glow: bool = False,
         title_font_size: float = 26,
         body_font_size: float = 21,
-        font: str = "Inter",
+        font: str | None = None,
         padding: float = 0.28,
     ) -> None:
         super().__init__()
-        self._accent_color = accent_color
+        resolved_accent = accent_color if accent_color is not None else _C.PRIMARY
+        resolved_fill = fill_color if fill_color is not None else _C.CARD_BG
+        resolved_border = border_color if border_color is not None else _C.CARD_BORDER
+        body_font = _active_body_font()
+        resolved_font = font if font is not None else body_font
+        self._accent_color = resolved_accent
         inner_w = max(0.8, float(width) - 2.0 * float(padding))
 
         rows: list[Mobject] = []
         self.eyebrow_mob: Mobject | None = None
         if eyebrow:
-            eb = ProseText(eyebrow.upper(), font_size=15, color=accent_color, font="Inter")
+            eb = ProseText(eyebrow.upper(), font_size=15, color=resolved_accent, font=body_font)
             if eb.width > inner_w:
                 eb.scale_to_fit_width(inner_w)
             self.eyebrow_mob = eb
             rows.append(eb)
 
         title_kwargs: dict[str, Any] = {}
-        if font == "Inter":
+        if resolved_font in ("Inter", "IBM Plex Sans", "Source Serif 4"):
             title_kwargs["weight"] = "SEMIBOLD"
         title_mob = ProseText(
-            title, font_size=title_font_size, color=WHITE, font=font, **title_kwargs
+            title, font_size=title_font_size, color=_C.INK, font=resolved_font, **title_kwargs
         )
         self.title_mob: Mobject = title_mob
 
@@ -2724,7 +3263,7 @@ class GlassCard(VGroup):
         self.icon_mob: Mobject | None = None
         if icon is not None:
             ic_mob = (
-                SafeIcon(icon, color=accent_color, size=0.32) if isinstance(icon, str) else icon
+                SafeIcon(icon, color=resolved_accent, size=0.32) if isinstance(icon, str) else icon
             )
             self.icon_mob = ic_mob
             header_parts.append(ic_mob)
@@ -2748,7 +3287,7 @@ class GlassCard(VGroup):
                         continue
                     wrapped_lines.extend(textwrap.wrap(para, width=wrap_chars) or [para])
                 line_mobs = [
-                    ProseText(ln, font_size=body_font_size, color=GREY_B, font=font)
+                    ProseText(ln, font_size=body_font_size, color=_C.MUTED, font=resolved_font)
                     for ln in wrapped_lines
                 ]
                 b_mob = VGroup(*line_mobs).arrange(DOWN, aligned_edge=LEFT, buff=0.08)
@@ -2761,7 +3300,9 @@ class GlassCard(VGroup):
                     lines = textwrap.wrap(str(item), width=wrap_chars) or [str(item)]
                     text_str = "\n".join([f"•  {lines[0]}"] + [f"   {ln}" for ln in lines[1:]])
                     item_mobs.append(
-                        ProseText(text_str, font_size=body_font_size, color=GREY_B, font=font)
+                        ProseText(
+                            text_str, font_size=body_font_size, color=_C.MUTED, font=resolved_font
+                        )
                     )
                 b_mob = VGroup(*item_mobs).arrange(DOWN, aligned_edge=LEFT, buff=0.10)
                 if b_mob.width > inner_w:
@@ -2777,14 +3318,14 @@ class GlassCard(VGroup):
             + (0.08 if accent_edge == "top" else 0.0),
         )
 
-        self.bg, self.glow, self.border, self.sheen = _build_glass_box_layers(
+        self.bg, self.glow, self.border, self.sheen = _build_card_chrome_layers(
             float(width),
             box_h,
             corner_radius=corner_radius,
-            fill_color=fill_color,
+            fill_color=resolved_fill,
             fill_opacity=fill_opacity,
-            border_color=border_color,
-            accent_color=accent_color,
+            border_color=resolved_border,
+            accent_color=resolved_accent,
             glow=glow,
         )
 
@@ -2794,7 +3335,7 @@ class GlassCard(VGroup):
                 width=float(width) * 0.42,
                 height=0.045,
                 corner_radius=0.02,
-                fill_color=accent_color,
+                fill_color=resolved_accent,
                 fill_opacity=0.95,
                 stroke_width=0.0,
             ).move_to(np.array([0.0, box_h / 2.0 - 0.0225, 0.0]))
@@ -2803,8 +3344,8 @@ class GlassCard(VGroup):
             self.accent_bar = RoundedRectangle(
                 width=0.055,
                 height=bar_h,
-                corner_radius=0.025,
-                fill_color=accent_color,
+                corner_radius=0.02,
+                fill_color=resolved_accent,
                 fill_opacity=0.95,
                 stroke_width=0.0,
             ).move_to(np.array([-float(width) / 2.0 + 0.04, 0.0, 0.0]))
@@ -2841,7 +3382,7 @@ class GlassCard(VGroup):
 
 
 class MetricStatCard(VGroup):
-    """Dark-glass hero KPI card featuring oversized tabular numeral + eyebrow + optional delta."""
+    """Theme-native hero KPI card featuring oversized tabular numeral + eyebrow + optional delta."""
 
     def __init__(
         self,
@@ -2852,18 +3393,20 @@ class MetricStatCard(VGroup):
         delta: str | None = None,
         delta_color: str | None = None,
         icon: str | Mobject | None = None,
-        accent_color: str = YELLOW_C,
+        accent_color: str | None = None,
         width: float = 3.2,
         height: float | None = None,
-        corner_radius: float = 0.14,
+        corner_radius: float = 0.08,
         value_font_size: float = 44,
         label_font_size: float = 21,
         num_decimal_places: int | None = None,
         unit: str | None = None,
-        glow: bool = True,
+        glow: bool = False,
     ) -> None:
         super().__init__()
-        self._accent_color = accent_color
+        resolved_accent = accent_color if accent_color is not None else _C.WARNING
+        body_font = _active_body_font()
+        self._accent_color = resolved_accent
         padding = 0.26
         inner_w = max(0.8, float(width) - 2.0 * padding)
 
@@ -2874,12 +3417,14 @@ class MetricStatCard(VGroup):
         if eyebrow or icon is not None:
             top_items: list[Mobject] = []
             if eyebrow:
-                eb = ProseText(eyebrow.upper(), font_size=14, color=GREY_B, font="Inter")
+                eb = ProseText(eyebrow.upper(), font_size=14, color=_C.MUTED, font=body_font)
                 self.eyebrow_mob = eb
                 top_items.append(eb)
             if icon is not None:
                 ic = (
-                    SafeIcon(icon, color=accent_color, size=0.30) if isinstance(icon, str) else icon
+                    SafeIcon(icon, color=resolved_accent, size=0.30)
+                    if isinstance(icon, str)
+                    else icon
                 )
                 self.icon_mob = ic
                 top_items.append(ic)
@@ -2908,7 +3453,7 @@ class MetricStatCard(VGroup):
                 num_decimal_places=num_decimal_places,
                 unit=unit,
                 font_size=value_font_size,
-                color=accent_color,
+                color=resolved_accent,
             )
             self._backed_decimal: SafeDecimal | None = val_mob
         else:
@@ -2916,8 +3461,8 @@ class MetricStatCard(VGroup):
             val_mob = ProseText(
                 val_text,
                 font_size=value_font_size,
-                color=accent_color,
-                font="Inter",
+                color=resolved_accent,
+                font=body_font,
                 weight="BOLD",
             )
             self._backed_decimal = None
@@ -2930,18 +3475,18 @@ class MetricStatCard(VGroup):
         self.delta_mob: Mobject | None = None
         bottom_parts: list[Mobject] = []
         if label:
-            lbl = ProseText(label, font_size=label_font_size, color=WHITE, font="Inter")
+            lbl = ProseText(label, font_size=label_font_size, color=_C.INK, font=body_font)
             self.label_mob = lbl
             bottom_parts.append(lbl)
         if delta:
-            d_col = delta_color or GREEN_C
-            d_txt = ProseText(delta, font_size=15, color=d_col, font="Inter", weight="SEMIBOLD")
+            d_col = delta_color or _C.POSITIVE
+            d_txt = ProseText(delta, font_size=15, color=d_col, font=body_font, weight="SEMIBOLD")
             d_pill = RoundedRectangle(
                 width=d_txt.width + 0.22,
                 height=max(0.28, d_txt.height + 0.12),
-                corner_radius=0.08,
-                fill_color=CARD_BG_ELEVATED,
-                fill_opacity=0.95,
+                corner_radius=0.04,
+                fill_color=_C.CARD_BG_ELEVATED,
+                fill_opacity=0.96,
                 stroke_color=d_col,
                 stroke_width=1.4,
             )
@@ -2960,21 +3505,21 @@ class MetricStatCard(VGroup):
         self.content = VGroup(*rows).arrange(DOWN, aligned_edge=LEFT, buff=0.14)
         box_h = max(float(height or 0.0), float(self.content.height) + 2.0 * padding + 0.08)
 
-        self.bg, self.glow, self.border, self.sheen = _build_glass_box_layers(
+        self.bg, self.glow, self.border, self.sheen = _build_card_chrome_layers(
             float(width),
             box_h,
             corner_radius=corner_radius,
-            fill_color=CARD_BG,
-            fill_opacity=0.94,
-            border_color=CARD_BORDER,
-            accent_color=accent_color,
+            fill_color=_C.CARD_BG,
+            fill_opacity=0.96,
+            border_color=_C.CARD_BORDER,
+            accent_color=resolved_accent,
             glow=glow,
         )
         self.accent_bar = RoundedRectangle(
             width=float(width) * 0.42,
             height=0.045,
             corner_radius=0.02,
-            fill_color=accent_color,
+            fill_color=resolved_accent,
             fill_opacity=0.95,
             stroke_width=0.0,
         ).move_to(np.array([0.0, box_h / 2.0 - 0.0225, 0.0]))
@@ -3008,7 +3553,7 @@ class MetricStatCard(VGroup):
 
 
 class CalloutBanner(VGroup):
-    """Wide dark-glass takeaway/callout banner with thick left accent rail and optional icon."""
+    """Wide theme-native takeaway/callout banner with crisp left accent rail and optional icon."""
 
     def __init__(
         self,
@@ -3017,16 +3562,19 @@ class CalloutBanner(VGroup):
         icon: str | Mobject | None = None,
         eyebrow: str | None = None,
         subtitle: str | None = None,
-        accent_color: str = YELLOW_C,
+        accent_color: str | None = None,
         width: float | None = None,
         max_width: float = 11.6,
-        corner_radius: float = 0.14,
+        corner_radius: float = 0.08,
         font_size: float = 30,
-        font: str = "CMU Serif",
-        glow: bool = True,
+        font: str | None = None,
+        glow: bool = False,
     ) -> None:
         super().__init__()
-        self._accent_color = accent_color
+        resolved_accent = accent_color if accent_color is not None else _C.WARNING
+        resolved_font = font if font is not None else _active_display_font()
+        body_font = _active_body_font()
+        self._accent_color = resolved_accent
         pad_x = 0.34
         pad_y = 0.24
         rail_w = 0.08
@@ -3037,13 +3585,13 @@ class CalloutBanner(VGroup):
         text_rows: list[Mobject] = []
         self.eyebrow_mob: Mobject | None = None
         if eyebrow:
-            eb = ProseText(eyebrow.upper(), font_size=15, color=accent_color, font="Inter")
+            eb = ProseText(eyebrow.upper(), font_size=15, color=resolved_accent, font=body_font)
             if eb.width > avail_text_w:
                 eb.scale_to_fit_width(avail_text_w)
             self.eyebrow_mob = eb
             text_rows.append(eb)
 
-        main_mob = ProseText(text, font_size=font_size, color=WHITE, font=font)
+        main_mob = ProseText(text, font_size=font_size, color=_C.INK, font=resolved_font)
         if main_mob.width > avail_text_w:
             main_mob.scale_to_fit_width(avail_text_w)
         self.text_mob: Mobject = main_mob
@@ -3051,7 +3599,7 @@ class CalloutBanner(VGroup):
 
         self.subtitle_mob: Mobject | None = None
         if subtitle:
-            sub = ProseText(subtitle, font_size=20, color=GREY_B, font="Inter")
+            sub = ProseText(subtitle, font_size=20, color=_C.MUTED, font=body_font)
             if sub.width > avail_text_w:
                 sub.scale_to_fit_width(avail_text_w)
             self.subtitle_mob = sub
@@ -3062,7 +3610,7 @@ class CalloutBanner(VGroup):
         content_parts: list[Mobject] = []
         self.icon_mob: Mobject | None = None
         if icon is not None:
-            ic = SafeIcon(icon, color=accent_color, size=0.44) if isinstance(icon, str) else icon
+            ic = SafeIcon(icon, color=resolved_accent, size=0.44) if isinstance(icon, str) else icon
             self.icon_mob = ic
             content_parts.append(ic)
         content_parts.append(text_col)
@@ -3074,22 +3622,22 @@ class CalloutBanner(VGroup):
             self.content.scale_to_fit_width(max(1.0, box_w - 2.0 * pad_x - rail_w))
         box_h = max(0.95, float(self.content.height) + 2.0 * pad_y)
 
-        self.bg, self.glow, self.border, self.sheen = _build_glass_box_layers(
+        self.bg, self.glow, self.border, self.sheen = _build_card_chrome_layers(
             box_w,
             box_h,
             corner_radius=corner_radius,
-            fill_color=CARD_BG,
-            fill_opacity=0.95,
-            border_color=CARD_BORDER,
-            accent_color=accent_color,
+            fill_color=_C.CARD_BG,
+            fill_opacity=0.96,
+            border_color=_C.CARD_BORDER,
+            accent_color=resolved_accent,
             glow=glow,
         )
         rail_h = max(0.25, box_h - 2.0 * min(corner_radius, box_h / 3.0))
         self.accent_rail = RoundedRectangle(
             width=rail_w,
             height=rail_h,
-            corner_radius=0.03,
-            fill_color=accent_color,
+            corner_radius=0.02,
+            fill_color=resolved_accent,
             fill_opacity=0.98,
             stroke_width=0.0,
         ).move_to(np.array([-box_w / 2.0 + rail_w / 2.0 + 0.04, 0.0, 0.0]))
@@ -3123,14 +3671,17 @@ class HeaderBar(VGroup):
         act_label: str | None = None,
         step_index: int | None = None,
         step_total: int | None = None,
-        accent_color: str = BLUE_C,
+        accent_color: str | None = None,
         badge_text: str | None = None,
         badge_color: str | None = None,
         font_size: float = 32,
-        font: str = "CMU Serif",
+        font: str | None = None,
         hud_pinned: bool = True,
     ) -> None:
         super().__init__()
+        resolved_accent = accent_color if accent_color is not None else _C.PRIMARY
+        resolved_font = font if font is not None else _active_display_font()
+        body_font = _active_body_font()
         x_left = -6.40
         x_right = 6.40
         rule_y = 2.98
@@ -3139,8 +3690,8 @@ class HeaderBar(VGroup):
         self.rule = Line(
             np.array([x_left, rule_y, 0.0]),
             np.array([x_right, rule_y, 0.0]),
-            stroke_color=GREY_D,
-            stroke_opacity=0.65,
+            stroke_color=_C.CARD_BORDER,
+            stroke_opacity=0.75,
             stroke_width=1.2,
         )
 
@@ -3150,18 +3701,18 @@ class HeaderBar(VGroup):
         right_edge_limit = x_right
 
         if badge_text:
-            b_col = badge_color or accent_color
+            b_col = badge_color or resolved_accent
             b_lbl = ProseText(
-                badge_text, font_size=18, color=b_col, font="Inter", weight="SEMIBOLD"
+                badge_text, font_size=18, color=b_col, font=body_font, weight="SEMIBOLD"
             )
             b_pill = RoundedRectangle(
                 width=b_lbl.width + 0.30,
                 height=min(0.40, max(0.32, b_lbl.height + 0.14)),
-                corner_radius=0.10,
-                fill_color=CARD_BG_ELEVATED,
-                fill_opacity=0.92,
+                corner_radius=0.04,
+                fill_color=_C.CARD_BG_ELEVATED,
+                fill_opacity=0.95,
                 stroke_color=b_col,
-                stroke_width=1.8,
+                stroke_width=1.6,
             )
             b_lbl.move_to(b_pill.get_center())
             self.badge_mob = VGroup(b_pill, b_lbl)
@@ -3176,16 +3727,16 @@ class HeaderBar(VGroup):
             segs: list[RoundedRectangle] = []
             for idx in range(1, total + 1):
                 if idx < active_1b:
-                    col, op = accent_color, 0.45
+                    col, op = resolved_accent, 0.45
                 elif idx == active_1b:
-                    col, op = accent_color, 1.0
+                    col, op = resolved_accent, 1.0
                 else:
-                    col, op = CARD_BORDER, 0.65
+                    col, op = _C.CARD_BORDER, 0.65
                 segs.append(
                     RoundedRectangle(
                         width=seg_w,
                         height=0.065,
-                        corner_radius=0.03,
+                        corner_radius=0.02,
                         fill_color=col,
                         fill_opacity=op,
                         stroke_width=0.0,
@@ -3201,19 +3752,19 @@ class HeaderBar(VGroup):
         self.act_mob: VGroup | None = None
         cursor_x = x_left
         if act_label:
-            dot = Dot(radius=0.055, color=accent_color)
-            act_txt = ProseText(act_label.upper(), font_size=15, color=GREY_B, font="Inter")
+            dot = Dot(radius=0.055, color=resolved_accent)
+            act_txt = ProseText(act_label.upper(), font_size=15, color=_C.MUTED, font=body_font)
             divider = Line(
                 np.array([0.0, -0.11, 0.0]),
                 np.array([0.0, 0.11, 0.0]),
-                stroke_color=GREY_D,
+                stroke_color=_C.CARD_BORDER,
                 stroke_width=1.4,
             )
             self.act_mob = VGroup(dot, act_txt, divider).arrange(RIGHT, buff=0.12)
             self.act_mob.move_to(np.array([cursor_x + self.act_mob.width / 2.0, row_y, 0.0]))
             cursor_x = float(self.act_mob.get_right()[0]) + 0.16
 
-        self.title_mob = ProseText(title, font_size=font_size, color=WHITE, font=font)
+        self.title_mob = ProseText(title, font_size=font_size, color=_C.INK, font=resolved_font)
         if self.title_mob.height > 0.44:
             self.title_mob.scale_to_fit_height(0.44)
         max_title_w = max(1.2, right_edge_limit - 0.35 - cursor_x)
@@ -3262,25 +3813,27 @@ def _resolve_layer_file(
 
 
 class EditorialFrame(Group):
-    """Dark-glass framed ``AnchorOverlayCard`` supporting pixel-registered multi-layer reveals."""
+    """Theme-native framed ``AnchorOverlayCard`` supporting pixel-registered multi-layer reveals."""
 
     def __init__(
         self,
         image_path: str | Path | AnchorOverlayCard,
         *,
         zone: SafeZone | None = None,
-        accent_color: str = BLUE_C,
+        accent_color: str | None = None,
         eyebrow: str | None = None,
         caption: str | None = None,
         aspect: str | None = "4:3",
-        corner_radius: float = 0.18,
+        corner_radius: float = 0.08,
         bezel_pad: float = 0.12,
         buff: float = 0.15,
-        glow: bool = True,
+        glow: bool = False,
         anchors_path: str | Path | None = None,
     ) -> None:
         super().__init__()
-        self._accent_color = accent_color
+        resolved_accent = accent_color if accent_color is not None else _C.PRIMARY
+        body_font = _active_body_font()
+        self._accent_color = resolved_accent
         self._aspect = aspect
         self._layer_paths: dict[str, Path] = {}
 
@@ -3297,6 +3850,7 @@ class EditorialFrame(Group):
             card = AnchorOverlayCard(
                 img_p,
                 anchors_path=resolved_anchors if resolved_anchors.is_file() else None,
+                blend_mode="auto",
             )
 
         self._anchors_path: Path | None = (
@@ -3331,14 +3885,14 @@ class EditorialFrame(Group):
         frame_w = card_w + 2.0 * pad
         frame_h = card_h + 2.0 * pad + header_h + footer_h
 
-        self.bg, self.glow, self.border, self.sheen = _build_glass_box_layers(
+        self.bg, self.glow, self.border, self.sheen = _build_card_chrome_layers(
             frame_w,
             frame_h,
             corner_radius=corner_radius,
-            fill_color=CARD_BG,
-            fill_opacity=0.95,
-            border_color=CARD_BORDER,
-            accent_color=accent_color,
+            fill_color=_C.CARD_BG,
+            fill_opacity=0.96,
+            border_color=_C.CARD_BORDER,
+            accent_color=resolved_accent,
             glow=glow,
             border_width=1.8,
         )
@@ -3348,7 +3902,7 @@ class EditorialFrame(Group):
             width=frame_w * 0.36,
             height=0.045,
             corner_radius=0.02,
-            fill_color=accent_color,
+            fill_color=resolved_accent,
             fill_opacity=0.95,
             stroke_width=0.0,
         ).move_to(np.array([0.0, frame_h / 2.0 - 0.0225, 0.0]))
@@ -3359,17 +3913,17 @@ class EditorialFrame(Group):
 
         self.eyebrow_mob: Mobject | None = None
         if eyebrow:
-            eb_txt = ProseText(eyebrow.upper(), font_size=14, color=accent_color, font="Inter")
+            eb_txt = ProseText(eyebrow.upper(), font_size=14, color=resolved_accent, font=body_font)
             max_eb_w = max(0.6, card_w - 0.20)
             if eb_txt.width > max_eb_w:
                 eb_txt.scale_to_fit_width(max_eb_w)
             eb_pill = RoundedRectangle(
                 width=eb_txt.width + 0.20,
                 height=min(0.26, eb_txt.height + 0.08),
-                corner_radius=0.07,
-                fill_color=CARD_BG_ELEVATED,
-                fill_opacity=0.95,
-                stroke_color=accent_color,
+                corner_radius=0.04,
+                fill_color=_C.CARD_BG_ELEVATED,
+                fill_opacity=0.96,
+                stroke_color=resolved_accent,
                 stroke_width=1.2,
             )
             eb_txt.move_to(eb_pill.get_center())
@@ -3387,7 +3941,7 @@ class EditorialFrame(Group):
 
         self.caption_mob: Mobject | None = None
         if caption:
-            cap = ProseText(caption, font_size=18, color=GREY_B, font="Inter")
+            cap = ProseText(caption, font_size=18, color=_C.MUTED, font=body_font)
             if cap.width > card_w:
                 cap.scale_to_fit_width(card_w)
             cap.move_to(
@@ -3474,7 +4028,7 @@ class ParallaxDiorama(Group):
         *,
         anchors_path: str | Path | None = None,
         overscan: float = 1.06,
-        scrim_color: str = SCRIM_BG,
+        scrim_color: str | None = None,
         scene: LectureScene | None = None,
         asset_id: str | None = None,
     ) -> None:
@@ -3498,7 +4052,7 @@ class ParallaxDiorama(Group):
 
         self.scene: LectureScene | None = scene
         self.overscan: float = max(1.0, float(overscan))
-        self.scrim_color: str = str(scrim_color)
+        self.scrim_color: str = str(scrim_color if scrim_color is not None else _C.SCRIM_BG)
         self.layers: dict[str, AnchorOverlayCard] = {}
         self._layer_order: list[str] = list(ordered_keys)
         self._base_layer_key: str = ordered_keys[0]
@@ -3852,12 +4406,14 @@ class ParallaxDiorama(Group):
         label: str,
         *,
         offset: np.ndarray | Sequence[float],
-        accent_color: str = BLUE_C,
-        font: str = "Inter",
+        accent_color: str | None = None,
+        font: str | None = None,
         font_size: float = 20,
         max_width: float = 4.2,
     ) -> VGroup:
         """Build a ``SAFE_FRAME``-clamped floating elbow-leader HUD callout (``_ctl_plane='hud'``, ``z=5.0``)."""
+        resolved_accent = accent_color if accent_color is not None else _C.PRIMARY
+        resolved_font = font if font is not None else _active_body_font()
         raw_anchor = self._resolve_point(anchor_or_uv)
         off_arr = np.asarray(offset, dtype=float).ravel()
         off_vec = np.array(
@@ -3869,18 +4425,18 @@ class ParallaxDiorama(Group):
             dtype=float,
         )
 
-        # Build compact dark-glass label pill
-        lbl = ProseText(label, font_size=font_size, color=WHITE, font=font)
+        # Build compact theme-native label pill
+        lbl = ProseText(label, font_size=font_size, color=_C.INK, font=resolved_font)
         max_lbl_w = max(0.8, float(max_width) - 0.34)
         if lbl.width > max_lbl_w:
             lbl.scale_to_fit_width(max_lbl_w)
         pill_rect = RoundedRectangle(
             width=lbl.width + 0.34,
             height=max(0.42, lbl.height + 0.18),
-            corner_radius=0.10,
-            fill_color=CARD_BG_ELEVATED,
-            fill_opacity=0.94,
-            stroke_color=accent_color,
+            corner_radius=0.04,
+            fill_color=_C.CARD_BG_ELEVATED,
+            fill_opacity=0.96,
+            stroke_color=resolved_accent,
             stroke_width=1.8,
         )
         lbl.move_to(pill_rect.get_center())
@@ -3917,9 +4473,9 @@ class ParallaxDiorama(Group):
         elbow_x = dx + 0.45 * (attach_x - dx)
         elbow_pt = np.array([elbow_x, py, 0.0], dtype=float)
 
-        leader = VMobject(stroke_color=accent_color, stroke_width=2.0)
+        leader = VMobject(stroke_color=resolved_accent, stroke_width=2.0)
         leader.set_points_as_corners([dot_pt, elbow_pt, attach_pt])
-        dot = Dot(point=dot_pt, radius=0.055, color=accent_color)
+        dot = Dot(point=dot_pt, radius=0.055, color=resolved_accent)
 
         callout = VGroup(leader, dot, pill)
         callout.leader = leader
@@ -4424,12 +4980,18 @@ def _iter_qa_mobjects(mobjects: Iterable[Mobject]) -> Iterator[Mobject]:
 
 
 class LectureScene(MovingCameraScene):
-    """Base scene combining Obsidian canvas, ``AudioTimeline``, ``StageManager``, CinemaKit v2 & QA."""
+    """Base scene combining V6 3-Theme canvas, ``AudioTimeline``, ``StageManager``, CinemaKit & QA."""
 
     ambient_mood: str | None = None
+    theme_id: str | None = None
+
+    def _resolve_workspace_dir(self) -> Path | None:
+        if self.scene_dir.parent.name == "04_scenes" and len(self.scene_dir.parents) >= 2:
+            return self.scene_dir.parents[1]
+        return None
 
     def _resolve_ambient_backdrop_path(self) -> Path | None:
-        """Resolve optional Obsidian Ambient Canvas PNG path with clean ``#000000`` fallback."""
+        """Resolve optional themed V6 Ambient Canvas PNG path with clean ``_C.CANVAS_BG`` fallback."""
         flag = os.environ.get("CTL_AMBIENT_CANVAS", "1").strip().lower()
         if flag in ("0", "false", "off", "none"):
             return None
@@ -4439,12 +5001,9 @@ class LectureScene(MovingCameraScene):
             env_mood = os.environ.get("CTL_SCENE_MOOD")
             if env_mood and env_mood.strip():
                 mood = env_mood.strip()
-        if (
-            not mood
-            and self.scene_dir.parent.name == "04_scenes"
-            and len(self.scene_dir.parents) >= 2
-        ):
-            sb_path = self.scene_dir.parents[1] / "02_pedagogy" / "director_storyboard.json"
+        ws_dir = self._resolve_workspace_dir()
+        if not mood and ws_dir is not None:
+            sb_path = ws_dir / "02_pedagogy" / "director_storyboard.json"
             if sb_path.is_file():
                 with contextlib.suppress(OSError, json.JSONDecodeError, ValueError, TypeError):
                     sb_data = json.loads(sb_path.read_text(encoding="utf-8"))
@@ -4458,26 +5017,34 @@ class LectureScene(MovingCameraScene):
             mood = "curiosity"
 
         mood_key = mood.strip().lower()
-        if mood_key == "none" or mood_key not in AMBIENT_MOOD_FILES:
+        if mood_key == "none" or mood_key not in AMBIENT_MOOD_NAMES:
             return None
-        candidate = resolve_backgrounds_dir() / AMBIENT_MOOD_FILES[mood_key]
+        active_tid = str(
+            (getattr(self, "theme", None) or _ACTIVE_THEME).get("theme_id")
+            or ctl_tokens.DEFAULT_THEME_ID
+        )
+        filename = resolve_ambient_backdrop_filename(active_tid, mood_key)
+        candidate = resolve_backgrounds_dir() / filename
         return candidate if candidate.is_file() else None
 
     def setup(self) -> None:
         super().setup()
-        self.camera.background_color = CANVAS_BG
-        self._install_fast_axis_aligned_image_renderer()
-        register_bundled_fonts()
-
         env_scene_dir = os.environ.get("CTL_SCENE_DIR")
         self.scene_dir = (Path(env_scene_dir) if env_scene_dir else Path.cwd()).resolve()
+
+        ws_dir = self._resolve_workspace_dir()
+        resolved_theme = ctl_tokens.resolve_theme_dict(ws_dir, explicit_theme=self.theme_id)
+        self.theme: dict[str, Any] = apply_theme(resolved_theme)
+        self.camera.background_color = _C.CANVAS_BG
+        self._install_fast_axis_aligned_image_renderer()
+        register_bundled_fonts()
 
         bg_path = self._resolve_ambient_backdrop_path()
         self._ambient_backdrop_path: Path | None = bg_path
         if bg_path is not None:
             self.camera.background_image = str(bg_path)
             self.camera.init_background()
-            # Ensure full obsidian gradient scales cleanly at non-1080p render sizes (e.g. draft 480p)
+            # Ensure themed ambient backdrop scales cleanly at non-1080p render sizes (e.g. draft 480p)
             with contextlib.suppress(OSError, ValueError, TypeError), Image.open(bg_path) as bg_im:
                 target_sz = (int(self.camera.pixel_width), int(self.camera.pixel_height))
                 if bg_im.size != target_sz and target_sz[0] > 0 and target_sz[1] > 0:
@@ -4605,26 +5172,27 @@ class LectureScene(MovingCameraScene):
         *,
         zone: SafeZone | None = LEFT_ZONE,
         layer: str | None = "layer_0",
-        accent_color: str = BLUE_C,
+        accent_color: str | None = None,
         eyebrow: str | None = None,
         caption: str | None = None,
-        corner_radius: float = 0.18,
+        corner_radius: float = 0.08,
         bezel_pad: float = 0.12,
         buff: float = 0.15,
-        glow: bool = True,
+        glow: bool = False,
         register_as: str | None = None,
         fallback_title: str | None = None,
         fallback_subtitle: str | None = None,
         fallback_icon: str | None = None,
     ) -> EditorialFrame | GlassCard:
         """Load an editorial plate in ``EditorialFrame``, auto-falling back to ``GlassCard``."""
+        resolved_accent = accent_color if accent_color is not None else _C.PRIMARY
         if self.is_asset_fallback(asset_id):
             card = GlassCard(
                 fallback_title or asset_id.replace("_", " ").title(),
                 body=fallback_subtitle,
                 icon=fallback_icon,
                 eyebrow=eyebrow,
-                accent_color=accent_color,
+                accent_color=resolved_accent,
                 corner_radius=corner_radius,
                 glow=glow,
             )
@@ -4671,7 +5239,7 @@ class LectureScene(MovingCameraScene):
         frame = EditorialFrame(
             display_path,
             zone=zone,
-            accent_color=accent_color,
+            accent_color=resolved_accent,
             eyebrow=eyebrow,
             caption=caption,
             corner_radius=corner_radius,
@@ -4691,20 +5259,22 @@ class LectureScene(MovingCameraScene):
         asset_id: str,
         *,
         overscan: float = 1.06,
-        scrim_color: str = SCRIM_BG,
+        scrim_color: str | None = None,
         register_as: str | None = None,
         fallback_title: str | None = None,
         fallback_subtitle: str | None = None,
         fallback_icon: str | None = None,
-        accent_color: str = BLUE_C,
+        accent_color: str | None = None,
     ) -> ParallaxDiorama | GlassCard:
         """Load an unboxed full-bleed ``ParallaxDiorama`` (``1..6`` layers), auto-falling back to ``GlassCard``."""
+        resolved_scrim = scrim_color if scrim_color is not None else _C.SCRIM_BG
+        resolved_accent = accent_color if accent_color is not None else _C.PRIMARY
         if self.is_asset_fallback(asset_id):
             card = GlassCard(
                 fallback_title or asset_id.replace("_", " ").title(),
                 body=fallback_subtitle,
                 icon=fallback_icon,
-                accent_color=accent_color,
+                accent_color=resolved_accent,
             )
             fit_in_zone(card, MAIN_STAGE, scene=self)
             self.stage.register(register_as or asset_id, card)
@@ -4770,7 +5340,7 @@ class LectureScene(MovingCameraScene):
             ordered,
             anchors_path=anchors_path if anchors_path.is_file() else None,
             overscan=overscan,
-            scrim_color=scrim_color,
+            scrim_color=resolved_scrim,
             scene=self,
             asset_id=asset_id,
         )
@@ -4936,11 +5506,11 @@ class LectureScene(MovingCameraScene):
         act_label: str | None = None,
         step_index: int | None = None,
         step_total: int | None = None,
-        accent_color: str = BLUE_C,
+        accent_color: str | None = None,
         badge_text: str | None = None,
         badge_color: str | None = None,
         font_size: float = 32,
-        font: str = "CMU Serif",
+        font: str | None = None,
         run_time: float = 0.40,
         sfx: str | None = "whoosh_in",
         hud_pinned: bool = True,
@@ -5041,13 +5611,9 @@ class LectureScene(MovingCameraScene):
         return 0.0
 
     def _install_fast_axis_aligned_image_renderer(self) -> None:
-        """Accelerate axis-aligned ``ImageMobject`` blits with viewport-clipped SIMD ``BICUBIC`` resize.
-
-        Manim's default ``Camera.display_image_mobject`` runs unvectorized ``Image.Transform.PERSPECTIVE``
-        across the full unclipped output quad (even for 0-alpha hidden layers), taking ~455 ms/layer at
-        1080p. Axis-aligned ``ParallaxDiorama`` / ``AnchorOverlayCard`` blits produce identical visual
-        output in ~4x less time using Pillow's SIMD ``resize(..., box=...)`` on the visible viewport slice
-        while skipping fully transparent images immediately. Any rotated/skewed image falls back verbatim.
+        """Accelerate axis-aligned ``ImageMobject`` blits with viewport-clipped SIMD ``BICUBIC`` resize
+        and V6 dual-mode compositing (``multiply`` on light paper, cached exterior-aware ``chalk_key``
+        on matte chalkboard, standard ``alpha`` for cards/diagrams).
         """
         cam = self.camera
         orig_display = getattr(cam, "display_image_mobject", None)
@@ -5091,7 +5657,45 @@ class LectureScene(MovingCameraScene):
             if vx1 <= vx0 or vy1 <= vy0:
                 return
 
-            src_h, src_w = raw_arr.shape[0], raw_arr.shape[1]
+            blend_mode = str(getattr(image_mobject, "_ctl_blend_mode", "alpha")).strip().lower()
+            src_arr = raw_arr
+            if src_arr.ndim == 3 and src_arr.shape[2] == 3:
+                rgba_buf = np.empty((src_arr.shape[0], src_arr.shape[1], 4), dtype=np.uint8)
+                rgba_buf[..., :3] = src_arr
+                rgba_buf[..., 3] = 255
+                src_arr = rgba_buf
+
+            if blend_mode == "chalk_key" and not _image_has_transparent_border(src_arr):
+                target_rgb = ctl_tokens.hex_to_rgb(_C.CANVAS_BG)
+                key_sig = (
+                    id(raw_arr),
+                    src_arr.shape[:2],
+                    target_rgb,
+                    src_arr[::64, ::64, :3].tobytes(),
+                )
+                cached_keyed = getattr(image_mobject, "_ctl_chalk_keyed_cache", None)
+                if cached_keyed is not None and cached_keyed[0] == key_sig:
+                    keyed_base = cached_keyed[1]
+                else:
+                    opaque_in = np.empty_like(src_arr)
+                    opaque_in[..., :3] = src_arr[..., :3]
+                    opaque_in[..., 3] = 255
+                    keyed_base = extract_chalk_key_rgba(opaque_in, target_bg_rgb=target_rgb)
+                    image_mobject._ctl_chalk_keyed_cache = (key_sig, keyed_base)
+                if int(src_arr[:, :, 3].min()) < 255:
+                    src_arr = keyed_base.copy()
+                    src_arr[..., 3] = np.clip(
+                        (
+                            keyed_base[..., 3].astype(np.float32)
+                            * (src_arr[..., 3].astype(np.float32) / 255.0)
+                        ),
+                        0.0,
+                        255.0,
+                    ).astype(np.uint8)
+                else:
+                    src_arr = keyed_base
+
+            src_h, src_w = src_arr.shape[0], src_arr.shape[1]
             su0 = max(0.0, min(float(src_w), (vx0 - tx0) * src_w / tw))
             sv0 = max(0.0, min(float(src_h), (vy0 - ty0) * src_h / th))
             su1 = max(0.0, min(float(src_w), (vx1 - tx0) * src_w / tw))
@@ -5101,6 +5705,7 @@ class LectureScene(MovingCameraScene):
 
             cache_key = (
                 id(raw_arr),
+                blend_mode,
                 vx0,
                 vy0,
                 vx1,
@@ -5110,19 +5715,30 @@ class LectureScene(MovingCameraScene):
                 round(su1, 3),
                 round(sv1, 3),
                 image_mobject.resampling_algorithm,
-                raw_arr[::64, ::64, :].tobytes(),
+                src_arr[::64, ::64, :].tobytes(),
             )
             cached = getattr(image_mobject, "_ctl_blit_cache", None)
             if cached is not None and cached[0] == cache_key:
                 resized = cached[1]
             else:
-                sub_img = Image.fromarray(raw_arr, mode="RGBA")
+                sub_img = Image.fromarray(src_arr, mode="RGBA")
                 resized = sub_img.resize(
                     (vx1 - vx0, vy1 - vy0),
                     resample=image_mobject.resampling_algorithm,
                     box=(su0, sv0, su1, sv1),
                 )
                 image_mobject._ctl_blit_cache = (cache_key, resized)
+
+            if blend_mode == "multiply":
+                blended_arr = composite_multiply_rgba(
+                    pixel_array[vy0:vy1, vx0:vx1],
+                    np.asarray(resized, dtype=np.uint8),
+                )
+                pixel_array[vy0:vy1, vx0:vx1] = blended_arr.astype(
+                    cam.pixel_array_dtype, copy=False
+                )
+                return
+
             dst_slice = Image.fromarray(pixel_array[vy0:vy1, vx0:vx1], mode=cam.image_mode)
             if dst_slice.mode != "RGBA":
                 dst_slice = dst_slice.convert("RGBA")
@@ -5218,10 +5834,10 @@ class LectureScene(MovingCameraScene):
         duration_s: float,
         start_cue: str | None = None,
         start_s: float | None = None,
-        accent_color: str = BLUE_C,
+        accent_color: str | None = None,
         eyebrow: str | None = None,
         caption: str | None = None,
-        corner_radius: float = 0.18,
+        corner_radius: float = 0.08,
         fade_in_s: float = 0.25,
         fade_out_s: float = 0.25,
         apply_saturation_grade: bool = False,
@@ -5231,6 +5847,8 @@ class LectureScene(MovingCameraScene):
         bezel: bool | None = None,
     ) -> Group:
         """Mount a pre-rendered ``html_motion`` / ``omni_video`` slot (keyframe in draft, sidecar in final)."""
+        resolved_accent = accent_color if accent_color is not None else _C.PRIMARY
+        body_font = _active_body_font()
         quality = os.environ.get("CTL_RENDER_QUALITY", "draft").strip().lower()
         is_final = quality.startswith("final")
         effective_bezel = (zone != FULL_BLEED) if bezel is None else bool(bezel)
@@ -5306,7 +5924,7 @@ class LectureScene(MovingCameraScene):
                     viewport = Rectangle(
                         width=zone.width,
                         height=zone.height,
-                        fill_color="#06090F",
+                        fill_color=_C.CANVAS_BG,
                         fill_opacity=1.0,
                         stroke_width=0.0,
                     ).move_to(zone.center)
@@ -5328,32 +5946,32 @@ class LectureScene(MovingCameraScene):
                 slot = EditorialFrame(
                     png_path,
                     zone=zone,
-                    accent_color=accent_color,
+                    accent_color=resolved_accent,
                     eyebrow=eyebrow,
                     caption=caption,
                     corner_radius=corner_radius,
                     anchors_path=anchors_path if anchors_path.is_file() else None,
                 )
             else:
-                # Deterministic dark-glass placeholder when no PNG exists yet
+                # Deterministic theme-native placeholder when no PNG exists yet
                 slot = Group()
                 ph_w = max(2.0, zone.width - 0.5)
                 ph_h = min(zone.height - 0.5, ph_w * 9.0 / 16.0)
-                bg, glow, border, sheen = _build_glass_box_layers(
+                bg, glow, border, sheen = _build_card_chrome_layers(
                     ph_w,
                     ph_h,
                     corner_radius=corner_radius,
-                    fill_color=CARD_BG,
-                    fill_opacity=0.95,
-                    border_color=CARD_BORDER,
-                    accent_color=accent_color,
-                    glow=True,
+                    fill_color=_C.CARD_BG,
+                    fill_opacity=0.96,
+                    border_color=_C.CARD_BORDER,
+                    accent_color=resolved_accent,
+                    glow=False,
                 )
                 viewport = RoundedRectangle(
                     width=max(0.8, ph_w - 0.24),
                     height=max(0.5, ph_h - 0.24),
-                    corner_radius=max(0.04, corner_radius - 0.04),
-                    fill_color="#06090F",
+                    corner_radius=max(0.02, corner_radius - 0.02),
+                    fill_color=_C.CANVAS_BG,
                     fill_opacity=1.0,
                     stroke_width=0.0,
                 )
@@ -5409,7 +6027,7 @@ class LectureScene(MovingCameraScene):
             viewport = Rectangle(
                 width=vp_w,
                 height=vp_h,
-                fill_color="#06090F",
+                fill_color=_C.CANVAS_BG,
                 fill_opacity=1.0,
                 stroke_width=0.0,
             ).move_to(zone.center)
@@ -5461,15 +6079,15 @@ class LectureScene(MovingCameraScene):
 
             frame_w = vp_w + 2.0 * pad
             frame_h = vp_h + 2.0 * pad + header_h + footer_h
-            bg, glow, border, sheen = _build_glass_box_layers(
+            bg, glow, border, sheen = _build_card_chrome_layers(
                 frame_w,
                 frame_h,
                 corner_radius=corner_radius,
-                fill_color=CARD_BG,
-                fill_opacity=0.95,
-                border_color=CARD_BORDER,
-                accent_color=accent_color,
-                glow=True,
+                fill_color=_C.CARD_BG,
+                fill_opacity=0.96,
+                border_color=_C.CARD_BORDER,
+                accent_color=resolved_accent,
+                glow=False,
                 border_width=1.8,
             )
             if glow is not None:
@@ -5478,8 +6096,8 @@ class LectureScene(MovingCameraScene):
             viewport = RoundedRectangle(
                 width=vp_w,
                 height=vp_h,
-                corner_radius=max(0.04, corner_radius - 0.04),
-                fill_color="#06090F",
+                corner_radius=max(0.02, corner_radius - 0.02),
+                fill_color=_C.CANVAS_BG,
                 fill_opacity=1.0,
                 stroke_width=0.0,
             ).move_to(np.array([0.0, vp_center_y, 0.0]))
@@ -5498,7 +6116,7 @@ class LectureScene(MovingCameraScene):
 
             bezel_grp.eyebrow_mob = None
             if eyebrow:
-                eb = ProseText(eyebrow.upper(), font_size=14, color=accent_color, font="Inter")
+                eb = ProseText(eyebrow.upper(), font_size=14, color=resolved_accent, font=body_font)
                 if eb.width > vp_w:
                     eb.scale_to_fit_width(vp_w)
                 eb.move_to(
@@ -5515,7 +6133,7 @@ class LectureScene(MovingCameraScene):
 
             bezel_grp.caption_mob = None
             if caption:
-                cap = ProseText(caption, font_size=18, color=GREY_B, font="Inter")
+                cap = ProseText(caption, font_size=18, color=_C.MUTED, font=body_font)
                 if cap.width > vp_w:
                     cap.scale_to_fit_width(vp_w)
                 cap.move_to(
@@ -5911,14 +6529,21 @@ class LectureScene(MovingCameraScene):
 
 __all__ = [
     "AMBIENT_MOOD_FILES",
+    "AMBIENT_MOOD_NAMES",
     "BLUE_C",
+    "BORDER_SOFT",
     "BOTTOM_CAPTION_SAFE",
     "CANVAS_BG",
+    "CANVAS_CENTER",
+    "CANVAS_EDGE",
     "CARD_BG",
     "CARD_BG_ELEVATED",
     "CARD_BORDER",
+    "CODE_INK",
     "CTL_PLANES",
     "DARK_INK",
+    "DARK_INK_GUARD",
+    "DIM_SCRIM_BG",
     "EQUATION_DOCK",
     "FULL_BLEED",
     "GOLD_C",
@@ -5928,10 +6553,11 @@ __all__ = [
     "GREY_C",
     "GREY_D",
     "GREY_E",
+    "INK",
     "LEFT_ZONE",
     "LOWER_STAGE",
     "MAIN_STAGE",
-    "OBSIDIAN_DIM_BG",
+    "NEGATIVE_C",
     "ORANGE_C",
     "PALETTE",
     "PARALLAX_HUD_SHIFT",
@@ -5940,16 +6566,28 @@ __all__ = [
     "PARALLAX_SPATIAL_SHIFT",
     "PARALLAX_SPATIAL_ZOOM",
     "PINK_C",
+    "POSITIVE_C",
+    "PRIMARY_C",
     "PURPLE_C",
     "RED_C",
     "RIGHT_ZONE",
     "SAFE_FRAME",
     "SCRIM_BG",
+    "SECONDARY_C",
     "SFX_CUE_NAMES",
     "SFX_REFRACTORY_S",
     "SFX_SWELL_LEAD_S",
+    "SURFACE_BG",
+    "SURFACE_CODE",
+    "SURFACE_ELEVATED",
     "TEAL_C",
+    "TERTIARY_C",
+    "TEXT_MUTED",
+    "TEXT_ON_ACCENT",
+    "TEXT_PRIMARY",
     "TOP_HEADER",
+    "WARNING_C",
+    "WARNING_FILL_C",
     "WHITE",
     "YELLOW_C",
     "_C",
@@ -5966,6 +6604,7 @@ __all__ = [
     "LectureScene",
     "MetricStatCard",
     "MonoText",
+    "ObsidianThemeRemovedError",
     "ParallaxDiorama",
     "ProseText",
     "SafeAxes",
@@ -5986,14 +6625,19 @@ __all__ = [
     "SafeZone",
     "StageGlow",
     "StageManager",
+    "active_theme",
+    "apply_theme",
     "card_group",
+    "composite_multiply_rgba",
     "enter",
     "exit_mob",
+    "extract_chalk_key_rgba",
     "fit_in_zone",
     "list_icons",
     "load_symbol_palette",
     "morph_formula",
     "register_bundled_fonts",
+    "resolve_ambient_backdrop_filename",
     "resolve_assets_root",
     "resolve_backgrounds_dir",
     "resolve_fonts_dir",
@@ -6001,5 +6645,6 @@ __all__ = [
     "stage_clear_except",
     "stagger_enter",
     "swap_cards",
+    "theme_tokens",
     "translate_formula_to_typst",
 ]
