@@ -97,6 +97,29 @@ EXPECTED_V5_PHASE2_WEBSCENE_TEMPLATES = (
     "normal_relight_stage.html",
 )
 
+EXPECTED_V5_PHASE3_SCRIPTS = (
+    "thumbnails.py",
+    "compile_shorts.py",
+    "export_explorable.py",
+    "dub_lecture.py",
+)
+
+EXPECTED_V5_PHASE3_THUMBNAIL_TEMPLATES = (
+    "thumb_dynamic_16x9.html",
+    "youtube_feed_sheet.html",
+)
+
+EXPECTED_V5_PHASE3_SHORTS_TEMPLATES = (
+    "_base_short_9x16.html",
+    "short_plate_story.html",
+    "short_math_widget.html",
+    "short_workbench_clip.html",
+)
+
+EXPECTED_V5_PHASE3_EXPLORABLE_TEMPLATES = ("_base_explorable.html",)
+
+EXPECTED_V5_PHASE3_MOTION_TEMPLATES = ("youtube_endscreen_coda.html",)
+
 EXPECTED_V5_VENDOR_LIBS = (
     "d3",
     "observable-plot",
@@ -330,7 +353,7 @@ def test_rules_agents_md_size_and_guardrails() -> None:
     agents_path = REPO_ROOT / "rules" / "AGENTS.md"
     assert agents_path.is_file()
     raw_bytes = agents_path.read_bytes()
-    # Keep < 10,000 B as the permanent CI ceiling (Phase 2 targets < 9,450 B to leave Phase 3 headroom).
+    # Keep < 10,000 B as the permanent CI ceiling (V5 Phase 3 targets < 9,650 B).
     assert len(raw_bytes) < 10_000, f"rules/AGENTS.md is {len(raw_bytes)} bytes (must be < 10,000)"
 
     text = raw_bytes.decode("utf-8")
@@ -376,15 +399,21 @@ def test_skill_md_frontmatter_and_skeleton() -> None:
     assert "visual_bible.py" in text
     assert "run_experiments.py" in text
     assert "critic_audit.py" in text
+    assert "thumbnails.py" in text
+    assert "compile_shorts.py" in text
+    assert "export_explorable.py" in text
+    assert "dub_lecture.py" in text
+    assert "--youtube-endscreen" in text
     assert "--music-dir" not in text, "Stale --music-dir flag must not appear in SKILL.md"
     assert "M0 Skeleton Notice" not in text, "Finalized SKILL.md must remove M0 skeleton notice"
 
     refs_dir = skill_path.parent / "references"
-    phase2_deep_refs = {
+    v5_deep_refs = {
         "web_scene_api.md",
         "computed_truth_lab.md",
         "story_world_and_genmedia.md",
         "critic_loop_guide.md",
+        "multiformat_distribution.md",
     }
     for ref_name in (
         "3b1b_style_spec.md",
@@ -392,13 +421,14 @@ def test_skill_md_frontmatter_and_skeleton() -> None:
         "computed_truth_lab.md",
         "story_world_and_genmedia.md",
         "critic_loop_guide.md",
+        "multiformat_distribution.md",
         "lecture_kit_api.md",
         "web_scene_api.md",
         "visual_craft_and_genmedia.md",
         "qa_rubric.md",
     ):
         ref_path = refs_dir / ref_name
-        min_bytes = 2_500 if ref_name in phase2_deep_refs else 500
+        min_bytes = 2_500 if ref_name in v5_deep_refs else 500
         assert ref_path.is_file() and ref_path.stat().st_size > min_bytes, (
             f"Missing/too-small {ref_path}"
         )
@@ -666,6 +696,82 @@ def test_bundled_v5_phase2_scripts_templates_and_zero_scipy() -> None:
     assert not scipy_offenders, f"Forbidden scipy imports in plugin scripts: {scipy_offenders}"
 
 
+def test_bundled_v5_phase3_scripts_templates_and_hygiene() -> None:
+    skill_dir = REPO_ROOT / "skills" / "chapter-to-lecture"
+    scripts_dir = skill_dir / "scripts"
+
+    for script_name in EXPECTED_V5_PHASE3_SCRIPTS:
+        script_path = scripts_dir / script_name
+        assert script_path.is_file() and script_path.stat().st_size > 0, (
+            f"Missing/empty Phase 3 script {script_name}"
+        )
+
+    thumbs_dir = skill_dir / "templates" / "thumbnails"
+    assert thumbs_dir.is_dir()
+    for tmpl_name in EXPECTED_V5_PHASE3_THUMBNAIL_TEMPLATES:
+        tmpl_path = thumbs_dir / tmpl_name
+        assert tmpl_path.is_file() and tmpl_path.stat().st_size > 0, (
+            f"Missing/empty Phase 3 thumbnail template {tmpl_name}"
+        )
+        tmpl_text = tmpl_path.read_text(encoding="utf-8")
+        assert "Inter" in tmpl_text, f"{tmpl_name} missing Inter font rule"
+        if tmpl_name == "thumb_dynamic_16x9.html":
+            assert "CMU Serif" not in tmpl_text, "Thumbnail template must ban CMU Serif"
+
+    shorts_dir = skill_dir / "templates" / "shorts"
+    assert shorts_dir.is_dir()
+    for tmpl_name in EXPECTED_V5_PHASE3_SHORTS_TEMPLATES:
+        tmpl_path = shorts_dir / tmpl_name
+        assert tmpl_path.is_file() and tmpl_path.stat().st_size > 0, (
+            f"Missing/empty Phase 3 Shorts template {tmpl_name}"
+        )
+        tmpl_text = tmpl_path.read_text(encoding="utf-8")
+        assert "__ctlSetTime" in tmpl_text, f"{tmpl_name} missing __ctlSetTime hook"
+        if tmpl_name == "_base_short_9x16.html":
+            assert "data-safe-ui" in tmpl_text, "_base_short_9x16.html missing data-safe-ui"
+
+    explorable_dir = skill_dir / "templates" / "explorable"
+    assert explorable_dir.is_dir()
+    for tmpl_name in EXPECTED_V5_PHASE3_EXPLORABLE_TEMPLATES:
+        tmpl_path = explorable_dir / tmpl_name
+        assert tmpl_path.is_file() and tmpl_path.stat().st_size > 0, (
+            f"Missing/empty Phase 3 explorable template {tmpl_name}"
+        )
+        tmpl_text = tmpl_path.read_text(encoding="utf-8")
+        assert "__ctlMode" in tmpl_text and "__ctlWidget" in tmpl_text
+        assert "data-no-overlap" in tmpl_text and "ctl-explorable-data" in tmpl_text
+
+    motion_dir = skill_dir / "templates" / "motion"
+    for tmpl_name in EXPECTED_V5_PHASE3_MOTION_TEMPLATES:
+        tmpl_path = motion_dir / tmpl_name
+        assert tmpl_path.is_file() and tmpl_path.stat().st_size > 0, (
+            f"Missing/empty Phase 3 motion template {tmpl_name}"
+        )
+        assert "__ctlSetTime" in tmpl_path.read_text(encoding="utf-8")
+
+    # Zero CJK .ttf binaries bundled in repo (use OS font fallback + glyph-tofu check instead)
+    bundled_ttfs = sorted(p.name for p in (REPO_ROOT / "assets" / "fonts").glob("*.ttf"))
+    assert bundled_ttfs == sorted(EXPECTED_FONTS), (
+        f"Unexpected bundled .ttf fonts (zero CJK .ttf binaries allowed): {bundled_ttfs}"
+    )
+
+    # .gitignore must explicitly cover *.m4a and Phase 3 generated distribution files
+    gitignore_lines = {
+        line.strip() for line in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    }
+    for required_pattern in (
+        "*.m4a",
+        "explorable.html",
+        "explorable_preview.png",
+        "youtube_feed_mockup.png",
+        "packaging_qa_report.json",
+        "shorts_manifest.json",
+    ):
+        assert required_pattern in gitignore_lines, (
+            f"Missing {required_pattern!r} entry in .gitignore"
+        )
+
+
 @pytest.mark.parametrize(
     "ignored_path",
     [
@@ -695,6 +801,20 @@ def test_bundled_v5_phase2_scripts_templates_and_zero_scipy() -> None:
         "web_gate_c_report.json",
         "05_output/youtube_publish_pack.md",
         "youtube_publish_pack.md",
+        "05_output/explorable.html",
+        "explorable.html",
+        "05_output/explorable_preview.png",
+        "explorable_preview.png",
+        "05_output/thumbnails/youtube_feed_mockup.png",
+        "youtube_feed_mockup.png",
+        "05_output/thumbnails/packaging_qa_report.json",
+        "packaging_qa_report.json",
+        "05_output/shorts/shorts_manifest.json",
+        "shorts_manifest.json",
+        "05_output/dubs/es-419/dub_es-419.m4a",
+        "dub_es-419.m4a",
+        "05_output/accessibility/audio_description_en.m4a",
+        "audio_description_en.m4a",
         "inputs/page1.heic",
         "inputs/photo_01.jpg",
         "chapter4_scan.pdf",
@@ -737,6 +857,7 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "skills/chapter-to-lecture/references/computed_truth_lab.md",
         "skills/chapter-to-lecture/references/story_world_and_genmedia.md",
         "skills/chapter-to-lecture/references/critic_loop_guide.md",
+        "skills/chapter-to-lecture/references/multiformat_distribution.md",
         "skills/chapter-to-lecture/assets/ctl_tokens.json",
         "skills/chapter-to-lecture/assets/vendor/manifest.json",
         "skills/chapter-to-lecture/assets/vendor/ctl/web_lecture_kit.js",
@@ -746,6 +867,14 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "skills/chapter-to-lecture/assets/vendor/three/LICENSE.txt",
         "skills/chapter-to-lecture/templates/motion/act_stinger.html",
         "skills/chapter-to-lecture/templates/motion/animated_code_diff.html",
+        "skills/chapter-to-lecture/templates/motion/youtube_endscreen_coda.html",
+        "skills/chapter-to-lecture/templates/thumbnails/thumb_dynamic_16x9.html",
+        "skills/chapter-to-lecture/templates/thumbnails/youtube_feed_sheet.html",
+        "skills/chapter-to-lecture/templates/shorts/_base_short_9x16.html",
+        "skills/chapter-to-lecture/templates/shorts/short_plate_story.html",
+        "skills/chapter-to-lecture/templates/shorts/short_math_widget.html",
+        "skills/chapter-to-lecture/templates/shorts/short_workbench_clip.html",
+        "skills/chapter-to-lecture/templates/explorable/_base_explorable.html",
         "skills/chapter-to-lecture/templates/web_scenes/_base_web_scene.html",
         "skills/chapter-to-lecture/templates/web_scenes/world_3d_orbit.html",
         "skills/chapter-to-lecture/templates/web_scenes/act_stinger_v2.html",
@@ -761,6 +890,10 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "skills/chapter-to-lecture/scripts/lint_web_scene.py",
         "skills/chapter-to-lecture/scripts/run_experiments.py",
         "skills/chapter-to-lecture/scripts/critic_audit.py",
+        "skills/chapter-to-lecture/scripts/thumbnails.py",
+        "skills/chapter-to-lecture/scripts/compile_shorts.py",
+        "skills/chapter-to-lecture/scripts/export_explorable.py",
+        "skills/chapter-to-lecture/scripts/dub_lecture.py",
     ],
 )
 def test_gitignore_does_not_ignore_plugin_files(tracked_path: str) -> None:

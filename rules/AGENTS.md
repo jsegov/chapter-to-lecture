@@ -48,6 +48,7 @@ Always-on invariants for `chapter-to-lecture`. Full procedures, schemas, and API
 - **Music & IP Hygiene:** Cached `lyria-4` (`music_bed.py`, never shell-expand `$PLUGIN_DATA/music`) or `--no-music`. Zero Pi creatures, Rubinetti music, `manim-dsa`, `ManimML`, AGPL `PyMuPDF` (`pypdfium2`), or GSAP; `figure_policy: "redraw_first"`; never commit scans, PDFs, `lectures/`, `youtube_publish_pack.md`, `web_gate_c_report.json`, or `.env`.
 - **Stage 2b & World (`computed_truth_lab.md`, `story_world_and_genmedia.md`):** `run_experiments.py` (`L16`/`CTL021`, pure NumPy, `<=6px` depth); `--init-world`, `.cube` LUT, `omni_video`, vertical stems.
 - **Critic (`critic_loop_guide.md`):** `critic_audit.py` 3.5/4.5/6 (OCR grep, `>=1s`, 90s CP-2).
+- **Stage 6b (`multiformat_distribution.md`):** `{thumbnails,compile_shorts,export_explorable,dub_lecture}.py`, `--youtube-endscreen`, `L17`; 16:9 sidecar only, standalone audio.
 
 ---
 

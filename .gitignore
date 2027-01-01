@@ -25,6 +25,15 @@ final_sanity_report.json
 ab_compare_report.json
 web_gate_c_report.json
 youtube_publish_pack.md
+explorable.html
+explorable_preview.png
+youtube_feed_mockup.png
+packaging_qa_report.json
+shorts_manifest.json
+shorts_upload_notes.md
+thumbnail_plan.json
+dub_report_*.json
+ad_script_en.json
 *.cube
 *.qa.json
 

@@ -3,13 +3,16 @@ name: chapter-to-lecture
 description: >-
   Convert textbook chapter photos or PDFs into standalone 18-26 minute
   3Blue1Brown-style YouTube lecture videos locally (1080p30 H.264/AAC MP4 with
-  chapter markers, captions, and youtube_publish_pack.md) using Stage 2b
+  chapter markers, sidecar captions, and youtube_publish_pack.md) using Stage 2b
   Computed-Truth experiments, persistent Story World kits (4K map, 6-pose RGBA
   silhouettes, .cube LUT), TeX-free ManimCE CinemaKit v2 + ParallaxDiorama,
   co-equal offline Playwright WebScene, Gemini 3.8 Flash TTS + vertical lyria-4
-  stems, gemini-nano-banana-3 / omni_video / 3D normals, and a tiered multimodal
-  Critic Loop. Use when the user uploads textbook pages or a PDF and asks to
-  create, plan, inspect, edit, or re-render a video lecture.
+  stems, gemini-nano-banana-3 / omni_video / 3D normals, a tiered multimodal
+  Critic Loop, and optional Stage 6b multi-format distribution (Dynamic
+  Thumbnails, full-bleed 9:16 Shorts, zero-dep HTML explorables, same-voice MLA
+  dubs, opt-in end-screen coda, and Descriptive Audio). Use when the user uploads
+  textbook pages or a PDF and asks to create, plan, inspect, edit, export, or
+  re-render a video lecture.
 license: MIT
 compatibility: >-
   Requires local uv, ffmpeg/ffprobe, local Chrome (or Playwright chromium-headless-shell),
@@ -147,15 +150,15 @@ $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA "chapter-to-lecture\ve
         --workspace "<CHAPTER_DIR>" --experiments all --max-cost-usd 0.25 --json
     ```
     *(Supports `--timeout-s 60`, `--seed 42`, `--params`, `--dry-run`, `--force`; cache hits skip execution at `$0.00`. Never hand-edit frozen JSONs!)*
-- **Storyboard Compilation & Deterministic Linting (`L01`–`L16`):**
+- **Storyboard Compilation & Deterministic Linting (`L01`–`L17`):**
   - Write `<CHAPTER_DIR>/02_pedagogy/director_storyboard.json` citing real Stage 2b computed numbers (`experiment_ref` / `data_ref`), V5 Cinema Motion fields, `scene_engine`, silent internal `omitted_topics[]`, and applying **Patrick Winston's Cold-Outsider Test** aloud.
-  - Run deterministic pedagogical, pacing, schema, spoken-craft, anti-slide-deck, V5 Cinema Motion, Computed-Truth epistemic honesty, Omni audio hygiene, math, and standalone self-containment linter (**`L01`–`L16`**, writes `02_pedagogy/storyboard_lint_report.json`) and iterate until exit `0`:
+  - Run deterministic pedagogical, pacing, schema, spoken-craft, anti-slide-deck, V5 Cinema Motion, Computed-Truth epistemic honesty, Omni audio hygiene, accessibility deixis, math, and standalone self-containment linter (**`L01`–`L17`**, writes `02_pedagogy/storyboard_lint_report.json`) and iterate until exit `0`:
     ```bash
     UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
       uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/lint_storyboard.py" \
         --workspace "<CHAPTER_DIR>" --v5 --strict --json
     ```
-    *(Enforces `L11` standalone self-containment [permitting timeless domain world-map intros/outros], V5 `L12`–`L15` motion grammar, and **`L16a`–`L16d`** [frozen artifact SHA-256 & `llm_simulated_raters` disclosure, `<= 35%` demo runtime cap, zero orphaned `experiment_ref`, and `omni_video` `strip_audio: false` `0.0s` narration-overlap guard].)*
+    *(Enforces `L11` standalone self-containment [permitting timeless domain world-map intros/outros], V5 `L12`–`L15` motion grammar, **`L16a`–`L16d`** [frozen artifact SHA-256 & `llm_simulated_raters` disclosure, `<= 35%` demo runtime cap, zero orphaned `experiment_ref`, and `omni_video` `strip_audio: false` `0.0s` narration-overlap guard], and always-on WARNING-only **`L17`** Concept-Named Deixis guard.)*
 
 ---
 
@@ -256,13 +259,13 @@ Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
 
 ## Stage 6 — Micro-SFX Mixing, Lossless FFmpeg Assembly, Master Sanity, YouTube Publish Pack, Memory Commit & **HITL CP-3**
 
-1. **Overrun-reconciled audio mastering (`-14 LUFS`, sidechain ducking, NumPy D-minor studio micro-SFX + `ambient_clips[]` bus + D5+A5 Pause & Ponder chime) + lossless `-c:v copy` concat across mixed Manim + `WebScene` clips + captions (`.srt`/`.vtt`) + `FFMETADATA1` chapters + `05_output/youtube_publish_pack.md`:**
+1. **Overrun-reconciled audio mastering (`-14 LUFS`, sidechain ducking, NumPy D-minor studio micro-SFX + `ambient_clips[]` bus + D5+A5 Pause & Ponder chime) + lossless `-c:v copy` concat across mixed Manim + `WebScene` clips + CJK-safe sidecar captions (`.srt`/`.vtt`, NEVER burned on 16:9) + `FFMETADATA1` chapters + `05_output/youtube_publish_pack.md`:**
    ```bash
    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
      uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/assemble.py" \
        --workspace "<CHAPTER_DIR>" --quality final
    ```
-   *(Optional flags: `--no-music`, `--no-ponder-chime`, `--no-sfx`, `--strict-timing`, `--dry-run`, `--target-lufs -14.0`, `--target-tp -1.0`.)*
+   *(Optional flags: `--youtube-endscreen [--endscreen-duration-s 15.0]` [opt-in lossless `-c:v copy` 15s ambient visual coda with zero spoken audio and unobstructed `640×360` + `296×296` Studio docks], `--caption-locale <bcp47>` [e.g. `ja-JP`, `zh-CN`, `ko-KR` for CJK-safe sidecar wrapping], `--no-music`, `--no-ponder-chime`, `--no-sfx`, `--strict-timing`, `--dry-run`, `--target-lufs -14.0`, `--target-tp -1.0`.)*
 
 2. **Lightweight Stage 6 Master Sanity (`~$0.015`, ~`10s`; optional regression check on `lecture_final.mp4`):**
    ```bash
@@ -292,14 +295,62 @@ Confirm `GEMINI_API_KEY` is exported in the environment before running Stage 3.
 
 ---
 
+## Stage 6b — Optional Multi-Format Distribution & Accessibility
+
+Load [`references/multiformat_distribution.md`](./references/multiformat_distribution.md) before running any optional Phase 3 export. Primary 16:9 narration remains 100% standalone (zero spoken plugs), 16:9 captions stay sidecar-only, and Reveal.js decks / Anki / study sheets / raw RSS podcasts remain explicitly rejected (use the `$0` YouTube Podcasts playlist tip instead).
+
+1. **Dynamic Thumbnails (`thumbnails.py` — fast-trackable after Phase 1; `~$0.11` Standard / `~$0.06` `--batch` + `$0.00`/locale):**
+   ```bash
+   UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+     uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/thumbnails.py" \
+       --workspace "<CHAPTER_DIR>" [--batch] [--locales es-419,ja-JP] [--video-uri "<URI>"] --json
+   ```
+   *(Builds 3 concept-legible beat-cited `1280×720` `< 2 MB` upright `Inter-Bold` thumbnails + dark-mode `youtube_feed_mockup.png` [`380×214` + `168×94`] + 2-stage Math-Consistency VLM Gate [`factual_math_check == "FAIL"` hard block, `0s..35s` `--video-uri` check] + OS CJK glyph-tofu check; updates `youtube_publish_pack.md`.)*
+
+2. **Code-Native 9:16 YouTube Shorts (`compile_shorts.py` — `$0.00` base / `~$0.002` `--hook-tts` or `--use-vlm-shortlist`):**
+   ```bash
+   UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+     uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/compile_shorts.py" \
+       --workspace "<CHAPTER_DIR>" [--select s03_b05:s03_b06] [--max-shorts 3] [--hook-tts] [--use-vlm-shortlist] --json
+   ```
+   *(Responsive `1080×1920 @ 30fps CFR bt709` full-bleed re-layouts [NOT crops], `64px` feathered opaque fallback, verbatim `book_unifier.cube`, strict `840×960` safe box [`x: 48..888, y: 288..1248`], burned karaoke + sidecar `.vtt`, `SHORT_SAFE_BOX` / `SHORT_ART_COVERAGE` + `short_0<k>_safezone_qa.png`, clean stem mastering with `vertical_manifest.json["phase_locked"]` `2.5s` `acrossfade` fallback, Related Video funnel banning `#shorts` spam, and `<!-- CTL_SPEC3_SHORTS_LINKS -->` update.)*
+
+3. **Zero-Dependency Interactive Web Explorable (`export_explorable.py` — `$0.00` deterministic compile):**
+   ```bash
+   UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+     uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/export_explorable.py" \
+       --workspace "<CHAPTER_DIR>" [--youtube-id "<11_CHAR_ID>"] [--static-dir "<DIR>"] --json
+   # Post-upload 1-second deep-link patch:
+   UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+     uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/export_explorable.py" \
+       --workspace "<CHAPTER_DIR>" --patch-youtube-id "<11_CHAR_ID>" [--explorable-url "<URL>"] --json
+   ```
+   *(Compiles `05_output/explorable.html` `<= 2.5 MB` activating `window.__ctlMode = "interactive"` + SHA-256 `ExperimentArtifact` JSON + `youtu.be/<ID>?t=<sec>` deep-links + dual-viewport Playwright QA [`1280×900` & `390×844`, `0` external requests, `0` overlaps, `EXPLORABLE_PRESET_MATH`] -> `explorable_preview.png`; vendor-neutral hosting on GitHub Pages / Cloudflare Pages / Netlify Drop.)*
+
+4. **Same-Voice Cross-Lingual MLA Dubbing & YouTube Studio Descriptive Audio (`dub_lecture.py`):**
+   ```bash
+   # Same-Voice Cross-Lingual MLA (~$0.52/lang Batch default; ~$0.47/lang --tts-model gemini-3.8-flash-lite-tts):
+   UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+     uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/dub_lecture.py" \
+       --workspace "<CHAPTER_DIR>" --lang es-419 --lang ja-JP [--tier A|B] [--tts-mode batch] --json
+   # Opt-in YouTube Studio Descriptive Audio (~$0.05-$0.12; Charon/Iapetus in >= 1.4s gaps, -10 dB music duck):
+   UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
+     uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/dub_lecture.py" \
+       --workspace "<CHAPTER_DIR>" --descriptive-audio [--ad-voice Charon|Iapetus] --json
+   ```
+   *(Reuses locked Book Voice ID [zero `bootstrap_voice()`], isochronic beat budgets with `<= 1.12×` `atempo` cap, clean stem remix -> `05_output/dubs/<lang>/dub_<lang>.m4a` + CJK-safe sidecar captions + `$0` localized thumbnails; AD writes `05_output/accessibility/audio_description_en.m4a` + `ad_script_en.json`.)*
+
+---
+
 ## Progressive-Disclosure References (Load On Demand)
 
 - [`references/3b1b_style_spec.md`](./references/3b1b_style_spec.md) — `style_spec_3b1b_v3` + V5 Cinema Motion Grammar: Standalone YouTube Subject Contract (`18–26 min`, `6–9` scenes), Closure Principle, 4-Beat Causal Link Law, Formula Double-Read, Operational Scale Calibration, No Unpacked Name-Drops, zero spoken book credits / `"Further Reading"` end cards, 8 `ShotType`s / 7 `TransitionIn`s / 7 `CameraMove`s (`L12`–`L15` anti-slide-deck caps), style maps & canonical `_C` / `ctl_tokens.json` palette (Stage 2, Stage 5)
-- [`references/storyboard_schema.md`](./references/storyboard_schema.md) — Locked Pydantic v2 `StrictModel` JSON contracts + Seam A V5 extensions (`ShotType`, `TransitionIn`, `CameraMove`, `SceneEngine`, `WebSceneArchetype`, `WordCueSpec`, `ExperimentArtifact`, `CriticAuditReport`, `WorldKitRecord`, `WorldBibleRegistry`, `TelemetrySummary` 2027 fields), CP-1 outline template, `L01`–`L16` lint codes, SHA-256 DAG nodes & legacy hash preservation (Stage 1, Stage 2)
+- [`references/storyboard_schema.md`](./references/storyboard_schema.md) — Locked Pydantic v2 `StrictModel` JSON contracts + Seam A V5 extensions (`ShotType`, `TransitionIn`, `CameraMove`, `SceneEngine`, `WebSceneArchetype`, `WordCueSpec`, `ExperimentArtifact`, `CriticAuditReport`, `WorldKitRecord`, `WorldBibleRegistry`, `TelemetrySummary` 2027 fields), CP-1 outline template, `L01`–`L17` lint codes, SHA-256 DAG nodes & legacy hash preservation (Stage 1, Stage 2)
 - [`references/computed_truth_lab.md`](./references/computed_truth_lab.md) — Stage 2b Computed-Truth Lab: post-CP-1 / pre-storyboard placement, 5-Gate Demo-vs-Illustration Rubric (`20–30%` runtime target, `L16b <= 35%`), `run_experiments.py` CLI & `ExperimentContext` API, frozen `ExperimentArtifact` SHA-256 cache invariant, portable 9-domain local catalog (zero `scipy`, zero host `gcc`), Manim `load_experiment()` (`experiment_refs.json`) + `WebScene` `data_ref` (`eval_harness_replay.html`, `sim_playground_canvas.html`, `window.__ctlWidget`), and `L16a–d` / `CTL021` guardrails (Stage 2, Stage 2b, Stage 4, Stage 5)
 - [`references/story_world_and_genmedia.md`](./references/story_world_and_genmedia.md) — Persistent Story World & State-Locked GenMedia: `visual_bible.py --init-world` (4K Discipline Map `<= 2.42×`, lean 6-pose `768×768` RGBA silhouettes w/ `3–5` beats/20-min restraint, `33×33×33` `book_unifier.cube` Step-4 `lut3d`), 60s Cold Open & Standalone Visual-Outro Skyway Tease (`world_map_flyin.html`, `L11` purity), stateful prop evolution (`world_prop_id`, `reference_lock`/`hard_mask`/`stateful_chain` 55-day TTL), `omni_video` (`strip_audio=True` & `L16d`), 3D surface normals (`normal_relight_stage.html`, `ambient >= 0.78`, hard ban `abs(depth_parallax_px) > 6`), and 1-stem-per-turn vertical `lyria-4` scoring (`music_bed.py --mode vertical` pure-NumPy FFT onset sync) (Stage 2, Stage 3b, Stage 4, Stage 5)
 - [`references/critic_loop_guide.md`](./references/critic_loop_guide.md) — Automated Multimodal Critic Loop (`critic_audit.py`): Stage 3.5 Audio-Only Ear Check (DSP + `gemini-helium` `AUDIO` + `natural_breath` filter), Stage 4.5 tiered `480p15` Draft Screening (Tier 0 `gemini-decision-2` w/ Gate 1 H4 `visual_dynamism < 2.51` floor, Tier 1 fixed-`thinking_level` cached `STATIC LOW` Watch-Notes + Closed-Book Student Quiz + 3-Persona Visual Honesty, Tier 2 AST `STATIC HIGH 2fps` `thinking_level="low"` zooms, optional dual-order `AB`+`BA` `--ab-compare`), Stage 6 `--stage final-sanity`, and all 4 locked Neuro-Symbolic & Anti-Goodhart Guardrails feeding the `<= 45`-line 90-second `critic_cp2_digest.md` (Stage 3.5, Stage 4.5, Stage 6)
+- [`references/multiformat_distribution.md`](./references/multiformat_distribution.md) — Optional Stage 6b Multi-Format Distribution & Accessibility (`V5.3` Creator Studio): Dynamic Thumbnails (`thumbnails.py`: 3 beat-cited `1280×720` `< 2 MB` upright `Inter-Bold` candidates, RGBA 4-corner guard, 2-stage Math-Consistency VLM Gate + `0s..35s` `--video-uri` check, `$0` `--locales` + OS CJK glyph-tofu guard), Code-Native 9:16 Shorts (`compile_shorts.py`: full-bleed `1080×1920`, `840×960` safe box, `SHORT_SAFE_BOX`/`SHORT_ART_COVERAGE`, burned karaoke + `.vtt`, `phase_locked` `2.5s` `acrossfade` fallback, Related Video funnel), Zero-Dep Explorable (`export_explorable.py`: `explorable.html <= 2.5 MB`, `window.__ctlMode = "interactive"`, SHA-256 `ExperimentArtifact`, `youtu.be` deep-links, dual-viewport QA + `EXPLORABLE_PRESET_MATH`), and Milestone 3D (`dub_lecture.py` locked-voice MLA Batch default + `<= 1.12×` `atempo` + `--descriptive-audio` `Charon`/`Iapetus`, `assemble.py` CJK-safe sidecar captions & opt-in `-c:v copy` `--youtube-endscreen`, Rule `L17` Concept-Named Deixis) (Stage 2, Stage 6, Stage 6b)
 - [`references/lecture_kit_api.md`](./references/lecture_kit_api.md) — `lecture_kit.py`, `CinemaKit` v2 & V5 Motion full API (`ParallaxDiorama`/`load_diorama`, `load_experiment()`, plane-aware `verify_frame()` / `CTL_PLANES`, HUD-pinned `HeaderBar`/`pin_to_hud`/`hide_header`, `StageManager.dock/rack_focus/handoff`, `FULL_BLEED` `bezel=False`, `AudioTimeline.word_time`/`wait_until_word`, apex `sfx`, `SafeIcon`, orthogonal D2 `card.trace_route`), `render_assets.py` payloads, full 21-item hidden-TeX ban list, `CTL001`–`CTL021` AST rules & RITL-DOC recipes (Stage 4, Stage 5)
 - [`references/web_scene_api.md`](./references/web_scene_api.md) — Co-equal `WebScene` engine reference: `ctl_tokens.json` & `ctl_tokens.py`, offline `https://ctl.local/**` virtual origin, pure-MIT/ISC vendor pack (`<= 3 MiB`, zero GSAP/CDN/Node.js), `web_lecture_kit.js` & Seam B (`__ctlMode`/`__ctlTokens`/`__ctlData`/`__ctlAnchors`/`__ctlWidget`), 10 Tier-A `templates/web_scenes/*.html` archetypes + Tier-B `scene.html`, 4-worker 2D sharding vs 1-worker WebGL2 SwiftShader guard, `WCTL001`–`WCTL008` static lint & runtime DOM Gate C (Stage 2, Stage 4, Stage 5)
 - [`references/visual_craft_and_genmedia.md`](./references/visual_craft_and_genmedia.md) — `editorial_standard` & `deterministic_pro` visual craft guide: `BookVisualBible` (`visual_bible.py`), native `gemini-nano-banana-3` (`1..6` layers, `medium` thinking, stateless `generateContent` JSONL Batch, NO NB3 Flex, real modality-split billing via `gemini_qa.py`), Gate 1 H6–calibrated 3-stage Gate B.5 (`NumPy` -> `gemini-decision-2` -> `gemini-helium`), `ParallaxDiorama` & `CinemaKit` v2, Playwright `html_motion` (`45s` cap), Step-4 full-bleed pass-through, and D-minor micro-SFX bus (Stage 2, Stage 4, Stage 5)
-- [`references/qa_rubric.md`](./references/qa_rubric.md) — Multi-Gate QA pass/fail rubric (Gate A `L01`–`L16` + Pedagogical Craft, Gate B.5 `NumPy` + `gemini-decision-2` [`dsg >= 0.65`] + `gemini-helium` [`>= 3.4` on 5/5 flags] + Omni Video QA, Gate B `CTL001`–`CTL021` + plane-aware BBox + `WCTL001`–`WCTL008` + DOM Gate C + 3×3 Contact Sheet + Stage 4.5 Multimodal Critic Loop, Gate C Stage 3 Audio QA + Stage 3.5 Ear Check + Stage 6 mixed-engine lossless `-c:v copy`, `.cube` LUT, `final-sanity` & `youtube_publish_pack.md` audit) and repair decision tree (Stage 3.5, Stage 4, Stage 4.5, Stage 5, Stage 6)
+- [`references/qa_rubric.md`](./references/qa_rubric.md) — Multi-Gate QA pass/fail rubric (Gate A `L01`–`L17` + Pedagogical Craft, Gate B.5 `NumPy` + `gemini-decision-2` [`dsg >= 0.65`] + `gemini-helium` [`>= 3.4` on 5/5 flags] + Omni Video QA, Gate B `CTL001`–`CTL021` + plane-aware BBox + `WCTL001`–`WCTL008` + DOM Gate C + 3×3 Contact Sheet + Stage 4.5 Multimodal Critic Loop, Gate C Stage 3 Audio QA + Stage 3.5 Ear Check + Stage 6 mixed-engine lossless `-c:v copy`, `.cube` LUT, `final-sanity` & `youtube_publish_pack.md` audit) and repair decision tree (Stage 3.5, Stage 4, Stage 4.5, Stage 5, Stage 6)

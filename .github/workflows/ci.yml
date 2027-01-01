@@ -142,7 +142,7 @@ jobs:
           assert not gsap_tracked, f"Forbidden GSAP tracked in vendor paths: {gsap_tracked}"
 
           forbidden_prefixes = ("lectures/", ".venv/", ".manim_media/", "inputs/", "01_ingested/", "02_pedagogy/", "03_audio/", "04_scenes/", "05_output/")
-          forbidden_suffixes = (".pdf", ".heic", ".mp4", ".wav", ".mp3", ".srt", ".vtt", ".cube")
+          forbidden_suffixes = (".pdf", ".heic", ".mp4", ".wav", ".mp3", ".m4a", ".srt", ".vtt", ".cube")
           allowed_bundled_wavs = {
               f"assets/sfx/{cue}.wav"
               for cue in (
@@ -172,6 +172,14 @@ jobs:
               "ab_compare_report.json",
               "web_gate_c_report.json",
               "youtube_publish_pack.md",
+              "explorable.html",
+              "explorable_preview.png",
+              "youtube_feed_mockup.png",
+              "packaging_qa_report.json",
+              "shorts_manifest.json",
+              "shorts_upload_notes.md",
+              "thumbnail_plan.json",
+              "ad_script_en.json",
           )
           bad = [
               p for p in tracked
