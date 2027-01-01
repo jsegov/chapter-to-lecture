@@ -1,16 +1,16 @@
-# Multi-Format Distribution, Localization & Accessibility Guide (V5 Phase 3)
+# Multi-Format Distribution, Localization & Accessibility Guide (V6 Creator Studio)
 
-Load this reference during **Stage 6b (Optional Multi-Format Distribution & Accessibility)** — or right after Phase 1 when fast-tracking Milestone 3A (`thumbnails.py`). Every CLI flag, threshold, geometry box, schema contract, and output path below is locked 1:1 to `scripts/thumbnails.py`, `scripts/compile_shorts.py`, `scripts/export_explorable.py`, `scripts/dub_lecture.py`, `scripts/assemble.py`, `scripts/lint_storyboard.py`, `scripts/doctor.py`, and `templates/{thumbnails,shorts,explorable,motion}/`.
+Load this reference during **Stage 6b (Optional Multi-Format Distribution & Accessibility)** — or right after Stage 2 when fast-tracking Milestone 3A (`thumbnails.py`). Every CLI flag, threshold, geometry box, schema contract, and output path below is locked 1:1 to `scripts/thumbnails.py`, `scripts/compile_shorts.py`, `scripts/export_explorable.py`, `scripts/dub_lecture.py`, `scripts/assemble.py`, `scripts/lint_storyboard.py`, `scripts/doctor.py`, and `templates/{thumbnails,shorts,explorable,motion}/`.
 
 ---
 
 ## 1. Architecture, Standing Contracts & Scope Discipline
 
-Phase 3 compiles the lecture's **single semantic source** (`02_pedagogy/director_storyboard.json`, word-aligned `03_audio/*_audio_manifest.json`, clean `03_audio/music_bed_48k.wav` + `03_audio/sfx_bus_48k.wav` + `lyria-4` vertical stems, zero-text NB3 plates, dual-mode `WebScene` widgets, and frozen SHA-256 `02_pedagogy/experiments/<exp_id>.json`) into four optional YouTube-and-web deliverables:
+Stage 6b compiles the lecture's **single semantic source** (`02_pedagogy/director_storyboard.json`, active V6 `ThemeManifest`, word-aligned `03_audio/*_audio_manifest.json`, clean `03_audio/music_bed_48k.wav` + `03_audio/sfx_bus_48k.wav` + `lyria-4` vertical stems, zero-text NB3 plates, dual-mode `WebScene` widgets, and frozen SHA-256 `02_pedagogy/experiments/<exp_id>.json`) into four optional YouTube-and-web deliverables:
 
 | Milestone | Script & Templates | Output Pack (`05_output/`) | Typical 2027 Spend |
 |---|---|---|---|
-| **3A — Dynamic Thumbnails** *(Fast-trackable after Phase 1)* | `thumbnails.py` + `templates/thumbnails/{thumb_dynamic_16x9,youtube_feed_sheet}.html` | `thumbnails/thumb_{A,B,C}_<slug>.png`, `youtube_feed_mockup.png`, `thumbnail_plan.json`, `packaging_qa_report.json`, `localized/<lang>/` | **`~$0.11`** Standard / **`~$0.06`** `--batch` + **`$0.00`**/locale |
+| **3A — V6 4-Layout High-CTR Thumbnails** *(Fast-trackable after Stage 2)* | `thumbnails.py` + `templates/thumbnails/{_thumb_base,thumb_big_number_poster,thumb_full_bleed_paradox,thumb_magnified_anomaly,thumb_split_reality,youtube_feed_sheet}.html` | `thumbnails/thumb_{A,B,C}_<slug>.png` (`1920×1080` or `--uhd` `3840×2160` `< 10 MB`), `youtube_feed_mockup.png` (dual `#0F0F0F`+`#FFFFFF`), `thumbnail_plan.json`, `packaging_qa_report.json`, `localized/<lang>/` | **`~$0.11`** Standard / **`~$0.06`** `--batch` + **`$0.00`**/locale |
 | **3B — Native 9:16 Shorts** | `compile_shorts.py` + `templates/shorts/{_base_short_9x16,short_plate_story,short_math_widget,short_workbench_clip}.html` | `shorts/short_0{1..3}_<slug>.{mp4,vtt}`, `short_0<k>_safezone_qa.png`, `shorts_manifest.json`, `shorts_upload_notes.md` | **`$0.00`** (`~$0.002` optional `--hook-tts` / `--use-vlm-shortlist`) |
 | **3C — Dual-Mode Explorable** | `export_explorable.py` + `templates/explorable/_base_explorable.html` | `explorable.html` (`<= 2.5 MB`, ~500–680 KB typical; or `--static-dir`), `explorable_preview.png` | **`$0.00`** deterministic local compile |
 | **3D — MLA Dubs, CJK, End-Screen & AD** | `dub_lecture.py` + `assemble.py` + `lint_storyboard.py` + `templates/motion/youtube_endscreen_coda.html` | `dubs/<lang>/{dub_<lang>.m4a,captions_<lang>.{vtt,srt},youtube_metadata_<lang>.json,dub_report_<lang>.json}`, `accessibility/{audio_description_en.m4a,ad_script_en.json}` | **`~$0.52`**/lang Batch (`flash-tts`) · **`~$0.47`**/lang (`flash-lite-tts` opt-in) · **`~$0.05–$0.12`** AD · **`$0.00`** CJK/end-screen/`L17` |
@@ -23,51 +23,72 @@ Phase 3 compiles the lecture's **single semantic source** (`02_pedagogy/director
 
 ---
 
-## 2. Milestone 3A — Visual-Bible Dynamic Thumbnail Studio (`thumbnails.py`)
+## 2. Milestone 3A — V6 4-Layout High-CTR Educational Thumbnail Studio (`thumbnails.py`)
 
-Generates **3 genuinely distinct, concept-legible `1280×720` (`< 2 MB`)** thumbnail + title pairs built for YouTube's **Dynamic Thumbnails** & A/B Test & Compare (**Watch-Time Share** optimization, never color swaps of a single plate).
+Generates **3 orthogonal, theme-native, scroll-stopping `1920×1080` (`dpr=1.5` default) or `3840×2160` (`--uhd`, `dpr=3.0` 4K) `< 10 MB`** thumbnail + title pairs calibrated for YouTube's **Dynamic Thumbnails** & A/B **Watch-Time Share** testing (never color-swapped clones of a single template).
 
 ### 2.1 CLI Invocation & Flags
 ```bash
 UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
   uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/thumbnails.py" \
     --workspace "<CHAPTER_DIR>" \
+    [--theme warm_chalkboard|engineering_vellum|editorial_broadsheet] \
     [--plan "<CHAPTER_DIR>/05_output/thumbnails/thumbnail_plan.json"] \
+    [--dpr 1.5] \
+    [--uhd] \
+    [--legacy-2mb] \
     [--batch] \
     [--locales es-419,ja-JP] \
+    [--video-path "<CHAPTER_DIR>/05_output/lecture_final.mp4"] \
     [--video-uri "<GEMINI_FILES_URI>"] \
     [--skip-vlm-qa] \
     [--dry-run] \
     [--force] \
     [--json]
 ```
+- `--theme`: Active V6 `ThemeManifest` (`warm_chalkboard` default, `engineering_vellum`, `editorial_broadsheet`).
+- `--dpr` / `--uhd` / `--legacy-2mb`: Renders over a locked `1280×720` CSS coordinate grid via `PlaywrightCardRenderer.render_static_viewport(..., dpr: float)`: default **`dpr=1.5` -> `1920×1080`** PNG (`< 10 MB` cap via `enforce_youtube_size_cap()`); **`--uhd`** sets **`dpr=3.0` -> `3840×2160` 4K UHD**; `--legacy-2mb` opts into the legacy `2 MB` JPEG-q95 cap. Outputs `< 1280×720` raise `ThumbnailValidationError`.
 - `--batch`: Routes NB3 `16:9` `1K` hero synthesis through 50%-off stateless `generateContent` JSONL Batch (`$0.0168`/plate vs `$0.0336` Standard; **NEVER** NB3 `service_tier="flex"`).
-- `--locales`: Composites `$0.00` localized PNGs over the **exact same cached zero-text NB3 16:9 PNG** (`05_output/thumbnails/localized/<lang>/thumb_{A,B,C}_<slug>_<lang>.png`).
-- `--video-uri`: Optional Gemini Files API URI (e.g. reused from Stage 4.5/6 `critic_audit.py` to skip re-upload latency) sliced strictly to **`0s..35s`** (`VideoMetadata(start_offset="0s", end_offset="35s")`, Gate 2 Hook 7.8, `~$0.0055` uncached) to verify first-30s packaging-to-promise alignment without relying on cross-schema implicit prefix caching.
+- `--locales`: Composites `$0.00` localized PNGs over the **exact same cached zero-text NB3 16:9 PNG** (`05_output/thumbnails/localized/<lang>/thumb_{A,B,C}_<slug>_<lang>.png`). Zero-word `full_bleed_paradox` covers copy through untouched at `$0.00`.
+- `--video-path` & `--video-uri`: `--video-path` runs `$0.00` `check_inline_preview_0_8s_frames()` verifying YouTube's muted *Playback in Feeds* window (`0:00–0:08` — zero black fade-in, zero logo bumper, immediate live motion); `--video-uri` slices `0s..35s` (`VideoMetadata(start_offset="0s", end_offset="35s")`, Gate 2 Hook 7.8) for opening-30s packaging-to-promise alignment.
 - `--dry-run`: Synthesizes deterministic `$0.00` hero placeholders and skips all Gemini API calls.
 
-### 2.2 Schema Contract, Hero Art & Anti-Regression Craft Laws
-1. **Mandatory Beat-Cited Ground Truth (`ThumbnailConceptSpec`):** Every candidate (`concept_id: "A" | "B" | "C"`, `hook_archetype: "paradox_metric" | "human_conflict" | "mechanism_visual"`) MUST bind `cited_beat_id` (`^s[0-9]{2}_b[0-9]{2}$`) to an existing beat in `director_storyboard.json`. Before generation or QA, `thumbnails.py` extracts that beat's `spoken_text`, `caption_text`, `display_latex`, and optional Stage 2b `experiment_ref` metrics into a verified `GroundTruthClaim`.
-2. **Right-Weighted Zero-Text `16:9` `1K` NB3 Hero Art:** Synthesizes `1344×756` (`thinking_level="medium"`, `STRICT_ZERO_TEXT_CLAUSE`, conditioned on `BookVisualBible` + optional Story World props/silhouettes) and resizes via `PIL.Image.Resampling.BICUBIC` to exact `1280×720` (`< 2,097,152` bytes; quality-95 JPEG fallback only if PNG exceeds `2 MB`).
-   - **Left Negative-Space Lock:** Holds `x: 0..46%` as clean `#06090F` obsidian atmospheric void; anchors domain-legible concrete hero objects in `x: 48..96%` (banning generic abstract crystals/monoliths).
-   - **Strict RGBA Reuse Guard:** `reuse_transparent_plate` is **rejected with `ValueError`** unless the image is `mode == "RGBA"`, `>= 64×64`, non-empty, and has **`alpha == 0` on all 4 corners** (opaque 4:3 video plates are NEVER pasted onto 16:9 thumbnails).
-3. **Typography & Mobile Squint Laws (`thumb_dynamic_16x9.html` via `PlaywrightCardRenderer.render_static_viewport`):**
-   - **Upright `Inter-Bold` ONLY:** Strictly bans `CMU Serif`, italic serif fonts (italic `κ` reads as cursive `x` at mobile scale), and sub-`36px` kicker/episode pills.
-   - **Layout Bounds:** Max `2` text elements, `<= 5` total displayed words, `headline_primary >= 72px`, `headline_secondary >= 56px`, placed strictly inside `x: 56..600, y: 120..600` — **100% clear of YouTube's bottom-right duration badge (`x: 1120..1264, y: 652..706`)**.
-   - **OS CJK Font Fallback & Glyph-Tofu Check (Gate 2 Hook 7.5):** Zero CJK `.ttf` fonts are bundled in git; CJK locales use OS fallback chain `"Inter", "Noto Sans CJK JP", "Noto Sans CJK SC", "Hiragino Sans", "Yu Gothic", sans-serif` verified via Playwright canvas glyph-tofu check (`missing_glyph_ratio == 0`), emitting `sudo apt-get install fonts-noto-cjk` on Linux if tofu boxes appear.
-4. **Multi-Scale Feed Mockup & 2-Stage Math-Consistency VLM Gate (`gemini_qa.py`):**
-   - Renders `05_output/thumbnails/youtube_feed_mockup.png` (`youtube_feed_sheet.html`) showing all 3 candidates at **`380×214px`** (with exact lecture duration badge + paired title) AND **`168×94px`** mobile squint previews beside `style_contact_sheet.png`.
-   - **Stage 1 (`gemini_qa.run_decision_triage`, `gemini-decision-2`):** Scores 7 atomic gates per candidate (`mobile_168px_legible`, `visual_bible_cohesive`, `concept_metaphor_clear`, `title_thumb_non_redundant`, `math_consistent_with_beat`, `duration_badge_unobstructed`, `no_clickbait_tropes`).
-   - **Stage 2 (`gemini_qa.run_helium_structured_audit`, `gemini-helium`, `thinking_level="low"`):** Grades `youtube_feed_mockup.png` + `style_contact_sheet.png` + paired titles + `GroundTruthClaim` JSON (+ optional `0s..35s` `--video-uri` slice):
-     - **Hard Block:** `factual_math_check == "FAIL"` ALWAYS fails the candidate regardless of visual cohesion score (e.g., blocking positive `κ = 0.48` paired with *"Worse Than a Coin Flip"*).
-     - **Cohesion Calibration:** Accepts `>= 3.4` when all binary flags pass (`>= 4.0` strict); flags lexical title/thumbnail redundancy when `>= 50%` of thumbnail content tokens duplicate `paired_title`.
-     - **Bounded Repair:** Max **1 free Playwright copy-only retry (`$0.00` NB3 spend)** when visual art passes but copy/math/legibility needs adjustment; writes `packaging_qa_report.json` and updates the Dynamic Thumbnails block (`<!-- CTL_SPEC3_DYNAMIC_THUMBNAILS_START -->`..`_END`) in `05_output/youtube_publish_pack.md`.
+### 2.2 Four Orthogonal Layout Archetypes & Six Bundled Templates (`templates/thumbnails/`)
+All 6 templates live under `skills/chapter-to-lecture/templates/thumbnails/` (`thumb_big_number_poster.html`, `thumb_full_bleed_paradox.html`, `thumb_magnified_anomaly.html`, `thumb_split_reality.html` extending `_thumb_base.html`, plus dual-mode `youtube_feed_sheet.html`):
+
+| `layout_archetype` | Template File | Copy Budget | Signature Visual Pattern & Vendored `rough.js` Overlay |
+|---|---|---|---|
+| **`big_number_poster`** | `thumb_big_number_poster.html` | **`1–3` words** (e.g. `85%` / `= COIN FLIP`) | Oversized `Inter-Black` (`148–216px`) paradox stat + `Inter-Bold` punchline (`>= 56px`) anchored opposite a luminous domain hero visual (zero sub-`48px` labels). |
+| **`full_bleed_paradox`** | `thumb_full_bleed_paradox.html` | **`0` words unlocked!** *(or `1–2w`)* | Pure visual contradiction spanning edge-to-edge (e.g., `✓` vs `✗` conflicting verdict smash) — `headline_primary=None` valid ONLY on this archetype (blocked on Slots `A` and capped at `<= 1` zero-word cover per trio). |
+| **`magnified_anomaly`** | `thumb_magnified_anomaly.html` | **`1–3` words** (e.g. `SAME AI.`) | Hero diagram/scene with a seeded **vendored `rough.js`** (`https://ctl.local/vendor/roughjs/rough.js`) powdery dry-chalk circle/arrow (`warm_chalkboard`, `#F2CF6D`/`#FAA99B`, `outline_black_stroke=False`, zero `#000000` stroke!) or editorial red-pencil/iron-gall annotation (`light_paper`) pointing directly at the hidden flaw. |
+| **`split_reality`** | `thumb_split_reality.html` | **`2–4` words** (`1–2w` per half, e.g. `90.5%` \| `87% LUCK`) | Dramatic diagonal or crisp vertical before/after / illusion-vs-reality split across the active theme's dual pigment poles. |
+
+### 2.3 Anti-Regression Craft Laws, Copy Linters & Photometric Feed QA
+1. **Mandatory Beat-Cited Ground Truth & Orthogonal Trio (`validate_orthogonal_trio()`):** Every candidate (`concept_id: "A" | "B" | "C"`) MUST bind `cited_beat_id` (`^s[0-9]{2}_b[0-9]{2}$`) to an existing beat in `director_storyboard.json`, extracting a verified `GroundTruthClaim` (incl. Stage 2b `experiment_ref` metrics). `validate_orthogonal_trio()` enforces **3 distinct `layout_archetype` values** across `A`/`B`/`C`, forbids zero-word covers in Slot `A`, and caps zero-word covers at `<= 1` per trio.
+2. **Zero-Jargon & Refined Complementarity Linters (`lint_thumbnail_jargon()`, `lint_paired_title()`):**
+   - **Hard-banned in thumbnail copy:** Greek symbols (`κ`, `σ`, `μ`, `λ`), raw decimal/formula pills (`κ = 0.48`, `P_e = 0.87`), insider rubric jargon (`2-1 SPLIT`, `BLIND REVIEW`, `MODEL ECHO`, `CH. 4`), and kicker/episode pills (`2 PASS · 1 FAIL`).
+   - **Refined Title/Thumb Complementarity:** Allows a single shared numeric anchor (`85% = COIN FLIP` paired with `"When 85% AI Agreement Is Worse Than Guessing"` PASSES with `matched=['85%']`), while hard-blocking `>= 2` shared content tokens (`85% = COIN FLIP` + `"When 85% Agreement Is a Coin Flip"` FAIL) or 1-word full echoes (`"BROKEN"` + `"Why AI Eval Is Broken"` FAIL).
+   - **`lint_paired_title()`:** Flags clickbait hype (`"Lying to You"`, `"You Won't Believe"`) and dry corporate slide phrasing (`"How Teams Agree on Quality"`) in favor of prestigious curiosity hooks (`"The Hidden Trap Faking 95% Judge Agreement"`).
+3. **Typography, RGBA Guard & Mobile Squint Laws:**
+   - **Upright `Inter-Black` / `Inter-Bold` ONLY:** Strictly bans `CMU Serif`, italic fonts, sub-`48px` labels, and any text overlapping YouTube's bottom-right duration badge (`x: 1120..1264, y: 652..706` in CSS space).
+   - **Strict RGBA Reuse Guard:** `reuse_transparent_plate` is rejected with `ValueError` unless `mode == "RGBA"`, `>= 64×64`, non-empty, and `alpha == 0` on all 4 corners.
+   - **OS CJK Font Fallback & Glyph-Tofu Check:** Zero CJK `.ttf` fonts are bundled in git; CJK locales use OS fallback `"Inter", "Noto Sans CJK JP", "Noto Sans CJK SC", "Hiragino Sans", "Yu Gothic", sans-serif` verified via Playwright canvas glyph-tofu check (`missing_glyph_ratio == 0`).
+4. **`$0.00` Photometric Feed-Pop Audit (`audit_thumbnail_feed_photometry()`):**
+   - **`warm_chalkboard` (`natural_luminescence`):** Uses luminous green-slate radial glow (`#2C4038` -> `#161F1C`), verifies **`>= 4.3:1`** luminance contrast and **`>= 25%`** bright chalk visual mass, and rejects dark Split-Mat sidebars or 4-sided yellow frames.
+   - **`engineering_vellum` / `editorial_broadsheet` (`print_card_keyline`):** Verifies **`>= 8.0:1`** dark-mode feed pop against `#0F0F0F` AND a crisp **`6px` perimeter ink keyline** (`#1A222D` `16.02:1` / `#1B1917` `17.53:1` vs `#FFFFFF`, `>= 8.0:1`) so cream archival paper never dissolves into YouTube Light Mode!
+5. **Dual-Mode Feed Sheet (`youtube_feed_sheet.html`) & Dual Curiosity × Prestige + Math VLM Gate (`gemini_qa.py`):**
+   - Renders `05_output/thumbnails/youtube_feed_mockup.png` showing all 3 candidates inside **BOTH YouTube Dark Mode (`#0F0F0F`, `380×214` + `168×94`) AND YouTube Light Mode (`#FFFFFF`, `380×214` + `168×94`)** beside `style_contact_sheet.png`.
+   - **Stage 1 (`gemini-decision-2`):** Scores atomic gates per candidate (mobile `168px` legibility, theme cohesion, curiosity tension, title/thumb complementarity, math consistency, duration-badge clearance, zero clickbait tropes).
+   - **Stage 2 (`gemini-helium`, `thinking_level="low"`):** Grades `youtube_feed_mockup.png` + `style_contact_sheet.png` + paired titles + `GroundTruthClaim` (+ optional `0s..35s` `--video-uri` slice):
+     - **Hard Math Block:** `factual_math_check == "FAIL"` ALWAYS fails the candidate regardless of visual score.
+     - **Dual Curiosity × Prestige Gate:** Requires BOTH **`cold_viewer_curiosity_score >= 0.70`** (rejecting dry academic slides) AND **`educational_trust_prestige_score >= 0.65`** (rejecting cheap shock-value clicktraps!), plus `inline_preview_0_8s_aligned == True` and `no_black_fade_or_logo_bumper == True` when video is provided.
+     - **Bounded Repair:** Max **1 free Playwright copy-only retry (`$0.00` NB3 spend)** when art passes but copy/title/legibility needs tuning; writes `packaging_qa_report.json` and updates `<!-- CTL_SPEC3_DYNAMIC_THUMBNAILS_START -->`..`_END` in `05_output/youtube_publish_pack.md`.
 
 ---
 
 ## 3. Milestone 3B — Code-Native 9:16 YouTube Shorts Compiler (`compile_shorts.py`)
 
-Compiles **2–3 self-contained `35–60s` vertical `1080×1920 @ 30fps CFR bt709`** responsive re-layouts (**NOT** horizontal 16:9 crops) straight from the semantic beat graph, word-aligned audio, RGBA/NB3 plates, and dual-mode `WebScene` widgets.
+Compiles **2–3 self-contained `35–60s` vertical `1080×1920 @ 30fps CFR bt709`** responsive re-layouts (**NOT** horizontal 16:9 crops) straight from the semantic beat graph, active V6 theme, word-aligned audio, RGBA/NB3 plates, and dual-mode `WebScene` widgets.
 
 ### 3.1 CLI Invocation & Flags
 ```bash
@@ -88,24 +109,24 @@ UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv"
 - **Cluster Selection & 3-Beat Grammar:** Auto-discovers contiguous `35–60s` spans prioritizing `short_clip_eligible: true`, concrete hooks, paradox reveals, and `pause_and_ponder` puzzles (or honors explicit `--select`). When `> 3` candidates exist, `--use-vlm-shortlist` ranks them via `gemini_qa.run_decision_triage()` with Gate 2 Hook 7.4 cutoff **`standalone_hook_strength >= 0.70`** (`2.80/4.0`). Optional `--hook-tts` synthesizes a `2.5–3.5s` cold-open hook strictly on the **locked Book Voice ID** (`~$0.002`, zero new voice creation, `15ms` `qsin` splice).
 - **Worker RAM Guard:** Playwright frame-sharding workers auto-cap at **`2` on `<= 8 GiB` RAM hosts** (Gate 1/2 RSS measurement).
 
-### 3.2 Full-Bleed 9:16 Geometry, Locked `840×960` Safe Box & Automated QA Gates
+### 3.2 Full-Bleed 9:16 Geometry, Locked `840×960` Safe Box & Polarity-Aware QA Gates
 ```text
 y = 0     | TOP DEAD ZONE (288px): Search/Shorts chrome    |  FULL-BLEED ART & VIGNETTE ONLY
 y = 288   | [48px L]  UI-CLEAR TEACHING SAFE BOX  [192px R]|  x: 48..888 (840px), y: 288..1248 (960px)
           |           • Top Band (y: 296..410): Hook Title |  100% of [data-safe-ui] elements stay inside!
           |           • Core Stage (y: 420..1015): Visuals |
           |           • Lower Band (y: 1030..1236): Karaoke|
-y = 1248  | BOTTOM DEAD ZONE (672px): Handle/Title/Related |  FULL-BLEED ART + DARK SCRIM (y: 1200..1920)
+y = 1248  | BOTTOM DEAD ZONE (672px): Handle/Title/Related |  FULL-BLEED ART + SCRIM (y: 1200..1920)
 y = 1920  (width = 1080)
 ```
-- **Templates (`templates/shorts/`):** `_base_short_9x16.html` (shared `1080×1920` viewport, `ctl_tokens.json`, `https://ctl.local/**`, karaoke renderer, `[data-safe-ui]` container), `short_plate_story.html`, `short_math_widget.html`, `short_workbench_clip.html`.
-- **Full-Bleed Layer Stack (Zero Void, Zero 4:3 Seams):**
-  - **Layer 0–1:** Edge-to-edge obsidian canvas + full-bleed RGBA NB3 plates / `visual_bible/poses/pose_{1..6}_*.png` / dual-mode `WebScene` graphics. Legacy opaque plates automatically receive a **`64px` elliptical radial-alpha feather** (`feather_opaque_plate_elliptical`) so hard rectangular box seams never appear. Omni clip slices apply **`book_unifier.cube` verbatim** via FFmpeg `lut3d` (Gate 2 Hook 7.4).
-  - **Layer 2:** Top dark vignette (`y: 0..288`) + bottom contrast scrim (`y: 1200..1920`) keeping YouTube's white UI chrome crisp.
+- **Templates (`templates/shorts/`):** `_base_short_9x16.html` (shared `1080×1920` viewport, active V6 theme `tokens.css`, `https://ctl.local/**`, karaoke renderer, `[data-safe-ui]` container), `short_plate_story.html`, `short_math_widget.html`, `short_workbench_clip.html`.
+- **Theme-Native Full-Bleed Layer Stack (Zero Void, Zero 4:3 Seams):**
+  - **Layer 0–1:** Active-theme full-bleed backdrop (`warm_chalkboard` `#19231F` slate, `engineering_vellum` `#F3EFE6` 5mm grid, or `editorial_broadsheet` `#F6F3EC` cotton) + full-bleed NB3 plates / `visual_bible/poses/pose_{1..6}_*.png` / dual-mode `WebScene` graphics composited polarity-natively (**`chalk_key`** exterior-aware matte keying on `warm_chalkboard`; white-point normalization + **`mix-blend-mode: multiply`** on `light_paper`). Legacy opaque plates automatically receive a **`64px` elliptical radial-alpha feather** (`feather_opaque_plate_elliptical`) so hard rectangular box seams never appear. Omni clip slices apply **`book_unifier.cube` verbatim** via FFmpeg `lut3d` (Gate 2 Hook 7.4).
+  - **Layer 2:** Theme-matched top gradient (`y: 0..288`) + bottom contrast scrim (`y: 1200..1920`) keeping YouTube's Shorts UI chrome legible.
 - **Burned Word-Synced Karaoke + Sidecar `.vtt`:** Driven by `BeatAudioTiming.caption_words[]` (fallback `words[]`), grouping `2–4` words (`<= 18` Latin or `<= 10` CJK chars/line, max 2 lines) in upright `Inter-Bold` (`46–52px`) inside `x: 64..872, y: 1030..1236` at `30fps` frame accuracy (`await window.__ctlSetTime(t)`), paired with sidecar `short_0<k>_<slug>.vtt`.
 - **Automated QA Gates & Guide Sheet:**
   - **`SHORT_SAFE_BOX`:** Verifies every `[data-safe-ui]` element across every `1.0s` sample and word-cue timestamp stays strictly within `x ∈ [48, 888], y ∈ [288, 1248]` with zero overflow or overlap.
-  - **`SHORT_ART_COVERAGE`:** Samples pre-scrim luminance/chroma variance outside the `840×960` box to reject flat dead-void regressions.
+  - **`SHORT_ART_COVERAGE` (`4×4` Box-Blur Polarity-Aware Gate):** Applies a `4×4` box blur to pre-scrim artwork outside the `840×960` box before evaluating luminance/chroma variance — rejecting empty themed canvases carrying only `±4 LSB` procedural chalk or paper grain while passing genuine full-bleed illustrations across both `dark_matte` and `light_paper` themes!
   - Emits **`05_output/shorts/short_0<k>_safezone_qa.png`** with translucent red dead-zone overlays for 2-second visual confirmation.
 - **Clean Stem Audio Mastering & Related Video Funnel:**
   - Slices exact voice (`voice_master_48k.wav`) + SFX (`sfx_bus_48k.wav`) + book `lyria-4` vertical stem (`full_arrangement.wav` / `stem_tension.wav`), **inspecting `vertical_manifest.json["phase_locked"]`** (Gate 2 Hook 7.7) and applying a **`2.5s` equal-power `acrossfade` loop fallback** whenever `phase_locked == false`. Mixes via `assemble.mix_pre_master()` + `assemble.run_two_pass_loudnorm()` (`-14.0 LUFS`, `<= -1.0 dBTP`, `LRA=11.0`) and encodes `1080×1920 @ 30fps CFR bt709` (`libx264 high@4.1 yuv420p`, AAC `48 kHz` `192k`, `-movflags +faststart`).
@@ -115,7 +136,7 @@ y = 1920  (width = 1080)
 
 ## 4. Milestone 3C — Dual-Mode Interactive Web Explorable (`export_explorable.py`)
 
-Compiles a **zero-dependency, zero-CDN single-file `05_output/explorable.html`** (`<= 2.5 MB` budget, ~`500–680 KB` typical) directly reusing Seam B dual-mode `WebScene` widgets and Stage 2b frozen `ExperimentArtifact` JSON — giving HN/Reddit/LinkedIn/blog readers an interactive lab with exact `youtu.be/<ID>?t=<sec>` chapter deep-links.
+Compiles a **zero-dependency, zero-CDN single-file `05_output/explorable.html`** (`<= 2.5 MB` budget, ~`500–680 KB` typical) directly reusing Seam B dual-mode `WebScene` widgets, active V6 theme CSS tokens + interactive theme switcher presets, and Stage 2b frozen `ExperimentArtifact` JSON — giving HN/Reddit/LinkedIn/blog readers an interactive lab with exact `youtu.be/<ID>?t=<sec>` chapter deep-links.
 
 ### 4.1 CLI Invocation & Post-Upload Patch Flow
 ```bash
@@ -123,6 +144,7 @@ Compiles a **zero-dependency, zero-CDN single-file `05_output/explorable.html`**
 UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
   uv run --project "$PLUGIN_ROOT" python "$SCRIPTS/export_explorable.py" \
     --workspace "<CHAPTER_DIR>" \
+    [--theme warm_chalkboard|engineering_vellum|editorial_broadsheet] \
     [--youtube-id "<11_CHAR_ID>"] \
     [--explorable-url "https://example.com/explorable.html"] \
     [--embed-fonts] \
@@ -143,7 +165,7 @@ UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv"
 ### 4.2 Dual-Mode Contract, Payload Discipline & Dual-Viewport QA Gate
 1. **Seam B Dual-Mode Activation (`templates/explorable/_base_explorable.html`):** Sets `window.__ctlMode = "interactive"` and mounts `window.__ctlWidget.mountInteractive(containerEl, payload)` sharing pure `renderState()` across 16:9 video, 9:16 Shorts, and browser exploration (`kappa_chance_explorer`, `eval_harness_replay`, `sim_playground_canvas`, `data_morph_katex`).
 2. **SHA-256 Ground-Truth Hydration:** Loads `director_storyboard.json`, verifies frozen `02_pedagogy/experiments/<exp_id>.json` via `run_experiments.load_and_verify_experiment()` (mirroring its Epistemic Honesty disclosure whenever simulated runs appear), reads `assembly_report.json` `chapters[]` for `youtu.be/<ID>?t=<sec>` deep-links, and embeds data safely inside `<script type="application/json" id="ctl-explorable-data">`.
-3. **Selective Minimal Vendor Inlining & File Budget:** Inlines `ctl_tokens.json` CSS tokens and **ONLY** the MIT/ISC vendor libs from `assets/vendor/` actually required by mounted widgets (never dumping unused `three.module.js` or `@xterm/xterm`), downscales optional before/after scrubber plates to `<= 960px` (`BICUBIC`), and defaults to lean system sans/mono fallbacks (`--embed-fonts` opt-in). If a heavy multi-widget chapter exceeds `2.5 MB`, pass `--static-dir <DIR>` for a clean multi-file `<DIR>/index.html` + `assets/` bundle.
+3. **Selective Minimal Vendor Inlining & File Budget:** Inlines active V6 theme CSS tokens (plus compact switcher presets for all 3 themes) and **ONLY** the MIT/ISC vendor libs from `assets/vendor/` actually required by mounted widgets (never dumping unused `three.module.js` or `@xterm/xterm`), downscales optional before/after scrubber plates to `<= 960px` (`BICUBIC`), and defaults to lean system sans/mono fallbacks (`--embed-fonts` opt-in). If a heavy multi-widget chapter exceeds `2.5 MB`, pass `--static-dir <DIR>` for a clean multi-file `<DIR>/index.html` + `assets/` bundle.
 4. **Dual-Viewport Playwright QA Gate (`1280×900` Desktop + `390×844` Mobile):**
    - Blocks every non-`file://`/non-`data:` network request via `page.route("**/*", abort_external)` (**`0` external requests** hard gate).
    - Asserts **`0` uncaught JS / `console.error` errors**, **`0` horizontal overflow** (`scrollWidth <= clientWidth`), and **`0` pairwise overlaps** among `[data-no-overlap]` labels, axis ticks, and controls.
@@ -193,14 +215,14 @@ UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv"
     --workspace "<CHAPTER_DIR>" --quality final \
     --youtube-endscreen [--endscreen-duration-s 15.0]
 ```
-- **Default OFF (Zero Legacy Impact):** Omitting `--youtube-endscreen` keeps `compute_assembly_input_hash()` and default `lecture_final.mp4` bit-identical to V1–V4. Duration clamps to `[10.0, 20.0]` seconds (default `15.0s`).
-- **Lossless `-c:v copy` Parity:** Renders `templates/motion/youtube_endscreen_coda.html` (lazy Playwright import inside `--youtube-endscreen` branch only, with pure-FFmpeg obsidian fallback) matching exact `QUALITY_PROFILES[quality]` (`final` 1080p30 High@4.1 gop 60 timescale 30000; `draft` 480p15 level 3.1 gop 30 timescale 15000) so `mux_final_mp4()` appends via `concat_list.txt` with **`used_stream_copy == True`**.
+- **Default OFF (Zero Legacy Impact):** Omitting `--youtube-endscreen` keeps `compute_assembly_input_hash()` and default `lecture_final.mp4` unchanged. Duration clamps to `[10.0, 20.0]` seconds (default `15.0s`).
+- **Lossless `-c:v copy` Parity:** Renders `templates/motion/youtube_endscreen_coda.html` (lazy Playwright import inside `--youtube-endscreen` branch only, with pure-FFmpeg theme-matched canvas fallback `#19231F` / `#F3EFE6` / `#F6F3EC`) matching exact `QUALITY_PROFILES[quality]` (`final` 1080p30 High@4.1 gop 60 timescale 30000; `draft` 480p15 level 3.1 gop 30 timescale 15000) so `mux_final_mp4()` appends via `concat_list.txt` with **`used_stream_copy == True`**.
 - **Standalone Audio & Safe Docks (`1920×1080`):** Spoken narration finishes completely inside the final lecture scene (`0` spoken plugs during the coda); ambient `lyria-4` music continues with a `+2 dB` swell and `2.5s` exponential fade-out (respecting `vertical_manifest.json["phase_locked"]` with `2.5s` `acrossfade` fallback). Quiet domain title sits strictly inside `x: 96..820, y: 96..250`, leaving unobstructed YouTube Studio docks for the **`640×360` Video/Playlist Card (`x: 112..752, y: 390..750`, clear to `862×485`)** and **`296×296` circular Subscribe button (center `(1460, 570)`, `x: 1312..1608, y: 422..718`, `>= 120px` above player bar)**.
 
 ### 5.4 Accessibility Suite — Rule `L17` & Opt-In Descriptive Audio (`--descriptive-audio`)
 1. **Always-On `$0.00` Rule `L17` — Concept-Named Deixis Guard (`lint_storyboard.py`):**
    - WARNING-only check (tracked in `LintMetrics.deixis_warning_count`) scanning every beat's `spoken_text` for bare color/spatial shape pointers (`"look at the red box on the left"`, `"that green bar"`).
-   - **Self-Describing Exemption:** Passes cleanly when a concrete semantic domain noun from `symbol_palette`, `new_technical_terms`, `chapter_knowledge.json`, or a compound concept modifier appears within `±6` words (e.g., `"that blue Pass-Pass corner"`, `"the coral false-positive tail"`).
+   - **Self-Describing Exemption:** Passes cleanly when a concrete semantic domain noun from `symbol_palette`, `new_technical_terms`, `chapter_knowledge.json`, or a compound concept modifier appears within `±6` words (e.g., `"that blue Pass-Pass corner"`, `"the salmon false-positive tail"`).
 2. **Opt-In YouTube Studio Descriptive Audio (`dub_lecture.py --descriptive-audio`, `~$0.05–$0.12`):**
    ```bash
    UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv" \
@@ -216,23 +238,23 @@ UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv"
 
 ---
 
-## 6. Diagnostics & Phase 3 Output Map
+## 6. Diagnostics & Stage 6b Output Map
 
 - **Advisory `doctor.py` Check:** `doctor.py --full` validates `OPTIONAL_V5_FFMPEG_FILTERS = ("lut3d", "atempo")` non-blockingly (leaving `REQUIRED_FFMPEG_FILTERS` untouched) so users get an early warning if FFmpeg lacks `atempo` for isochronic MLA dubbing.
 - **Generated Artifacts (Strictly Gitignored under `<CHAPTER_DIR>/05_output/`):**
   ```text
   05_output/
   ├── thumbnails/
-  │   ├── thumb_{A,B,C}_<slug>.png        # 1280x720 (< 2 MB) Dynamic Thumbnails
-  │   ├── youtube_feed_mockup.png         # 380x214 + 168x94 dark-mode feed sheet
-  │   ├── thumbnail_plan.json             # Cited-beat plan + localized copy
-  │   ├── packaging_qa_report.json        # 2-stage Math-Consistency + VLM QA report
+  │   ├── thumb_{A,B,C}_<slug>.png        # 1920x1080 (or --uhd 3840x2160) < 10 MB High-CTR Thumbnails
+  │   ├── youtube_feed_mockup.png         # Dual #0F0F0F Dark + #FFFFFF Light feed sheet (380x214 + 168x94)
+  │   ├── thumbnail_plan.json             # Cited-beat orthogonal plan + localized copy
+  │   ├── packaging_qa_report.json        # Photometry + Dual Curiosity×Prestige + Math VLM QA report
   │   └── localized/<lang>/               # $0.00 localized thumbnails
   ├── shorts/
   │   ├── short_0{1..3}_<slug>.mp4        # 1080x1920 @ 30fps CFR bt709 (-14 LUFS)
   │   ├── short_0{1..3}_<slug>.vtt        # Clean sidecar captions
   │   ├── short_0{1..3}_safezone_qa.png   # 840x960 UI-clear safe-zone QA overlay
-  │   ├── shorts_manifest.json            # Automated SHORT_SAFE_BOX & SHORT_ART_COVERAGE audit
+  │   ├── shorts_manifest.json            # Automated SHORT_SAFE_BOX & 4x4 box-blur SHORT_ART_COVERAGE audit
   │   └── shorts_upload_notes.md          # Related Video Studio funnel guide (zero #shorts spam)
   ├── explorable.html                     # Zero-CDN single-file interactive lab (<= 2.5 MB)
   ├── explorable_preview.png              # Dual-viewport Playwright QA confirmation shot

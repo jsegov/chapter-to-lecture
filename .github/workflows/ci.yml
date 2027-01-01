@@ -180,6 +180,7 @@ jobs:
               "shorts_upload_notes.md",
               "thumbnail_plan.json",
               "ad_script_en.json",
+              "theme_picker_sheet.png",
           )
           bad = [
               p for p in tracked
@@ -193,6 +194,191 @@ jobs:
               f"vendor={len(seen_vendor_paths)} files ({total_vendor_bytes / (1024 * 1024):.2f} MiB, SHA-256 OK), "
               f"tracked={len(tracked)} files"
           )
+          PY
+
+      - name: V6 Gate A — 3-Theme Manifest Integrity, Photometry & 12 Themed Backdrops
+        run: |
+          python3 - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("skills/chapter-to-lecture/scripts").resolve()))
+          import ctl_tokens
+
+          themes_dir = Path("skills/chapter-to-lecture/assets/themes")
+          expected = {f"{tid}.json" for tid in ctl_tokens.VALID_THEME_IDS}
+          found = {p.name for p in themes_dir.glob("*.json")}
+          assert found == expected, f"Expected exact 3 V6 theme manifests {sorted(expected)}, got {sorted(found)}"
+
+          for tid in ctl_tokens.VALID_THEME_IDS:
+              theme = ctl_tokens.load_theme_dict(tid)
+              assert theme.get("schema_version") == "2.0", f"{tid}: expected schema_version 2.0"
+              assert theme["postprod"]["enable_bloom"] is False, f"{tid}: enable_bloom must be False"
+              assert theme["postprod"]["allow_optical_bloom"] is False, f"{tid}: allow_optical_bloom must be False"
+              errs = ctl_tokens.validate_theme_photometry(theme)
+              assert not errs, f"{tid} photometry errors: {errs}"
+
+          compiled = json.loads(
+              Path("skills/chapter-to-lecture/assets/ctl_tokens.json").read_text(encoding="utf-8")
+          )
+          assert compiled.get("schema_version") == "2.0"
+          expected_default = ctl_tokens.compile_tokens_dict(
+              ctl_tokens.load_theme_dict(ctl_tokens.DEFAULT_THEME_ID)
+          )
+          assert compiled == expected_default, "ctl_tokens.json v2.0 out of sync with warm_chalkboard.json"
+
+          removed_preset = "obsidian_" + "isometric_minimal"
+          try:
+              ctl_tokens.resolve_theme_id(explicit_theme=removed_preset)
+          except ctl_tokens.ObsidianThemeRemovedError:
+              pass
+          else:
+              raise AssertionError("Removed legacy preset did not raise ObsidianThemeRemovedError")
+
+          bg_dir = Path("assets/backgrounds")
+          expected_bgs = sorted(
+              f"{tid}_{mood}.png"
+              for tid in ctl_tokens.VALID_THEME_IDS
+              for mood in ("curiosity", "build", "derivation", "resolution")
+          )
+          actual_bgs = sorted(p.name for p in bg_dir.glob("*.png"))
+          assert actual_bgs == expected_bgs, f"Expected exact 12 themed backdrops, got {actual_bgs}"
+          for name in expected_bgs:
+              assert (bg_dir / name).stat().st_size > 10_000, f"Backdrop too small: {name}"
+          print("V6 Gate A OK: 3 ThemeManifests (WCAG+APCA+CIELAB+Bloom OFF), ctl_tokens v2.0, 12 backdrops.")
+          PY
+
+      - name: V6 Gate B — 25 Static SIL OFL Fonts & Zero-fvar Integrity
+        run: |
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("skills/chapter-to-lecture/scripts").resolve()))
+          import ctl_tokens
+
+          fonts_dir = Path("assets/fonts")
+          ttfs = sorted(fonts_dir.glob("*.ttf"))
+          assert len(ttfs) == 25, f"Expected exact 25 static OFL .ttf fonts, got {len(ttfs)}: {[p.name for p in ttfs]}"
+          assert (fonts_dir / "Inter-Black.ttf").is_file(), "Missing Inter-Black.ttf"
+
+          for lic in (
+              "OFL-CMU.txt",
+              "OFL-Inter.txt",
+              "OFL-JetBrainsMono.txt",
+              "OFL-SourceSerif4.txt",
+              "OFL-IBMPlex.txt",
+          ):
+              assert (fonts_dir / lic).is_file(), f"Missing SIL OFL license file: {lic}"
+
+          cjk_markers = ("noto", "cjk", "sourcehan", "hiragino", "yugothic", "meiryo", "simsun", "msyh")
+          for ttf in ttfs:
+              low = ttf.name.lower()
+              assert not any(m in low for m in cjk_markers), f"Bundled CJK font forbidden: {ttf.name}"
+              assert not ctl_tokens.ttf_has_fvar_table(ttf), f"Variable font (fvar table) forbidden: {ttf.name}"
+          print("V6 Gate B OK: 25 static SIL OFL .ttf fonts, 5 OFL licenses, 0 fvar, 0 CJK.")
+          PY
+
+      - name: V6 Gate C — 4-Layout Thumbnail Template Integrity
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          thumbs_dir = Path("skills/chapter-to-lecture/templates/thumbnails")
+          expected = {
+              "_thumb_base.html",
+              "thumb_big_number_poster.html",
+              "thumb_full_bleed_paradox.html",
+              "thumb_magnified_anomaly.html",
+              "thumb_split_reality.html",
+              "youtube_feed_sheet.html",
+          }
+          found = {p.name for p in thumbs_dir.glob("*.html")}
+          removed = "thumb_" + "dynamic_16x9.html"
+          assert removed not in found, f"Removed legacy thumbnail template still present: {removed}"
+          assert found == expected, f"Expected exact 6 thumbnail templates {sorted(expected)}, got {sorted(found)}"
+
+          base_html = (thumbs_dir / "_thumb_base.html").read_text(encoding="utf-8")
+          assert "https://ctl.local/vendor/roughjs/rough.js" in base_html, (
+              "_thumb_base.html must load vendored rough.js over https://ctl.local/vendor/roughjs/rough.js"
+          )
+          for arch_tmpl in (
+              "thumb_big_number_poster.html",
+              "thumb_full_bleed_paradox.html",
+              "thumb_magnified_anomaly.html",
+              "thumb_split_reality.html",
+          ):
+              arch_html = (thumbs_dir / arch_tmpl).read_text(encoding="utf-8")
+              assert '_thumb_base.html' in arch_html, f"{arch_tmpl} must extend _thumb_base.html"
+          print("V6 Gate C OK: exact 6 thumbnail templates verified + vendored rough.js bound via _thumb_base.html.")
+          PY
+
+      - name: V6 Gate D — Zero-Obsidian Regression Grep
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          banned_tokens = (
+              "obsidian_" + "isometric_minimal",
+              "#" + "06090F",
+              "#" + "0D1117",
+              "#" + "030509",
+              "ref_" + "world_isometric",
+              "ref_" + "human_silhouette",
+              "ctl_" + "dark_viridis",
+              "3b1b_" + "dark.mplstyle",
+              "d2_" + "3b1b_preamble.d2",
+              "thumb_" + "dynamic_16x9.html",
+          )
+          allowlisted = {
+              "skills/chapter-to-lecture/scripts/ctl_tokens.py",
+              "tests/test_schemas_v4.py",
+              "tests/test_v6_theme_engine.py",
+              "tests/test_plugin_manifests.py",
+              "tests/test_doctor.py",
+              "tests/test_lint_scene.py",
+              "tests/test_v5_webscene_engine.py",
+              "tests/test_lint_storyboard.py",
+          }
+          scan_targets: list[Path] = []
+          for root_str in (
+              "rules",
+              "skills/chapter-to-lecture/references",
+              "skills/chapter-to-lecture/templates",
+              "skills/chapter-to-lecture/assets",
+              "skills/chapter-to-lecture/scripts",
+              "tests",
+          ):
+              root = Path(root_str)
+              if root.is_dir():
+                  for p in sorted(root.rglob("*")):
+                      if p.is_file() and p.suffix.lower() in {
+                          ".py", ".md", ".html", ".css", ".js", ".json", ".d2", ".mplstyle", ".txt", ".yml", ".yaml"
+                      }:
+                          scan_targets.append(p)
+          for single in (
+              "skills/chapter-to-lecture/SKILL.md",
+              "README.md",
+              "THIRD_PARTY_NOTICES.md",
+          ):
+              p = Path(single)
+              if p.is_file():
+                  scan_targets.append(p)
+
+          violations: list[str] = []
+          for p in scan_targets:
+              rel = p.as_posix()
+              if rel in allowlisted:
+                  continue
+              text = p.read_text(encoding="utf-8", errors="ignore")
+              low = text.lower()
+              hits = [tok for tok in banned_tokens if tok.lower() in low]
+              if hits:
+                  violations.append(f"{rel}: {hits}")
+
+          assert not violations, "Zero-Obsidian Regression Grep failed:\n  " + "\n  ".join(violations)
+          print(f"V6 Gate D OK: 0 legacy obsidian hits across {len(scan_targets)} scanned files.")
           PY
 
       - name: Run full offline pytest suite (TeX-free PATH)

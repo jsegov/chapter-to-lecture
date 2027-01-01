@@ -183,33 +183,30 @@ Every beat carries **triple-track text** (`spoken_text`, `caption_text`, `displa
 
 ---
 
-## 5. Single-Source `_C` / `ctl_tokens.json` Palette, Obsidian Surfaces, Post-Production & Frame Geometry
+## 5. V6 3-Theme `ThemeManifest` Token Matrix, Surfaces, Post-Production & Frame Geometry
 
-Lock symbol-to-color bindings globally across chapters in `../book_memory.json` (`global_symbol_color_ledger`). All hex values below are verified 1:1 across `skills/chapter-to-lecture/assets/ctl_tokens.json`, `lecture_kit._C`, `schemas.CANONICAL_3B1B_PALETTE`, and WebScene `https://ctl.local/tokens.css`. Use at most **4 active semantic hues per frame** (`active_palette_keys <= 4`):
+Lock symbol-to-color bindings globally across chapters in `../book_memory.json` (`global_symbol_color_ledger`). All hex values below are verified 1:1 across `skills/chapter-to-lecture/assets/themes/*.json`, compiled `ctl_tokens.json` v2.0, dynamic `lecture_kit._C` (`apply_theme()`), and WebScene `https://ctl.local/tokens.css`, and pass mathematical **WCAG 2.1 (`>= 4.5:1` accents, `>= 7.0:1` primary ink)**, **APCA-W3 (`Lc >= +65` light / `<= -60` dark; `|Lc| <= 94.5` dark halation ceiling)**, and **CIELAB `ΔE76 >= 15.0`** vs `#C15F3C` anti-slop checks. Use at most **4 active semantic hues per frame** (`active_palette_keys <= 4`):
 
-| Token (`_C.*` / `ctl_tokens.json`) | Hex | Canonical Role |
-|---|---|---|
-| `BLACK` / `CANVAS_BG` / `obsidian_void` | `#000000` / `#06090F` | Pure black fallback or pre-baked `1920×1080` obsidian mood backdrop (`#0B111C -> #030509` radial vignette + 3.5% dot matrix via `CTL_AMBIENT_CANVAS=1` or WebScene `_base_web_scene.html`) |
-| `SCRIM_BG` (`scrim_bg`) | `#05080E` | Built-in rack-focus scrim behind foreground HUD/formulas on `ParallaxDiorama` (`z=1.0`, `_ctl_plane="scrim"`) |
-| `DARK_INK` (`dark_ink`) | `#010101` | **Mandatory** dark text ink inside bright `Typst` / `Formula` pills (prevents `Typst.init_colors()` white-flip bug) |
-| `CARD_BG` (`card_bg`) | `#0D1117` | Primary dark-glass HTML/D2/`GlassCard` surface (`card_bg_top #131924`, `card_bg_bottom #0B0F17`) |
-| `CARD_BG_ELEVATED` | `#161B22` | Elevated sub-panel / pill surface |
-| `CARD_BORDER` | `#30363D` | Subtle structural dark-glass card border stroke (pair with one semantic accent edge) |
-| `BLUE` | `#58C4DD` | Primary concept / input / baseline |
-| `YELLOW` | `#FFFF00` | Active spotlight / focal insight / key result |
-| `TEAL` | `#5CD0B3` | Secondary structure / helper mechanism |
-| `GREEN` | `#83C167` | Pass / agreement / positive gain / verified state |
-| `RED` | `#FC6255` | Fail / contradiction / error / loop-back hazard |
-| `ORANGE` | `#FF862F` | Caution / skew / threshold warning |
-| `GOLD` | `#F0AC5F` | Warm secondary highlight / calibration accent |
-| `PURPLE` | `#9A72AC` | Meta-layer / abstraction / judge / synthesis |
-| `PINK` | `#D147BD` | Rare auxiliary contrast accent |
-| `WHITE` / `TEXT_PRIMARY` | `#FFFFFF` / `#F0F6FC` | Primary Manim equations (`WHITE`) / crisp Web UI body text (`TEXT_PRIMARY`) |
-| `GREY_B` / `TEXT_MUTED` | `#BBBBBB` / `#9BA3B0` | Secondary Manim labels/axes (`GREY_B`) / muted Web captions (`TEXT_MUTED`) |
-| `GREY_D` | `#444444` | Dividers / dimmed context / subtle guides |
+| Semantic Role (`_C.*` / `tokens.css`) | `warm_chalkboard` *(Primary Default, `dark_matte`)* | `engineering_vellum` *(`light_paper`)* | `editorial_broadsheet` *(`light_paper`)* | Canonical Role |
+|---|---|---|---|---|
+| `CANVAS_BG` (`--ctl-bg-canvas`) | `#19231F` *(center `#202D28`, edge `#121A17`)* | `#F3EFE6` *(center `#F8F5EE`, edge `#E6DFD0`)* | `#F6F3EC` *(center `#FAF8F3`, edge `#EAE4D7`)* | Stage background & 12 pre-baked `1920×1080` mood backdrops (`{theme}_{mood}.png`) |
+| `SURFACE` / `CARD_BG` (`--ctl-surface`) | `#202D28` *(elevated `#25342E`, border `#465C52`)* | `#EAE4D7` *(elevated `#F9F6F0`, border `#C7BFB0`)* | `#EDE8DC` *(elevated `#FAF8F3`, border `#D5CEC0`)* | Card, container, and D2 step surfaces (`card_radius_px = 2`) |
+| `SURFACE_CODE` (`--ctl-surface-code`) | `#131B18` *(ink `#F0EBE0`, `match_theme`)* | `#1C2126` *(ink `#EFECE4`, `dark_inset`)* | `#EFEBE1` *(ink `#1B1917`, `match_theme`)* | Code cards & `@xterm/xterm` terminal panels |
+| `SCRIM_BG` (`--ctl-scrim`) | `#111815` | `#EAE4D7` | `#EDE8DC` | Rack-focus scrim behind foreground HUD/formulas (`z=1.0`, `_ctl_plane="scrim"`) |
+| `TEXT_PRIMARY` (`--ctl-text-primary`) | `#F2EDE2` *(warm chalk ivory)* | `#1A222D` *(iron-gall blue-black)* | `#1B1917` *(warm charcoal ink)* | Primary prose, headings & `Formula` ink |
+| `TEXT_MUTED` (`--ctl-text-muted`) | `#BCC2B7` | `#525C6B` | `#5C564D` | Secondary labels, axes & muted captions |
+| `DARK_INK` (`--ctl-dark-ink`) | `#010101` | `#010101` | `#010101` | **Mandatory** dark text ink inside bright `Typst` / `Formula` pills (never `#000000`, prevents `Typst.init_colors()` white-flip bug) |
+| `PRIMARY` / `BLUE` (`--ctl-accent-primary`) | `#93D2EC` | `#1C4D87` | `#1E4D7B` | Primary concept / input / baseline |
+| `SECONDARY` / `TEAL` (`--ctl-accent-secondary`) | `#7AD8C5` | `#1A6070` | `#1B6068` | Secondary structure / flow paths |
+| `POSITIVE` / `GREEN` (`--ctl-accent-positive`) | `#8DD4A0` | `#1B6B4A` | `#236B48` | Pass / agreement / verified state |
+| `WARNING` / `YELLOW` (`--ctl-accent-warning`) | `#F2CF6D` *(fill `#F2CF6D`)* | `#825600` *(fill `#E5B72E`)* | `#885404` *(fill `#E8BB4A`)* | Active spotlight / focal tension / threshold highlight |
+| `NEGATIVE` / `RED` (`--ctl-accent-negative`) | `#FAA99B` | `#AC2B21` | `#B53626` | Fail / contradiction / error / loop-back hazard |
+| `TERTIARY` / `PURPLE` (`--ctl-accent-tertiary`) | `#CBB3EB` | `#783554` | `#6D3F6B` | Meta-layer / abstraction / synthesis |
+| `ORANGE` / `PINK` | `#F5B878` / `#EFA9CE` | `#9B4614` / `#962E68` | `#9E4514` / `#942F64` | Skew warning / auxiliary contrast accents |
 
+- **Bundled Static Typography (`assets/fonts/`, `25` static SIL OFL `.ttf`, zero `fvar` variable fonts, zero CJK `.ttf`):** `warm_chalkboard` uses `Source Serif 4` display + `Inter` body + `JetBrains Mono NL` mono; `engineering_vellum` uses `IBM Plex Sans` display/body + `IBM Plex Mono`; `editorial_broadsheet` uses `Source Serif 4` display + `IBM Plex Sans` body + `IBM Plex Mono`; all three keep `New Computer Modern Math` (`CMU Serif`) for math and upright `Inter` (`Inter-Bold` / `Inter-Black`) for thumbnails (`use_italic_kickers = false`).
 - **Typography hygiene (`CTL020` / `WCTL006`):** Never leak raw ASCII `<=`, `>=`, `!=`, `->`, `<-`, `<->`, `=>` inside rendered display text (outside `MonoText`/`<code>`/`<pre>`/`Formula`) — always use clean Unicode `≤`, `≥`, `≠`, `→`, `←`, `↔`, `⇒` (`font="Inter"` or `Formula` / KaTeX).
-- **Matplotlib dark charts (`mpl_chart`):** Use `cmap="ctl_dark_viridis"` (calibrated to dark-obsidian surfaces) and `masked_hatch: true` for clean masked/N/A cells on `3b1b_dark.mplstyle`.
-- **Single-pass Step 4 post-production (`render_scene.py`):** ManimCE runs `eq=saturation` (`1.30`) -> opt-in `final`-only planar-RGB (`gbrp`) soft optical bloom -> `video_overlays.json` compositing at `1.00×` (mask-free pass-through for `FULL_BLEED` `bezel=False`) -> `#030509` edge dip fades (`0.30s`). `WebScene` runs Step 4 at **`saturation=1.00`** (exact `ctl_tokens.json` hex parity) + `#030509` edge dip fades -> canonical `bt709` H.264 stream parity (`used_stream_copy=True`).
+- **Theme-Native Matplotlib Charts (`mpl_chart`):** Configured dynamically via `render_assets.build_mpl_rcparams(theme)` (zero static `.mplstyle` files) using registered sequential colormaps **`ctl_warm_chalkboard_seq`**, **`ctl_engineering_vellum_seq`**, **`ctl_editorial_broadsheet_seq`**, and active alias **`ctl_theme_seq`**, plus `masked_hatch: true` for clean masked/N/A cells.
+- **Single-Pass Step 4 Post-Production (`render_scene.py`, Bloom OFF):** **Bloom is hard-disabled across all 3 themes (`enable_bloom = False`, `allow_optical_bloom = False`)** so matte chalk and archival paper never suffer glowing sci-fi halation. ManimCE runs subtle theme-calibrated `eq=saturation` (**`1.04`** on `warm_chalkboard`, **`1.02`** on `engineering_vellum`/`editorial_broadsheet`) -> `video_overlays.json` compositing at `1.00×` (with `book_unifier.cube` `lut3d` on `omni_video` and mask-free pass-through for `FULL_BLEED` `bezel=False`) -> theme-matched **`0.25s` edge dip fades** (`#19231F` / `#F3EFE6` / `#F6F3EC`, preventing black flashes on light paper). `WebScene` runs Step 4 at **`saturation=1.00`** + theme-matched edge dips -> canonical `bt709` H.264 stream parity (`used_stream_copy=True`).
 - **Harmonic D-minor micro-SFX & YouTube Publish Pack (`assemble.py`):** Eight bundled D-minor studio cues (`assets/sfx/*.wav`, supporting `align="apex"` impact offsets) + **D5 + A5** Pause & Ponder chime pre-mixed in NumPy before `-14 LUFS` mastering (`<= 12 cues/min`, `450 ms` refractory). `assemble.py` also writes **`05_output/youtube_publish_pack.md`** — the canonical home for verified `00:00` YouTube description chapters, source book/author attribution, and a pinned Pause-&-Ponder comment draft.
 - **Safe frame & caption band:** Manim `SAFE_FRAME` `x ∈ [-6.60, 6.60], y ∈ [-2.85, 3.55]` (`BOTTOM_CAPTION_SAFE` `y ∈ [-4.00, -2.90]` empty); WebScene `safe_frame {x: 69, y: 61, w: 1782, h: 864}` (`caption_safe_y_px: 925` at 1080p); legibility floor `>= 26pt` Manim (`0.22` units) / `>= 24px` body & `>= 17px` mono WebScene.

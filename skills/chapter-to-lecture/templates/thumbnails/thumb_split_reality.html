@@ -1,0 +1,142 @@
+{% extends "_thumb_base.html" %}
+
+{% block extra_css %}
+  /* Split Reality: subtle left/right substrate contrast + rough.js divider at x=640 + twin top labels */
+  .sr-split-panels {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: row;
+    pointer-events: none;
+  }
+
+  .sr-panel-left,
+  .sr-panel-right {
+    width: 640px;
+    height: 720px;
+  }
+
+  /* Heritage green-slate subtle tonal shift on warm_chalkboard (NO bright cream sidebar!) */
+  #thumb-root[data-theme="warm_chalkboard"] .sr-panel-left {
+    background: radial-gradient(ellipse 84% 78% at 52% 48%, #283C34 0%, #1F2E28 65%, #161F1C 100%);
+  }
+  #thumb-root[data-theme="warm_chalkboard"] .sr-panel-right {
+    background: radial-gradient(ellipse 84% 78% at 48% 48%, #21302B 0%, #19231F 65%, #141C19 100%);
+  }
+
+  #thumb-root[data-theme="engineering_vellum"] .sr-panel-left {
+    background-color: transparent;
+  }
+  #thumb-root[data-theme="engineering_vellum"] .sr-panel-right {
+    background-color: rgba(234, 228, 215, 0.56);
+  }
+
+  #thumb-root[data-theme="editorial_broadsheet"] .sr-panel-left {
+    background-color: transparent;
+  }
+  #thumb-root[data-theme="editorial_broadsheet"] .sr-panel-right {
+    background-color: rgba(237, 232, 220, 0.58);
+  }
+
+  .sr-hero-rgba-stage {
+    position: absolute;
+    left: 44px;
+    top: 196px;
+    width: 1192px;
+    height: 504px;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  /* Twin top-band labels strictly inside y: 32..188 */
+  .sr-top-band {
+    position: absolute;
+    left: 36px;
+    top: 32px;
+    width: 1208px;
+    height: 156px;
+    z-index: 30;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+
+  .sr-label-slot {
+    width: 576px;
+    height: 152px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 0 12px;
+    overflow: hidden;
+  }
+
+  .sr-primary {
+    font-family: var(--thumb-font-display);
+    font-size: {{ primary_font_px | default(92) }}px;
+    font-weight: 900;
+    line-height: 1.0;
+    letter-spacing: -0.032em;
+    color: var(--thumb-accent);
+  }
+
+  .sr-secondary {
+    font-family: var(--thumb-font-display);
+    font-size: {{ secondary_font_px | default(88) }}px;
+    font-weight: 900;
+    line-height: 1.0;
+    letter-spacing: -0.032em;
+    color: var(--thumb-secondary-accent);
+  }
+
+  #thumb-root[data-polarity="light_paper"] .sr-primary {
+    color: var(--ctl-text-primary, #1A222D);
+  }
+{% endblock %}
+
+{% block canvas_layers %}
+  <div class="sr-split-panels" aria-hidden="true">
+    <div class="sr-panel-left"></div>
+    <div class="sr-panel-right"></div>
+  </div>
+
+  {% if hero_image_url %}
+    {% if hero_is_transparent_rgba %}
+      <div class="sr-hero-rgba-stage" data-hero-mode="rgba_plate">
+        <img class="thumb-hero-rgba-img" src="{{ hero_image_url }}" alt="" />
+      </div>
+    {% else %}
+      <img class="thumb-hero-full" data-hero-mode="full_16x9" src="{{ hero_image_url }}" alt="" />
+    {% endif %}
+  {% endif %}
+
+  <div class="sr-top-band" data-safe-box="36,32,1244,188">
+    <div class="sr-label-slot">
+      {% if headline_primary %}
+        <div
+          class="thumb-headline-primary sr-primary"
+          data-thumb-text="primary"
+          data-min-font-px="72"
+          data-single-line="true"
+        >{{ headline_primary }}</div>
+      {% endif %}
+    </div>
+    <div class="sr-label-slot">
+      {% if headline_secondary %}
+        <div
+          class="thumb-headline-secondary sr-secondary"
+          data-thumb-text="secondary"
+          data-min-font-px="56"
+          data-single-line="true"
+        >{{ headline_secondary }}</div>
+      {% endif %}
+    </div>
+  </div>
+{% endblock %}

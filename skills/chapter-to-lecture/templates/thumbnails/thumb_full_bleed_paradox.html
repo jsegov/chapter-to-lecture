@@ -1,0 +1,97 @@
+{% extends "_thumb_base.html" %}
+
+{% block extra_css %}
+  /* Full-Bleed Paradox: 0 words UNLOCKED; optional 1-2w diegetic pocket clear of duration badge */
+  .fbp-hero-rgba-stage {
+    position: absolute;
+    inset: 20px 36px 24px 36px;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .fbp-copy-zone {
+    position: absolute;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-width: 560px;
+    max-height: 280px;
+    overflow: hidden;
+  }
+
+  .fbp-pocket-upper_left,
+  .fbp-pocket-left {
+    left: 52px;
+    top: 48px;
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  .fbp-pocket-upper_right {
+    right: 104px;
+    top: 48px;
+    align-items: flex-end;
+    text-align: right;
+  }
+
+  .fbp-pocket-lower_left {
+    left: 52px;
+    bottom: 84px;
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  .fbp-primary {
+    font-family: var(--thumb-font-display);
+    font-size: {{ primary_font_px | default(96) }}px;
+    font-weight: 900;
+    line-height: 0.98;
+    letter-spacing: -0.032em;
+    color: var(--thumb-text-primary);
+  }
+
+  .fbp-secondary {
+    font-family: var(--thumb-font-display);
+    font-size: {{ secondary_font_px | default(68) }}px;
+    font-weight: 900;
+    line-height: 1.02;
+    letter-spacing: -0.025em;
+    color: var(--thumb-accent);
+  }
+{% endblock %}
+
+{% block canvas_layers %}
+  {% if hero_image_url %}
+    {% if hero_is_transparent_rgba %}
+      <div class="fbp-hero-rgba-stage" data-hero-mode="rgba_plate">
+        <img class="thumb-hero-rgba-img" src="{{ hero_image_url }}" alt="" />
+      </div>
+    {% else %}
+      <img class="thumb-hero-full" data-hero-mode="full_16x9" src="{{ hero_image_url }}" alt="" />
+    {% endif %}
+  {% endif %}
+
+  {% if headline_primary %}
+    <div
+      class="fbp-copy-zone fbp-pocket-{{ text_pocket | default('upper_left') }}"
+      data-safe-box="48,44,1180,640"
+    >
+      <div
+        class="thumb-headline-primary fbp-primary"
+        data-thumb-text="primary"
+        data-min-font-px="72"
+      >{{ headline_primary }}</div>
+      {% if headline_secondary %}
+        <div
+          class="thumb-headline-secondary fbp-secondary"
+          data-thumb-text="secondary"
+          data-min-font-px="56"
+        >{{ headline_secondary }}</div>
+      {% endif %}
+    </div>
+  {% endif %}
+{% endblock %}

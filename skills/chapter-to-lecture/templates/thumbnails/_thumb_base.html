@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html
+  lang="{{ locale | default('en') }}"
+  data-theme="{{ theme_id | default('warm_chalkboard') }}"
+  data-polarity="{{ polarity | default('dark_matte') }}"
+  data-layout="{{ layout_archetype | default('big_number_poster') }}"
+>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1280, height=720, initial-scale=1.0" />
+<link rel="stylesheet" href="https://ctl.local/tokens.css" />
+<script src="https://ctl.local/vendor/roughjs/rough.js"></script>
+<style>
+  /* Bundled offline static SIL-OFL upright fonts ONLY (F8: IBM Plex Mono 400/500/700). */
+  @font-face {
+    font-family: 'Inter';
+    src: url('https://ctl.local/fonts/Inter-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('https://ctl.local/fonts/Inter-Medium.ttf') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('https://ctl.local/fonts/Inter-SemiBold.ttf') format('truetype');
+    font-weight: 600;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('https://ctl.local/fonts/Inter-Bold.ttf') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('https://ctl.local/fonts/Inter-Black.ttf') format('truetype');
+    font-weight: 900;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'IBM Plex Sans';
+    src: url('https://ctl.local/fonts/IBMPlexSans-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'IBM Plex Sans';
+    src: url('https://ctl.local/fonts/IBMPlexSans-Medium.ttf') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'IBM Plex Sans';
+    src: url('https://ctl.local/fonts/IBMPlexSans-SemiBold.ttf') format('truetype');
+    font-weight: 600;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'IBM Plex Sans';
+    src: url('https://ctl.local/fonts/IBMPlexSans-Bold.ttf') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Source Serif 4';
+    src: url('https://ctl.local/fonts/SourceSerif4-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Source Serif 4';
+    src: url('https://ctl.local/fonts/SourceSerif4-SemiBold.ttf') format('truetype');
+    font-weight: 600;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Source Serif 4';
+    src: url('https://ctl.local/fonts/SourceSerif4-Bold.ttf') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'IBM Plex Mono';
+    src: url('https://ctl.local/fonts/IBMPlexMono-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'IBM Plex Mono';
+    src: url('https://ctl.local/fonts/IBMPlexMono-Medium.ttf') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'IBM Plex Mono';
+    src: url('https://ctl.local/fonts/IBMPlexMono-Bold.ttf') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'IBMPlexMono';
+    src: url('https://ctl.local/fonts/IBMPlexMono-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'IBMPlexMono';
+    src: url('https://ctl.local/fonts/IBMPlexMono-Medium.ttf') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'IBMPlexMono';
+    src: url('https://ctl.local/fonts/IBMPlexMono-Bold.ttf') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrainsMonoNL';
+    src: url('https://ctl.local/fonts/JetBrainsMonoNL-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrainsMonoNL';
+    src: url('https://ctl.local/fonts/JetBrainsMonoNL-Medium.ttf') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrainsMonoNL';
+    src: url('https://ctl.local/fonts/JetBrainsMonoNL-Bold.ttf') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrains Mono NL';
+    src: url('https://ctl.local/fonts/JetBrainsMonoNL-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrains Mono NL';
+    src: url('https://ctl.local/fonts/JetBrainsMonoNL-Medium.ttf') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'JetBrains Mono NL';
+    src: url('https://ctl.local/fonts/JetBrainsMonoNL-Bold.ttf') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+  }
+
+  :root {
+    --thumb-bg-canvas: var(--ctl-bg-canvas, #19231F);
+    --thumb-glow-center: var(--ctl-thumb-glow-center, #2C4038);
+    --thumb-glow-edge: var(--ctl-thumb-glow-edge, #161F1C);
+    --thumb-surface: var(--ctl-surface, #202D28);
+    --thumb-text-primary: var(--ctl-text-primary, #F2EDE2);
+    --thumb-text-muted: var(--ctl-text-muted, #BCC2B7);
+    --thumb-accent: {{ accent_hex | default('var(--ctl-accent-warning, #F2CF6D)') }};
+    --thumb-secondary-accent: {{ secondary_accent_hex | default('var(--ctl-accent-negative, #FAA99B)') }};
+    --thumb-warning-fill: {{ warning_fill_hex | default('var(--ctl-accent-warning-fill, #F2CF6D)') }};
+    --thumb-keyline-hex: {{ keyline_hex | default('var(--ctl-text-primary, #1A222D)') }};
+    --thumb-font-display: "Inter", "Noto Sans CJK JP", "Noto Sans CJK SC", "Hiragino Sans", "Yu Gothic", sans-serif;
+    --thumb-font-sans: "IBM Plex Sans", "Inter", "Noto Sans CJK JP", "Noto Sans CJK SC", "Hiragino Sans", "Yu Gothic", sans-serif;
+    --thumb-font-serif: "Source Serif 4", "Noto Sans CJK JP", "Noto Sans CJK SC", serif;
+    --thumb-font-mono: "IBM Plex Mono", "JetBrains Mono NL", monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 1280px;
+    height: 720px;
+    overflow: hidden;
+    background: var(--thumb-bg-canvas);
+    color: var(--thumb-text-primary);
+    font-family: var(--thumb-font-display);
+    font-style: normal;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  #thumb-root {
+    position: relative;
+    width: 1280px;
+    height: 720px;
+    overflow: hidden;
+    background: var(--thumb-bg-canvas);
+  }
+
+  /* -----------------------------------------------------------------------
+   * Theme 1: Warm Chalkboard — Natural Internal Luminescence (ZERO border, ZERO Split-Mat!)
+   * ----------------------------------------------------------------------- */
+  #thumb-root[data-theme="warm_chalkboard"] {
+    background: radial-gradient(
+      ellipse 68% 72% at 54% 42%,
+      var(--thumb-glow-center) 0%,
+      #24352E 38%,
+      var(--ctl-bg-canvas, #19231F) 74%,
+      var(--thumb-glow-edge) 100%
+    );
+  }
+
+  /* -----------------------------------------------------------------------
+   * Theme 2: Engineering Vellum — 5mm Drafting Grid + 0.00 Multiply + 6px #1A222D Keyline
+   * ----------------------------------------------------------------------- */
+  #thumb-root[data-theme="engineering_vellum"] {
+    background-color: var(--ctl-bg-canvas, #F3EFE6);
+    background-image:
+      linear-gradient(to right, rgba(26, 34, 45, 0.055) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(26, 34, 45, 0.055) 1px, transparent 1px);
+    background-size: 24px 24px;
+    background-position: 0 0;
+  }
+
+  /* -----------------------------------------------------------------------
+   * Theme 3: Editorial Broadsheet — Warm Archival Cotton + 0.00 Multiply + 6px #1B1917 Keyline
+   * ----------------------------------------------------------------------- */
+  #thumb-root[data-theme="editorial_broadsheet"] {
+    background: radial-gradient(
+      ellipse 88% 84% at 32% 24%,
+      var(--ctl-bg-center, #FAF8F3) 0%,
+      var(--ctl-bg-canvas, #F6F3EC) 62%,
+      var(--ctl-bg-edge, #EAE4D7) 100%
+    );
+  }
+
+  /* Subtle organic surface tooth (chalkboard dust or uncoated cotton fiber) */
+  .thumb-surface-tooth {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    pointer-events: none;
+    opacity: 0;
+  }
+
+  #thumb-root[data-theme="warm_chalkboard"] .thumb-surface-tooth {
+    opacity: 0.045;
+  }
+
+  #thumb-root[data-theme="editorial_broadsheet"] .thumb-surface-tooth {
+    opacity: 0.028;
+  }
+
+  /* Hero artwork layer — 0.00 seam multiply compositing on light paper themes! */
+  .thumb-hero-full {
+    position: absolute;
+    inset: 0;
+    width: 1280px;
+    height: 720px;
+    object-fit: cover;
+    object-position: center center;
+    z-index: 10;
+    display: block;
+    pointer-events: none;
+  }
+
+  #thumb-root[data-polarity="light_paper"] .thumb-hero-full,
+  #thumb-root[data-polarity="light_paper"] .thumb-hero-rgba-img {
+    mix-blend-mode: multiply;
+  }
+
+  .thumb-hero-rgba-img {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    display: block;
+  }
+
+  /* Deterministic vendored rough.js annotation canvas (zero AI arrows, zero black cartoon stroke!) */
+  #thumb-rough-svg {
+    position: absolute;
+    inset: 0;
+    width: 1280px;
+    height: 720px;
+    z-index: 26;
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  /* Bottom-right YouTube duration badge safe-zone quiet cushion (x: 1120..1264, y: 652..706) */
+  .thumb-duration-clear-vignette {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 224px;
+    height: 104px;
+    z-index: 22;
+    pointer-events: none;
+  }
+
+  #thumb-root[data-theme="warm_chalkboard"] .thumb-duration-clear-vignette {
+    background: radial-gradient(
+      ellipse 100% 100% at 100% 100%,
+      rgba(22, 31, 28, 0.72) 0%,
+      rgba(22, 31, 28, 0.30) 56%,
+      rgba(22, 31, 28, 0.0) 100%
+    );
+  }
+
+  #thumb-root[data-theme="engineering_vellum"] .thumb-duration-clear-vignette {
+    background: radial-gradient(
+      ellipse 100% 100% at 100% 100%,
+      rgba(243, 239, 230, 0.80) 0%,
+      rgba(243, 239, 230, 0.35) 58%,
+      rgba(243, 239, 230, 0.0) 100%
+    );
+  }
+
+  #thumb-root[data-theme="editorial_broadsheet"] .thumb-duration-clear-vignette {
+    background: radial-gradient(
+      ellipse 100% 100% at 100% 100%,
+      rgba(246, 243, 236, 0.80) 0%,
+      rgba(246, 243, 236, 0.35) 58%,
+      rgba(246, 243, 236, 0.0) 100%
+    );
+  }
+
+  /* Light-Paper 6px Outer Ink Keyline (YouTube Light Mode #FFFFFF edge separation >= 8.0:1; hidden on warm_chalkboard!) */
+  .thumb-paper-keyline {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 42;
+    pointer-events: none;
+    border: 6px solid var(--thumb-keyline-hex);
+  }
+
+  #thumb-root[data-polarity="light_paper"] .thumb-paper-keyline {
+    display: block;
+  }
+
+  .thumb-paper-inner-rule {
+    display: none;
+    position: absolute;
+    inset: 12px;
+    z-index: 41;
+    pointer-events: none;
+    border: 1px solid rgba(27, 25, 23, 0.14);
+  }
+
+  #thumb-root[data-theme="editorial_broadsheet"] .thumb-paper-inner-rule {
+    display: block;
+  }
+
+  /* Architectural corner crop ticks for engineering_vellum */
+  .thumb-vellum-ticks {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 41;
+    pointer-events: none;
+  }
+
+  #thumb-root[data-theme="engineering_vellum"] .thumb-vellum-ticks {
+    display: block;
+  }
+
+  /* Shared upright high-contrast typography defaults */
+  .thumb-headline-primary,
+  .thumb-headline-secondary {
+    font-style: normal;
+    overflow-wrap: break-word;
+    word-break: keep-all;
+    max-width: 100%;
+  }
+
+  #thumb-root[data-theme="warm_chalkboard"] .thumb-headline-primary,
+  #thumb-root[data-theme="warm_chalkboard"] .thumb-headline-secondary {
+    text-shadow:
+      0 4px 18px rgba(18, 26, 23, 0.78),
+      0 1px 4px rgba(18, 26, 23, 0.55);
+  }
+
+  #thumb-root[data-polarity="light_paper"] .thumb-headline-primary,
+  #thumb-root[data-polarity="light_paper"] .thumb-headline-secondary {
+    text-shadow: none;
+  }
+
+  {% block extra_css %}{% endblock %}
+</style>
+</head>
+<body>
+  <div
+    id="thumb-root"
+    data-concept-id="{{ concept_id | default('A') }}"
+    data-locale="{{ locale | default('en') }}"
+    data-theme="{{ theme_id | default('warm_chalkboard') }}"
+    data-polarity="{{ polarity | default('dark_matte') }}"
+    data-layout="{{ layout_archetype | default('big_number_poster') }}"
+    data-zero-word="{{ 'true' if not headline_primary else 'false' }}"
+  >
+    <!-- Shared SVG filters: subtle chalk/paper tooth & dry powdery Hagoromo chalk edge (ZERO black outline!) -->
+    <svg width="0" height="0" style="position:absolute;pointer-events:none;" aria-hidden="true">
+      <defs>
+        <filter id="ctl-surface-noise" x="0%" y="0%" width="100%" height="100%">
+          <feTurbulence type="fractalNoise" baseFrequency="0.78" numOctaves="3" seed="17" result="grain" />
+          <feColorMatrix type="saturate" values="0" in="grain" />
+        </filter>
+        <filter id="ctl-chalk-dry" x="-12%" y="-12%" width="124%" height="124%">
+          <feTurbulence type="fractalNoise" baseFrequency="0.62" numOctaves="3" seed="31" result="dust" />
+          <feDisplacementMap in="SourceGraphic" in2="dust" scale="2.1" xChannelSelector="R" yChannelSelector="G" />
+        </filter>
+      </defs>
+    </svg>
+
+    <svg class="thumb-surface-tooth" viewBox="0 0 1280 720" width="1280" height="720" aria-hidden="true">
+      <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF" filter="url(#ctl-surface-noise)" />
+    </svg>
+
+    {% block canvas_layers %}{% endblock %}
+
+    <!-- Deterministic vendored rough.js overlay layer -->
+    <svg id="thumb-rough-svg" viewBox="0 0 1280 720" width="1280" height="720" aria-hidden="true"></svg>
+
+    <div class="thumb-duration-clear-vignette" aria-hidden="true"></div>
+
+    <!-- Light-paper framing overlays (automatically hidden on warm_chalkboard) -->
+    <svg class="thumb-vellum-ticks" viewBox="0 0 1280 720" width="1280" height="720" aria-hidden="true">
+      <g stroke="var(--thumb-keyline-hex)" stroke-width="1.5" opacity="0.32" fill="none">
+        <path d="M 16 28 L 16 16 L 28 16" />
+        <path d="M 1252 16 L 1264 16 L 1264 28" />
+        <path d="M 16 692 L 16 704 L 28 704" />
+        <path d="M 1252 704 L 1264 704 L 1264 692" />
+      </g>
+    </svg>
+    <div class="thumb-paper-inner-rule" aria-hidden="true"></div>
+    <div class="thumb-paper-keyline" aria-hidden="true"></div>
+  </div>
+
+  <script>
+    window.__CTL_THUMB_SPEC__ = {{ thumb_js_spec_json | safe }};
+
+    window.__ctlThumbRough = {
+      render() {
+        const spec = window.__CTL_THUMB_SPEC__ || {};
+        const ann = spec.annotation || { kind: 'none' };
+        const svg = document.getElementById('thumb-rough-svg');
+        if (!svg) return 0;
+        while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+        const kind = ann.kind || 'none';
+        if (kind === 'none' || typeof window.rough === 'undefined') {
+          return 0;
+        }
+
+        const isChalk = (spec.theme_id || 'warm_chalkboard') === 'warm_chalkboard';
+        const rc = window.rough.svg(svg);
+        const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        if (isChalk) {
+          group.setAttribute('filter', 'url(#ctl-chalk-dry)');
+        } else {
+          group.style.mixBlendMode = 'multiply';
+        }
+        group.setAttribute('stroke-linecap', 'round');
+        group.setAttribute('stroke-linejoin', 'round');
+
+        const seed = Number.isFinite(Number(ann.rough_seed)) ? Number(ann.rough_seed) : 42;
+        const primaryStroke = ann.accent_hex || spec.secondary_accent_hex || '#FAA99B';
+        const arrowStroke = ann.arrow_accent_hex || spec.accent_hex || '#F2CF6D';
+        const baseWidth = isChalk ? 9.5 : 7.5;
+
+        const addNode = (node) => {
+          if (!node) return;
+          group.appendChild(node);
+        };
+
+        if (kind === 'focal_circle_arrow') {
+          const cx = ((ann.target_cx_pct != null ? Number(ann.target_cx_pct) : 64.0) / 100.0) * 1280.0;
+          const cy = ((ann.target_cy_pct != null ? Number(ann.target_cy_pct) : 54.0) / 100.0) * 720.0;
+          const rx = ((ann.target_rx_pct != null ? Number(ann.target_rx_pct) : 16.0) / 100.0) * 1280.0;
+          const ry = ((ann.target_ry_pct != null ? Number(ann.target_ry_pct) : 20.0) / 100.0) * 720.0;
+
+          // Double-pass dry hand-drawn oval (ZERO black outline stroke!)
+          addNode(rc.ellipse(cx, cy, rx * 2.0, ry * 2.0, {
+            stroke: primaryStroke,
+            strokeWidth: baseWidth,
+            roughness: 1.9,
+            bowing: 1.6,
+            seed: seed,
+            fill: 'none',
+          }));
+          addNode(rc.ellipse(cx + 3, cy - 2, rx * 2.06, ry * 1.96, {
+            stroke: primaryStroke,
+            strokeWidth: Math.max(4.0, baseWidth * 0.52),
+            roughness: 2.2,
+            bowing: 1.8,
+            seed: seed + 19,
+            fill: 'none',
+          }));
+
+          // Compute sweeping curved arrow from explicit point or headline box toward oval edge
+          let fx = 0;
+          let fy = 0;
+          if (Array.isArray(ann.arrow_from_pct) && ann.arrow_from_pct.length === 2) {
+            fx = (Number(ann.arrow_from_pct[0]) / 100.0) * 1280.0;
+            fy = (Number(ann.arrow_from_pct[1]) / 100.0) * 720.0;
+          } else {
+            const headEl = document.querySelector('[data-thumb-text="primary"]');
+            if (headEl) {
+              const hr = headEl.getBoundingClientRect();
+              fx = hr.right < cx ? Math.min(hr.right + 16, cx - rx - 30) : Math.max(hr.left - 16, cx + rx + 30);
+              fy = hr.bottom + 14;
+            } else {
+              fx = Math.max(120, cx - rx - 150);
+              fy = Math.max(120, cy - ry - 90);
+            }
+          }
+
+          const angle = Math.atan2(cy - fy, cx - fx);
+          const tx = cx - Math.cos(angle) * (rx + 14);
+          const ty = cy - Math.sin(angle) * (ry + 14);
+          const midX = (fx + tx) * 0.5;
+          const midY = (fy + ty) * 0.5 - 46;
+
+          const pathD = `M ${fx.toFixed(1)} ${fy.toFixed(1)} Q ${midX.toFixed(1)} ${midY.toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+          addNode(rc.path(pathD, {
+            stroke: arrowStroke,
+            strokeWidth: Math.max(6.5, baseWidth * 0.85),
+            roughness: 1.7,
+            bowing: 1.3,
+            seed: seed + 37,
+            fill: 'none',
+          }));
+
+          // Open editorial V-arrowhead aligned to quadratic tangent at t=1
+          const tanAngle = Math.atan2(ty - midY, tx - midX);
+          const headLen = 30;
+          const spread = 0.52;
+          const hx1 = tx - headLen * Math.cos(tanAngle - spread);
+          const hy1 = ty - headLen * Math.sin(tanAngle - spread);
+          const hx2 = tx - headLen * Math.cos(tanAngle + spread);
+          const hy2 = ty - headLen * Math.sin(tanAngle + spread);
+          addNode(rc.linearPath([[hx1, hy1], [tx, ty], [hx2, hy2]], {
+            stroke: arrowStroke,
+            strokeWidth: Math.max(6.5, baseWidth * 0.85),
+            roughness: 1.3,
+            seed: seed + 53,
+          }));
+        } else if (kind === 'split_divider') {
+          const dividerStroke = ann.accent_hex || (isChalk ? '#F2EDE2' : spec.keyline_hex || '#1A222D');
+          addNode(rc.line(640, 24, 640, 696, {
+            stroke: dividerStroke,
+            strokeWidth: isChalk ? 6.5 : 4.5,
+            roughness: 1.5,
+            bowing: 0.7,
+            seed: seed,
+          }));
+          addNode(rc.line(646, 30, 645, 690, {
+            stroke: dividerStroke,
+            strokeWidth: isChalk ? 2.6 : 1.8,
+            roughness: 1.8,
+            bowing: 0.8,
+            seed: seed + 13,
+          }));
+        } else if (kind === 'underline_accent') {
+          const targetEl = document.querySelector('[data-thumb-text="primary"]') || document.querySelector('[data-thumb-text="secondary"]');
+          if (targetEl) {
+            const tr = targetEl.getBoundingClientRect();
+            const ux0 = Math.max(36, tr.left + 2);
+            const ux1 = Math.min(720, tr.right - 2);
+            const uy = Math.min(672, tr.bottom + 10);
+            addNode(rc.line(ux0, uy, ux1, uy - 3, {
+              stroke: primaryStroke,
+              strokeWidth: isChalk ? 9.0 : 8.0,
+              roughness: 1.8,
+              bowing: 1.4,
+              seed: seed,
+            }));
+            addNode(rc.line(ux0 + 10, uy + 10, ux1 - 16, uy + 8, {
+              stroke: arrowStroke,
+              strokeWidth: isChalk ? 5.0 : 4.5,
+              roughness: 2.0,
+              bowing: 1.5,
+              seed: seed + 29,
+            }));
+          }
+        } else if (kind === 'verdict_stamps') {
+          const passHex = spec.pass_hex || (isChalk ? '#8DD4A0' : '#1B6B4A');
+          const alertHex = primaryStroke;
+          // Left subtle checkmark + right subtle X marginalia in lower midband
+          addNode(rc.linearPath([[104, 598], [134, 628], [186, 566]], {
+            stroke: passHex,
+            strokeWidth: baseWidth,
+            roughness: 1.6,
+            seed: seed,
+          }));
+          addNode(rc.line(714, 568, 774, 626, {
+            stroke: alertHex,
+            strokeWidth: baseWidth,
+            roughness: 1.6,
+            seed: seed + 11,
+          }));
+          addNode(rc.line(774, 568, 714, 626, {
+            stroke: alertHex,
+            strokeWidth: baseWidth,
+            roughness: 1.6,
+            seed: seed + 23,
+          }));
+        }
+
+        svg.appendChild(group);
+        return group.querySelectorAll('path').length;
+      },
+    };
+
+    window.__ctlReady = (async () => {
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+
+      const safeEl = document.querySelector('[data-safe-box]');
+      const safeRaw = safeEl ? (safeEl.getAttribute('data-safe-box') || '') : '';
+      const safeParts = safeRaw.split(',').map((n) => parseFloat(n));
+      const safeBox = safeParts.length === 4 && safeParts.every(Number.isFinite)
+        ? { x0: safeParts[0], y0: safeParts[1], x1: safeParts[2], y1: safeParts[3] }
+        : { x0: 40, y0: 40, x1: 1240, y1: 680 };
+
+      const fitElement = (el) => {
+        if (!el) return;
+        const minPx = Math.max(48, parseFloat(el.getAttribute('data-min-font-px') || '56'));
+        let px = parseFloat(window.getComputedStyle(el).fontSize);
+        const textLen = (el.textContent || '').trim().length;
+        const preferSingleLine = el.getAttribute('data-single-line') === 'true' || textLen <= 10;
+        const parent = el.parentElement;
+
+        while (px > minPx) {
+          const r = el.getBoundingClientRect();
+          const wrapped = preferSingleLine && r.height > px * 1.42;
+          const overflowsParent = parent && (el.scrollWidth > parent.clientWidth + 1 || parent.scrollHeight > parent.clientHeight + 2);
+          const outsideSafe =
+            r.left < safeBox.x0 - 1 ||
+            r.top < safeBox.y0 - 1 ||
+            r.right > safeBox.x1 + 1 ||
+            r.bottom > safeBox.y1 + 1;
+          if (!wrapped && !overflowsParent && !outsideSafe) {
+            break;
+          }
+          px = Math.max(minPx, px - 2);
+          el.style.fontSize = px + 'px';
+        }
+      };
+
+      for (const el of document.querySelectorAll('[data-thumb-text]')) {
+        fitElement(el);
+      }
+
+      const roughPathCount = window.__ctlThumbRough.render();
+      const spec = window.__CTL_THUMB_SPEC__ || {};
+      window.__ctlThumbMeta = {
+        themeId: spec.theme_id || 'warm_chalkboard',
+        layoutArchetype: spec.layout_archetype || 'big_number_poster',
+        roughPathCount: roughPathCount,
+        zeroWord: !document.querySelector('[data-thumb-text]'),
+      };
+    })();
+  </script>
+</body>
+</html>

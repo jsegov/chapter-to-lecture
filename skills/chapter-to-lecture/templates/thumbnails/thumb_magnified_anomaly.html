@@ -1,0 +1,141 @@
+{% extends "_thumb_base.html" %}
+
+{% block extra_css %}
+  /* Magnified Anomaly: extreme macro crop + 1-2w punch text + deterministic rough.js loop/arrow */
+  .ma-hero-rgba-stage {
+    position: absolute;
+    left: 260px;
+    top: 32px;
+    width: 980px;
+    height: 656px;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .ma-chalk-pocket-cushion {
+    display: none;
+    position: absolute;
+    z-index: 16;
+    pointer-events: none;
+    width: 620px;
+    height: 310px;
+  }
+
+  #thumb-root[data-theme="warm_chalkboard"] .ma-chalk-pocket-cushion {
+    display: block;
+    background: radial-gradient(
+      ellipse 78% 76% at 38% 36%,
+      rgba(25, 35, 31, 0.72) 0%,
+      rgba(25, 35, 31, 0.28) 58%,
+      rgba(25, 35, 31, 0.0) 100%
+    );
+  }
+
+  .ma-cushion-upper_left,
+  .ma-cushion-left {
+    left: -20px;
+    top: -12px;
+  }
+
+  .ma-cushion-upper_right {
+    right: -20px;
+    top: -12px;
+  }
+
+  .ma-cushion-lower_left {
+    left: -20px;
+    bottom: -12px;
+  }
+
+  /* Safe box: x: 44..1180, y: 40..640 */
+  .ma-copy-zone {
+    position: absolute;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-width: 560px;
+    max-height: 240px;
+    overflow: hidden;
+  }
+
+  .ma-pocket-upper_left,
+  .ma-pocket-left {
+    left: 48px;
+    top: 44px;
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  .ma-pocket-upper_right {
+    right: 104px;
+    top: 44px;
+    align-items: flex-end;
+    text-align: right;
+  }
+
+  .ma-pocket-lower_left {
+    left: 48px;
+    bottom: 84px;
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  .ma-primary {
+    font-family: var(--thumb-font-display);
+    font-size: {{ primary_font_px | default(108) }}px;
+    font-weight: 900;
+    line-height: 0.96;
+    letter-spacing: -0.036em;
+    color: var(--thumb-accent);
+  }
+
+  #thumb-root[data-polarity="light_paper"] .ma-primary {
+    color: var(--ctl-text-primary, #1A222D);
+  }
+
+  .ma-secondary {
+    font-family: var(--thumb-font-display);
+    font-size: {{ secondary_font_px | default(72) }}px;
+    font-weight: 900;
+    line-height: 1.02;
+    letter-spacing: -0.024em;
+    color: var(--thumb-secondary-accent);
+  }
+{% endblock %}
+
+{% block canvas_layers %}
+  {% if hero_image_url %}
+    {% if hero_is_transparent_rgba %}
+      <div class="ma-hero-rgba-stage" data-hero-mode="rgba_plate">
+        <img class="thumb-hero-rgba-img" src="{{ hero_image_url }}" alt="" />
+      </div>
+    {% else %}
+      <img class="thumb-hero-full" data-hero-mode="full_16x9" src="{{ hero_image_url }}" alt="" />
+      <div class="ma-chalk-pocket-cushion ma-cushion-{{ text_pocket | default('upper_left') }}" aria-hidden="true"></div>
+    {% endif %}
+  {% endif %}
+
+  <div
+    class="ma-copy-zone ma-pocket-{{ text_pocket | default('upper_left') }}"
+    data-safe-box="44,40,1180,640"
+  >
+    {% if headline_primary %}
+      <div
+        class="thumb-headline-primary ma-primary"
+        data-thumb-text="primary"
+        data-min-font-px="72"
+      >{{ headline_primary }}</div>
+    {% endif %}
+    {% if headline_secondary %}
+      <div
+        class="thumb-headline-secondary ma-secondary"
+        data-thumb-text="secondary"
+        data-min-font-px="56"
+      >{{ headline_secondary }}</div>
+    {% endif %}
+  </div>
+{% endblock %}

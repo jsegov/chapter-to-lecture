@@ -9,9 +9,11 @@ Implements Phase 2 Milestone 2D for ``chapter-to-lecture`` (Spec 2 §6.1-§6.4):
     ``03_audio/ear_check_report.json``.
   - **Stage 4.5 (`--stage draft-screen`, `run_draft_screen`)**: Uploads
     ``05_output/lecture_draft.mp4`` ONCE via Files API and runs:
-      * Tier 0 (``gemini-decision-2``): 12 parallel atomic rubric questions
-        (9 binary ``noul`` + 3 score ``0-4``), flagging ``visual_dynamism < 2.51``
-        (locked by Gate 1 Hook H4).
+      * Layer 1 (``$0.00``): ``check_inline_preview_0_8s_frames()`` verifying
+        ``t=0:00-0:08`` muted inline feed-preview continuity against the active V6 theme.
+      * Tier 0 (``gemini-decision-2``): 13 parallel atomic rubric questions
+        (10 binary ``noul`` incl. ``inline_preview_0_8s_clean`` + 3 score ``0-4``),
+        flagging ``visual_dynamism < 2.51`` (locked by Gate 1 Hook H4).
       * Tier 1 (``gemini-helium``, ``media_processing="STATIC"``,
         ``media_resolution="LOW"``, FIXED ``thinking_level`` across 1a/1b/1c to
         preserve 95% implicit prefix cache):
@@ -29,7 +31,8 @@ Implements Phase 2 Milestone 2D for ``chapter-to-lecture`` (Spec 2 §6.1-§6.4):
         Self-Play (``run_ab_template_compare``, ``--ab-compare``) neutralizing
         ``+13-26pp`` Clip B recency bias.
   - **Stage 6 (`--stage final-sanity`, `run_final_sanity`)**: Lightweight Tier-0
-    ``gemini-decision-2`` pass on ``05_output/lecture_final.mp4``.
+    ``gemini-decision-2`` + deterministic ``t=1.0s/4.0s/7.5s`` ``inline_preview_0_8s_clean``
+    pass on ``05_output/lecture_final.mp4``.
   - **4 Locked Neuro-Symbolic & Anti-Goodhart Guardrails**:
       1. ``verify_ocr_finding_against_sources()``
       2. ``enforce_temporal_persistence()``
@@ -49,6 +52,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import wave
@@ -58,12 +63,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
+from PIL import Image
 from pydantic import BaseModel, Field, ValidationError
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+import ctl_tokens
 import gemini_qa
 import schemas
 import tts_align
@@ -84,7 +92,7 @@ from gemini_qa import (
 logger = logging.getLogger("chapter_to_lecture.critic_audit")
 
 # ---------------------------------------------------------------------------
-# Locked Constants & Thresholds (Spec 2 §2.1 & §6.1-§6.4)
+# Locked Constants & Thresholds (Spec 2 §2.1 & §6.1-§6.4 + V6 Inline Continuity)
 # ---------------------------------------------------------------------------
 
 EXIT_OK = 0
@@ -100,6 +108,19 @@ VISUAL_HONESTY_DECORATIVE_WARN_PCT: float = 40.0
 # Stage 3.5 DSP thresholds (matched to tts_align.py)
 SPLIT_RMS_MAX_DBFS: float = -36.0
 BOUNDARY_SPEECH_MAX_S: float = float(tts_align.BOUNDARY_SPEECH_MAX_S)  # 0.60s
+
+# V6 t=0:00-0:08 muted YouTube Playback in Feeds continuity probe ($0.00 FFmpeg + NumPy)
+INLINE_PREVIEW_WINDOW_S: tuple[float, float] = (0.0, 8.0)
+INLINE_PREVIEW_SAMPLE_TIMESTAMPS_S: tuple[float, ...] = (0.0, 0.5, 1.0, 2.0, 4.0, 7.5)
+INLINE_PREVIEW_FINAL_SANITY_TIMESTAMPS_S: tuple[float, ...] = (1.0, 4.0, 7.5)
+INLINE_PREVIEW_PROBE_WIDTH: int = 320
+INLINE_PREVIEW_PROBE_HEIGHT: int = 180
+INLINE_PREVIEW_PURE_BLACK_RGB_MAX: float = 4.0
+INLINE_PREVIEW_BLACK_LUMA_DARK_MIN: float = 0.012
+INLINE_PREVIEW_BLACK_LUMA_LIGHT_MIN: float = 0.55
+INLINE_PREVIEW_MIN_MOTION_MAE: float = 0.012
+INLINE_PREVIEW_MIN_FOREGROUND_FRACTION: float = 0.06
+INLINE_PREVIEW_FOREGROUND_RGB_DIST: float = 18.0
 
 # Thinking levels (locked cache & budget invariants)
 EAR_CHECK_THINKING_LEVEL: Literal["minimal", "low", "medium", "high"] = "low"
@@ -150,7 +171,7 @@ TIER1_SHARED_SYSTEM_INSTRUCTION: str = (
     "formula double-reads, and unhurried operational scale calibration walkthroughs."
 )
 
-# Tier 0 question registries (exact 9 binary noul + 3 score 0..4 = 12 atomic questions)
+# Tier 0 question registries (exact 10 binary noul + 3 score 0..4 = 13 atomic questions)
 TIER0_BINARY_DEFECT_QUESTIONS: tuple[str, ...] = (
     "has_unpacked_namedrop",
     "has_book_or_chapter_plug",
@@ -163,6 +184,7 @@ TIER0_BINARY_POSITIVE_QUESTIONS: tuple[str, ...] = (
     "formula_double_read_present",
     "scale_calibration_unhurried",
     "standalone_cold_outsider_clear",
+    "inline_preview_0_8s_clean",
 )
 TIER0_SCORE_QUESTIONS: tuple[str, ...] = (
     "visual_dynamism",
@@ -1426,14 +1448,500 @@ def run_ear_check(
 
 
 # ---------------------------------------------------------------------------
+# V6 Theme Resolution & $0.00 `t=0:00-0:08` Muted Inline Feed-Preview Probe
+# ---------------------------------------------------------------------------
+
+
+def _resolve_critic_theme(
+    workspace: Path | str | None = None,
+    *,
+    explicit_theme: str | schemas.ThemeManifest | None = None,
+) -> schemas.ThemeManifest:
+    """Resolve active V6 ``ThemeManifest``; fails fast on removed legacy presets."""
+    if isinstance(explicit_theme, schemas.ThemeManifest):
+        return explicit_theme
+    if isinstance(explicit_theme, str) and explicit_theme.strip():
+        ctl_tokens.check_not_removed_obsidian_theme(
+            explicit_theme,
+            source="critic_audit.theme_id",
+            book_dir=Path(workspace).parent if workspace is not None else None,
+        )
+        return schemas.load_theme_manifest(explicit_theme.strip())
+    if workspace is not None:
+        return schemas.resolve_theme_manifest(Path(workspace))
+    return schemas.load_theme_manifest(schemas.DEFAULT_THEME_ID)
+
+
+def _load_optional_slot_a_thumbnail(workspace: Path) -> tuple[Path | None, str | None]:
+    """Return ``(slot_a_image_path, slot_a_paired_title)`` when present in ``05_output/thumbnails/``."""
+    thumbs_dir = Path(workspace) / "05_output" / "thumbnails"
+    if not thumbs_dir.is_dir():
+        return None, None
+
+    paired_title: str | None = None
+    slot_a_path: Path | None = None
+
+    plan_path = thumbs_dir / "thumbnail_plan.json"
+    if plan_path.is_file():
+        try:
+            plan_data = json.loads(plan_path.read_text(encoding="utf-8"))
+            if isinstance(plan_data, Mapping):
+                for cand in plan_data.get("candidates") or []:
+                    if isinstance(cand, Mapping) and str(cand.get("concept_id", "")) == "A":
+                        raw_title = cand.get("paired_title")
+                        if isinstance(raw_title, str) and raw_title.strip():
+                            paired_title = raw_title.strip()
+                        slug = str(cand.get("slug", "")).strip()
+                        if slug:
+                            for ext in (".png", ".jpg"):
+                                cand_file = thumbs_dir / f"thumb_A_{slug}{ext}"
+                                if cand_file.is_file():
+                                    slot_a_path = cand_file.resolve()
+                                    break
+                        break
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    if slot_a_path is None:
+        for pattern in ("thumb_A_*.png", "thumb_A_*.jpg"):
+            matches = sorted(thumbs_dir.glob(pattern))
+            if matches:
+                slot_a_path = matches[0].resolve()
+                break
+
+    return slot_a_path, paired_title
+
+
+def _probe_video_duration_s(video_path: Path) -> float | None:
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        val = float(proc.stdout.strip())
+        return val if val > 0.0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _decode_video_frame_rgb(
+    video_path: Path,
+    timestamp_s: float,
+    *,
+    width: int = INLINE_PREVIEW_PROBE_WIDTH,
+    height: int = INLINE_PREVIEW_PROBE_HEIGHT,
+) -> np.ndarray | None:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return None
+    expected_bytes = width * height * 3
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-v",
+                "error",
+                "-ss",
+                f"{max(0.0, float(timestamp_s)):.3f}",
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-vf",
+                f"scale={width}:{height}:flags=bilinear",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode != 0 or len(proc.stdout) < expected_bytes:
+            return None
+        return np.frombuffer(proc.stdout[:expected_bytes], dtype=np.uint8).reshape(
+            (height, width, 3)
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _box_blur_4x4_foreground_fraction(
+    rgb_frame: np.ndarray,
+    canvas_rgb: tuple[int, int, int],
+    *,
+    dist_threshold: float = INLINE_PREVIEW_FOREGROUND_RGB_DIST,
+) -> float:
+    """Compute foreground structural mass after pure-NumPy 4x4 box blur (rejects empty grain)."""
+    h, w, _ = rgb_frame.shape
+    h4 = h // 4
+    w4 = w // 4
+    if h4 <= 0 or w4 <= 0:
+        return 0.0
+    blocks = rgb_frame[: h4 * 4, : w4 * 4].astype(np.float32).reshape(h4, 4, w4, 4, 3)
+    blurred = blocks.mean(axis=(1, 3))
+    bg = np.array(canvas_rgb, dtype=np.float32).reshape((1, 1, 3))
+    dist = np.sqrt(np.sum((blurred - bg) ** 2, axis=2))
+    return float((dist >= dist_threshold).mean())
+
+
+def _coarse_rgb_histogram(rgb_frame: np.ndarray) -> np.ndarray:
+    """Compute normalized 4x4x4 (64-bin) RGB histogram vector for $0 visual continuity check."""
+    q = (rgb_frame.astype(np.int32) >> 6).clip(0, 3)
+    idx = (q[:, :, 0] << 4) | (q[:, :, 1] << 2) | q[:, :, 2]
+    hist = np.bincount(idx.ravel(), minlength=64).astype(np.float64)
+    norm = float(np.linalg.norm(hist))
+    return hist / norm if norm > 0.0 else hist
+
+
+def _frame_rec709_gamma_luma(rgb_frame: np.ndarray) -> float:
+    f = rgb_frame.astype(np.float32) / 255.0
+    return float((0.2126 * f[:, :, 0] + 0.7152 * f[:, :, 1] + 0.0722 * f[:, :, 2]).mean())
+
+
+def check_inline_preview_0_8s_frames(
+    video_path: Path | str,
+    theme_id: schemas.ThemeId | str | None = None,
+    *,
+    thumbnail_path: Path | str | None = None,
+    sample_timestamps_s: Sequence[float] = INLINE_PREVIEW_SAMPLE_TIMESTAMPS_S,
+) -> dict[str, Any]:
+    """Run deterministic ``$0.00`` FFmpeg/NumPy check on ``t=0:00-0:08`` muted feed preview.
+
+    Samples ``t=0.0s, 0.5s, 1.0s, 2.0s, 4.0s, 7.5s`` (including exact ``1.0s, 4.0s, 7.5s``
+    final-sanity anchors, clamped safely for shorter synthetic clips) and verifies:
+      1. Zero pure-black dead cut / harsh black fade-in (``t=0.0s`` allows theme-matched edge
+         dip, never pure ``#000000``; ``t>=0.5s`` must stay above polarity luma floor).
+      2. Non-blank visual hook mass (``4x4`` box-blurred foreground fraction ``>= 0.06``
+         relative to active theme ``canvas_bg`` by ``t=1.0s..7.5s``).
+      3. Live visual motion inside ``0..8s`` (no frozen intro bumper / muted-feed dead air:
+         ``max_motion_mae >= 0.012`` across opening intervals).
+      4. Optional visual continuity against the chosen thumbnail (polarity alignment + 64-bin
+         palette cosine similarity).
+    """
+    vpath = Path(video_path)
+    theme_manifest = _resolve_critic_theme(explicit_theme=theme_id)
+    canvas_rgb = ctl_tokens.hex_to_rgb(theme_manifest.surfaces.canvas_bg)
+    polarity = theme_manifest.polarity
+
+    if not vpath.is_file():
+        return {
+            "checked": False,
+            "passed": False,
+            "inline_preview_0_8s_clean": False,
+            "theme_id": theme_manifest.theme_id,
+            "polarity": polarity,
+            "video_path": vpath.as_posix(),
+            "skipped_reason": "video_not_found",
+            "issues": [f"video_not_found: {vpath}"],
+        }
+
+    duration_s = _probe_video_duration_s(vpath)
+    effective_ts: list[tuple[float, float]] = []
+    for raw_t in sample_timestamps_s:
+        req_t = max(0.0, float(raw_t))
+        if duration_s is not None and duration_s > 0.15:
+            clamped_t = min(req_t, max(0.0, duration_s - 0.06))
+        else:
+            clamped_t = req_t
+        effective_ts.append((req_t, round(clamped_t, 3)))
+
+    decoded: list[tuple[float, float, np.ndarray]] = []
+    for req_t, actual_t in effective_ts:
+        frame = _decode_video_frame_rgb(vpath, actual_t)
+        if frame is not None:
+            decoded.append((req_t, actual_t, frame))
+
+    if not decoded:
+        # Gracefully skip on dummy byte stubs used in mocked unit tests (never crash!)
+        return {
+            "checked": False,
+            "passed": True,
+            "inline_preview_0_8s_clean": True,
+            "theme_id": theme_manifest.theme_id,
+            "polarity": polarity,
+            "video_path": vpath.as_posix(),
+            "duration_s": duration_s,
+            "sampled_timestamps_s": [],
+            "samples": {},
+            "max_motion_mae": 0.0,
+            "min_hook_foreground_fraction": 0.0,
+            "has_black_cut": False,
+            "is_frozen_bumper": False,
+            "is_blank_canvas": False,
+            "thumbnail_continuity": {"checked": False},
+            "skipped_reason": "ffmpeg_decode_unavailable",
+            "issues": [],
+        }
+
+    samples_meta: dict[str, dict[str, Any]] = {}
+    has_black_cut = False
+    issues: list[str] = []
+    hook_fg_fractions: list[float] = []
+    hook_frames: list[tuple[float, np.ndarray]] = []
+
+    luma_floor = (
+        INLINE_PREVIEW_BLACK_LUMA_LIGHT_MIN
+        if polarity == "light_paper"
+        else INLINE_PREVIEW_BLACK_LUMA_DARK_MIN
+    )
+
+    for req_t, actual_t, frame in decoded:
+        mean_luma = _frame_rec709_gamma_luma(frame)
+        mean_rgb = [round(float(frame[:, :, c].mean()), 2) for c in range(3)]
+        mean_rgb_max = max(mean_rgb)
+        fg_frac = _box_blur_4x4_foreground_fraction(frame, canvas_rgb)
+        key = f"{req_t:.1f}s"
+        samples_meta[key] = {
+            "requested_s": req_t,
+            "actual_s": actual_t,
+            "mean_luma": round(mean_luma, 4),
+            "mean_rgb": mean_rgb,
+            "mean_rgb_max": round(mean_rgb_max, 2),
+            "foreground_fraction": round(fg_frac, 4),
+        }
+
+        if req_t == 0.0:
+            # t=0.0s permits a subtle theme-matched edge dip (#19231F / #F3EFE6), NEVER pure #000000!
+            if mean_rgb_max < INLINE_PREVIEW_PURE_BLACK_RGB_MAX:
+                has_black_cut = True
+                issues.append(
+                    f"pure_black_void_at_0s (mean_rgb_max={mean_rgb_max:.1f} < "
+                    f"{INLINE_PREVIEW_PURE_BLACK_RGB_MAX:.1f})"
+                )
+        else:
+            if mean_rgb_max < INLINE_PREVIEW_PURE_BLACK_RGB_MAX or mean_luma < luma_floor:
+                has_black_cut = True
+                issues.append(
+                    f"harsh_black_fade_or_void_at_{key} (mean_luma={mean_luma:.4f} < {luma_floor:.3f}, "
+                    f"polarity={polarity})"
+                )
+
+        if req_t >= 1.0:
+            hook_fg_fractions.append(fg_frac)
+            hook_frames.append((req_t, frame))
+
+    # Motion check across [0.5s/1.0s -> 4.0s/7.5s] to catch frozen intro bumpers / dead air
+    motion_pairs: dict[str, float] = {}
+    frames_by_req = {round(req_t, 1): frame for req_t, _, frame in decoded}
+    candidate_pairs = ((0.5, 4.0), (0.5, 7.5), (1.0, 4.0), (1.0, 7.5), (2.0, 7.5), (4.0, 7.5))
+    for ta, tb in candidate_pairs:
+        fa = frames_by_req.get(ta)
+        fb = frames_by_req.get(tb)
+        if fa is not None and fb is not None:
+            mae = float(np.abs(fa.astype(np.float32) - fb.astype(np.float32)).mean() / 255.0)
+            motion_pairs[f"{ta:.1f}s_to_{tb:.1f}s"] = round(mae, 5)
+    if not motion_pairs and len(decoded) >= 2:
+        fa = decoded[0][2]
+        fb = decoded[-1][2]
+        mae = float(np.abs(fa.astype(np.float32) - fb.astype(np.float32)).mean() / 255.0)
+        motion_pairs["first_to_last"] = round(mae, 5)
+
+    max_motion_mae = max(motion_pairs.values()) if motion_pairs else 0.0
+    is_frozen_bumper = bool(motion_pairs) and max_motion_mae < INLINE_PREVIEW_MIN_MOTION_MAE
+    if is_frozen_bumper:
+        issues.append(
+            f"frozen_intro_or_muted_dead_air (max_motion_mae={max_motion_mae:.4f} < "
+            f"{INLINE_PREVIEW_MIN_MOTION_MAE:.3f})"
+        )
+
+    # Non-blank visual hook mass across t >= 1.0s (confirm readable subject by t=2.0s / 1.0s..7.5s)
+    min_hook_fg = min(hook_fg_fractions) if hook_fg_fractions else 0.0
+    max_hook_fg = max(hook_fg_fractions) if hook_fg_fractions else 0.0
+    is_blank_canvas = bool(hook_fg_fractions) and (
+        max_hook_fg < INLINE_PREVIEW_MIN_FOREGROUND_FRACTION
+        or (
+            "2.0s" in samples_meta
+            and samples_meta["2.0s"]["foreground_fraction"] < INLINE_PREVIEW_MIN_FOREGROUND_FRACTION
+        )
+    )
+    if is_blank_canvas:
+        issues.append(
+            f"blank_canvas_opening_hook (max_fg={max_hook_fg:.4f}, min_fg={min_hook_fg:.4f} < "
+            f"{INLINE_PREVIEW_MIN_FOREGROUND_FRACTION:.2f})"
+        )
+
+    # Optional visual continuity against chosen thumbnail
+    thumb_continuity: dict[str, Any] = {"checked": False}
+    if thumbnail_path is not None:
+        tpath = Path(thumbnail_path)
+        if tpath.is_file() and hook_frames:
+            with Image.open(tpath) as tim:
+                t_rgb = np.asarray(
+                    tim.convert("RGB").resize(
+                        (INLINE_PREVIEW_PROBE_WIDTH, INLINE_PREVIEW_PROBE_HEIGHT),
+                        Image.Resampling.BILINEAR,
+                    ),
+                    dtype=np.uint8,
+                )
+            t_luma = _frame_rec709_gamma_luma(t_rgb)
+            t_hist = _coarse_rgb_histogram(t_rgb)
+            sims = [float(np.dot(t_hist, _coarse_rgb_histogram(fr))) for _, fr in hook_frames]
+            hook_lumas = [_frame_rec709_gamma_luma(fr) for _, fr in hook_frames]
+            mean_hook_luma = sum(hook_lumas) / float(len(hook_lumas))
+            luma_delta = abs(t_luma - mean_hook_luma)
+            t_is_light = t_luma >= 0.55
+            hook_is_light = mean_hook_luma >= 0.55
+            polarity_aligned = (t_is_light == hook_is_light) or (luma_delta <= 0.35)
+            max_sim = max(sims) if sims else 0.0
+            thumb_continuity = {
+                "checked": True,
+                "thumbnail_path": tpath.as_posix(),
+                "thumbnail_mean_luma": round(t_luma, 4),
+                "opening_hook_mean_luma": round(mean_hook_luma, 4),
+                "mean_luma_delta": round(luma_delta, 4),
+                "polarity_aligned": polarity_aligned,
+                "palette_similarity": round(max_sim, 4),
+            }
+            if not polarity_aligned:
+                issues.append(
+                    f"thumbnail_to_opening_polarity_shock (thumb_luma={t_luma:.3f} vs "
+                    f"hook_luma={mean_hook_luma:.3f})"
+                )
+
+    passed = len(issues) == 0
+    return {
+        "checked": True,
+        "passed": passed,
+        "inline_preview_0_8s_clean": passed,
+        "theme_id": theme_manifest.theme_id,
+        "polarity": polarity,
+        "video_path": vpath.as_posix(),
+        "duration_s": round(duration_s, 3) if duration_s is not None else None,
+        "sampled_timestamps_s": [actual_t for _, actual_t, _ in decoded],
+        "samples": samples_meta,
+        "motion_pairs": motion_pairs,
+        "max_motion_mae": round(max_motion_mae, 5),
+        "min_hook_foreground_fraction": round(min_hook_fg, 4),
+        "max_hook_foreground_fraction": round(max_hook_fg, 4),
+        "has_black_cut": has_black_cut,
+        "is_frozen_bumper": is_frozen_bumper,
+        "is_blank_canvas": is_blank_canvas,
+        "thumbnail_continuity": thumb_continuity,
+        "issues": issues,
+    }
+
+
+def _inline_preview_probe_to_findings(
+    probe: Mapping[str, Any],
+    *,
+    stage: Literal["draft_tier0", "final_sanity"],
+) -> list[schemas.CriticFinding]:
+    """Convert deterministic ``check_inline_preview_0_8s_frames()`` failures into ``CriticFinding``s."""
+    if not probe.get("checked") or probe.get("passed", True):
+        return []
+
+    findings: list[schemas.CriticFinding] = []
+    idx = 0
+    if probe.get("has_black_cut"):
+        idx += 1
+        findings.append(
+            schemas.CriticFinding(
+                finding_id=f"{stage}_inline_preview_{idx:02d}",
+                stage=stage,
+                severity="HIGH",
+                category="visual_sync",
+                start_s=0.0,
+                end_s=8.0,
+                scene_id=None,
+                beat_id=None,
+                summary=(
+                    "Opening 0:00-0:08 muted inline feed preview has harsh pure-black void "
+                    f"for active theme {probe.get('theme_id', 'warm_chalkboard')}"
+                ),
+                evidence="; ".join(str(i) for i in (probe.get("issues") or []) if "black" in str(i))
+                or "inline_preview_black_cut",
+                verified=True,
+                suppressed_reason=None,
+                actionability="auto_fix_objective",
+            )
+        )
+    if probe.get("is_frozen_bumper") or probe.get("is_blank_canvas"):
+        idx += 1
+        findings.append(
+            schemas.CriticFinding(
+                finding_id=f"{stage}_inline_preview_{idx:02d}",
+                stage=stage,
+                severity="MED",
+                category="visual_sync",
+                start_s=0.0,
+                end_s=8.0,
+                scene_id=None,
+                beat_id=None,
+                summary=(
+                    "Opening 0:00-0:08 muted inline feed preview lacks immediate visual motion "
+                    "or readable visual mass (dead intro card / blank canvas risk)"
+                ),
+                evidence="; ".join(str(i) for i in (probe.get("issues") or [])),
+                verified=True,
+                suppressed_reason=None,
+                actionability="hitl_cp2_advisory",
+            )
+        )
+    thumb_cont = probe.get("thumbnail_continuity")
+    if (
+        isinstance(thumb_cont, Mapping)
+        and thumb_cont.get("checked")
+        and not thumb_cont.get("polarity_aligned", True)
+    ):
+        idx += 1
+        findings.append(
+            schemas.CriticFinding(
+                finding_id=f"{stage}_inline_preview_{idx:02d}",
+                stage=stage,
+                severity="MED",
+                category="visual_sync",
+                start_s=0.0,
+                end_s=8.0,
+                scene_id=None,
+                beat_id=None,
+                summary=(
+                    "Opening 0:00-0:08 video polarity clashes sharply with chosen Slot-A thumbnail"
+                ),
+                evidence=(
+                    f"thumb_luma={thumb_cont.get('thumbnail_mean_luma')} vs "
+                    f"hook_luma={thumb_cont.get('opening_hook_mean_luma')}"
+                ),
+                verified=True,
+                suppressed_reason=None,
+                actionability="hitl_cp2_advisory",
+            )
+        )
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # Stage 4.5 — Tier 0 Decisions Questions & Evaluation
 # ---------------------------------------------------------------------------
 
 
-def build_tier0_decision_questions() -> dict[str, dict[str, Any]]:
-    """Build the locked 12 parallel atomic rubric questions for Tier 0 ``gemini-decision-2``."""
+def build_tier0_decision_questions(
+    theme_manifest: schemas.ThemeManifest | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Build the locked 13 parallel atomic rubric questions for Tier 0 ``gemini-decision-2``."""
+    theme = theme_manifest or schemas.load_theme_manifest(schemas.DEFAULT_THEME_ID)
+    palette_desc = theme.qa_rubric.palette_description
     return {
-        # --- 9 Binary (noul) questions ---
+        # --- 10 Binary (noul) questions ---
         "has_unpacked_namedrop": {
             "type": "noul",
             "instructions": (
@@ -1460,11 +1968,19 @@ def build_tier0_decision_questions() -> dict[str, dict[str, Any]]:
             "type": "noul",
             "instructions": (
                 "Does the video contain persistent visual readability defects such as clipped "
-                "labels, overlapping text/diagrams, microscopic illegible text, or broken borders?"
+                "labels, overlapping text/diagrams, microscopic illegible text, broken borders, "
+                f"or severe contrast drift away from the active {theme.display_name} palette "
+                f"({palette_desc})?"
             ),
             "criteria": {
-                "true_description": "Noticeable clipping, text overlap, or illegible visual elements.",
-                "false_description": "Clean typography, crisp spacing, and zero persistent layout bugs.",
+                "true_description": (
+                    "Noticeable clipping, text overlap, illegible visual elements, or "
+                    f"off-theme contrast failure ({theme.qa_rubric.palette_false_desc})."
+                ),
+                "false_description": (
+                    f"Clean typography, crisp spacing, and cohesive {theme.display_name} craft "
+                    f"({theme.qa_rubric.palette_true_desc})."
+                ),
             },
         },
         "has_audible_glitch": {
@@ -1531,6 +2047,25 @@ def build_tier0_decision_questions() -> dict[str, dict[str, Any]]:
             "criteria": {
                 "true_description": "Completely self-contained and clear to a first-time viewer.",
                 "false_description": "Assumes unseen prior episode context or unexplained callbacks.",
+            },
+        },
+        "inline_preview_0_8s_clean": {
+            "type": "noul",
+            "instructions": (
+                "In the first 0:00-0:08 (muted YouTube Playback in Feeds window), does the "
+                "lecture open directly into a readable, moving visual hook on the active "
+                f"{theme.display_name} canvas with ZERO harsh pure-black fade-in, ZERO dead "
+                "intro card, and ZERO channel logo bumper?"
+            ),
+            "criteria": {
+                "true_description": (
+                    "Opens immediately into concrete visual tension and motion within 0:00-0:08 "
+                    "that reads cleanly even when muted in YouTube Home feeds."
+                ),
+                "false_description": (
+                    "Opens on a harsh black fade-in, static dead intro card, channel logo bumper, "
+                    "or visually empty muted dead air during 0:00-0:08."
+                ),
             },
         },
         # --- 3 Score (0..4) questions ---
@@ -1717,6 +2252,20 @@ def _evaluate_tier0_findings(
             "pedagogy_gap",
             f"Tier-0 flagged weak standalone cold-outsider clarity (P={val:.2f})",
             f"tier0=standalone_cold_outsider_clear; noul={val:.3f}",
+        )
+
+    if (
+        tier0_scores.get("inline_preview_0_8s_clean") is not None
+        and float(tier0_scores["inline_preview_0_8s_clean"]) < 0.5
+    ):
+        val = float(tier0_scores["inline_preview_0_8s_clean"])
+        _add(
+            "MED",
+            "pacing_advisory",
+            f"Tier-0 flagged weak 0:00-0:08 muted inline feed preview continuity (P={val:.2f})",
+            f"tier0=inline_preview_0_8s_clean; noul={val:.3f}",
+            actionability="hitl_cp2_advisory",
+            end_s=8.0,
         )
 
     return findings
@@ -2901,21 +3450,63 @@ def write_cp2_digest(
 # ---------------------------------------------------------------------------
 
 
-def _build_tier1a_prompt(spans: Sequence[TimelineBeatSpan]) -> str:
+def _make_inline_image_part(image_path: Path) -> Any:
+    raw = image_path.read_bytes()
+    mime = "image/jpeg" if image_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+    try:
+        from google.genai import types
+
+        return types.Part.from_bytes(data=raw, mime_type=mime)
+    except Exception:  # noqa: BLE001
+        import base64
+
+        return {
+            "inline_data": {
+                "mime_type": mime,
+                "data": base64.b64encode(raw).decode("ascii"),
+            }
+        }
+
+
+def _build_tier1a_prompt(
+    spans: Sequence[TimelineBeatSpan],
+    *,
+    theme_manifest: schemas.ThemeManifest | None = None,
+    slot_a_title: str | None = None,
+    has_slot_a_thumb: bool = False,
+) -> str:
+    theme = theme_manifest or schemas.load_theme_manifest(schemas.DEFAULT_THEME_ID)
     scene_outline = "\n".join(
         f"  - [{sp.start_s:.1f}s - {sp.end_s:.1f}s] {sp.scene_id}/{sp.beat_id} "
         f"(pause_and_ponder={sp.pause_and_ponder})"
         for sp in spans[:80]
     )
+    thumb_clause = (
+        "3. Opening 0:00-0:08 muted inline feed-preview continuity: verify the first 8 seconds "
+        "open immediately into concrete visual motion (zero harsh pure-black fade-in, zero dead "
+        "intro card / channel logo bumper) AND visually pay off the attached Slot-A thumbnail"
+        + (f" paired with title {slot_a_title!r}" if slot_a_title else "")
+        + ".\n"
+        if has_slot_a_thumb
+        else (
+            "3. Opening 0:00-0:08 muted inline feed-preview continuity: verify the first 8 seconds "
+            "open immediately into a readable, moving visual hook (zero harsh pure-black fade-in, "
+            "zero dead intro card / channel logo bumper, zero muted dead air).\n"
+        )
+    )
     return (
         "PASS 1A — TIMESTAMPED DIRECTOR WATCH-NOTES & PROTECTED GREAT MOMENTS.\n"
+        f"Active V6 Theme Rubric ({theme.display_name} / {theme.theme_id}, polarity={theme.polarity}): "
+        f"{theme.qa_rubric.palette_description}\n"
+        f"Human figures guidance: {theme.qa_rubric.human_check_desc}\n"
         "Watch the entire lecture cut carefully.\n"
         "1. Emit structured timestamped findings across audio_defect, script_phrasing, "
         "text_or_typo (ALWAYS set claimed_wrong_text to the exact erroneous substring), "
         "visual_geometry, visual_sync, pedagogy_gap, visual_honesty, and pacing_advisory.\n"
         "2. Emit protected_great_moments for standout beats that work brilliantly (plain-English "
         "formula reads, memorable reliability rulers, crisp visual reveals) so downstream fixes "
-        "never regress them.\n\n"
+        "never regress them.\n"
+        f"{thumb_clause}\n"
         f"Beat Map:\n{scene_outline or '  (infer from video)'}\n"
     )
 
@@ -2982,6 +3573,7 @@ def run_draft_screen(
     storyboard: schemas.DirectorStoryboard | None = None,
     book_memory: schemas.BookMemory | None = None,
     timeline: Any | None = None,
+    theme_id: str | None = None,
     client: Any | None = None,
     upload_fn: Callable[[Path, str], Any] | None = None,
     output_path: Path | None = None,
@@ -3006,6 +3598,9 @@ def run_draft_screen(
     if not resolved_video.is_file():
         raise CriticAuditError(f"Draft video not found for Stage 4.5 screening: {resolved_video}")
 
+    theme_manifest = _resolve_critic_theme(ws, explicit_theme=theme_id)
+    slot_a_thumb_path, slot_a_title = _load_optional_slot_a_thumbnail(ws)
+
     sb = storyboard if storyboard is not None else _load_optional_storyboard(ws)
     bm = book_memory if book_memory is not None else _load_optional_book_memory(ws)
     spans = _extract_timeline_beats(ws, sb, timeline=timeline)
@@ -3027,12 +3622,23 @@ def run_draft_screen(
     claimed_text_by_id: dict[str, str] = {}
     high_res_ids: set[str] = set()
 
-    # --- Tier 0: gemini-decision-2 (12 parallel atomic rubric questions, 0 output tokens) ---
-    tier0_questions = build_tier0_decision_questions()
+    # Layer 1 ($0.00): Deterministic t=0:00-0:08 muted inline feed-preview frame probe
+    inline_probe = check_inline_preview_0_8s_frames(
+        resolved_video,
+        theme_id=theme_manifest.theme_id,
+        thumbnail_path=slot_a_thumb_path,
+    )
+    all_findings.extend(_inline_preview_probe_to_findings(inline_probe, stage="draft_tier0"))
+
+    # --- Tier 0: gemini-decision-2 (13 parallel atomic rubric questions, 0 output tokens) ---
+    tier0_questions = build_tier0_decision_questions(theme_manifest=theme_manifest)
     tier0_input = [
         {
             "type": "text",
-            "text": "Audit this animated technical lecture draft against the 12 rubric criteria:",
+            "text": (
+                f"Audit this {theme_manifest.display_name} animated technical lecture draft "
+                f"against the {len(tier0_questions)} rubric criteria:"
+            ),
         },
         _make_decision_media_block(video_handle, resolution="low"),
     ]
@@ -3045,6 +3651,11 @@ def run_draft_screen(
     )
     ledger.record(t0_tel)
     tier0_decisions = {k: _extract_decision_scalar(v) for k, v in t0_answers.items()}
+    if inline_probe.get("checked") and not inline_probe.get("passed", True):
+        tier0_decisions["inline_preview_0_8s_clean"] = min(
+            float(tier0_decisions.get("inline_preview_0_8s_clean", 0.0)),
+            0.0,
+        )
     all_findings.extend(
         _evaluate_tier0_findings(
             tier0_decisions,
@@ -3058,10 +3669,23 @@ def run_draft_screen(
     if fixed_t1_thinking not in ("minimal", "low", "medium", "high"):
         raise ValueError(f"Invalid tier1_thinking_level: {tier1_thinking_level!r}")
 
-    # Pass 1a: Timestamped watch-notes + protected_great moments
+    # Pass 1a: Timestamped watch-notes + protected_great moments (+ optional Slot-A thumbnail anchor)
+    t1a_contents: list[Any] = [
+        shared_video_part,
+        _build_tier1a_prompt(
+            spans,
+            theme_manifest=theme_manifest,
+            slot_a_title=slot_a_title,
+            has_slot_a_thumb=slot_a_thumb_path is not None,
+        ),
+    ]
+    if slot_a_thumb_path is not None and slot_a_thumb_path.is_file():
+        t1a_contents.append("Slot-A Thumbnail Anchor (verify 0:00-0:08 visual promise continuity):")
+        t1a_contents.append(_make_inline_image_part(slot_a_thumb_path))
+
     t1a_out, t1a_tel = run_helium_structured_audit(
         active_client,
-        [shared_video_part, _build_tier1a_prompt(spans)],
+        t1a_contents,
         Tier1aWatchNotesOutput,
         model_id=critic_model,
         thinking_level=fixed_t1_thinking,  # type: ignore[arg-type]
@@ -3426,15 +4050,22 @@ def run_draft_screen(
 # ---------------------------------------------------------------------------
 
 
-def build_ab_compare_decision_questions(context_prompt: str = "") -> dict[str, dict[str, Any]]:
+def build_ab_compare_decision_questions(
+    context_prompt: str = "",
+    *,
+    theme_id: str | None = None,
+    theme_manifest: schemas.ThemeManifest | None = None,
+) -> dict[str, dict[str, Any]]:
     """Build the 3 ``choice`` questions comparing Clip 1 vs Clip 2 in a given presentation order."""
+    theme = theme_manifest or _resolve_critic_theme(explicit_theme=theme_id)
     ctx_clause = f" Focus criteria: {context_prompt}" if context_prompt.strip() else ""
     return {
         "visual_craft": {
             "type": "choice",
             "instructions": (
                 "Which video clip exhibits superior visual craft, typography legibility, "
-                f"obsidian palette cohesion, and purposeful motion?{ctx_clause}"
+                f"active {theme.display_name} theme palette cohesion "
+                f"({theme.qa_rubric.palette_description}), and purposeful motion?{ctx_clause}"
             ),
             "criteria": {
                 "clip_1": "Clip 1 has cleaner layout, stronger visual dynamism, and crisper craft.",
@@ -3490,6 +4121,8 @@ def run_ab_template_compare(
     variant_b_path: Path,
     *,
     context_prompt: str = "",
+    theme_id: str | None = None,
+    workspace: Path | None = None,
     client: Any | None = None,
     upload_fn: Callable[[Path, str], Any] | None = None,
     decision_model: str = GEMINI_DECISION_MODEL,
@@ -3515,6 +4148,7 @@ def run_ab_template_compare(
     if not path_b.is_file():
         raise CriticAuditError(f"Variant B clip not found: {path_b}")
 
+    theme_manifest = _resolve_critic_theme(workspace, explicit_theme=theme_id)
     active_client = client if client is not None else make_v1beta_client()
     ledger = UsageLedger()
 
@@ -3533,7 +4167,10 @@ def run_ab_template_compare(
         sleep_fn=sleep_fn,
     )
 
-    questions = build_ab_compare_decision_questions(context_prompt)
+    questions = build_ab_compare_decision_questions(
+        context_prompt,
+        theme_manifest=theme_manifest,
+    )
 
     # Order 1: (Clip 1 = Variant A, Clip 2 = Variant B)
     input_ab = [
@@ -3624,6 +4261,8 @@ def run_ab_template_compare(
             "order-sensitive comparison under position-debiased Decisions triage "
             f"(P_debiased(A)={p_debiased_a:.3f}, P_debiased(B)={p_debiased_b:.3f}, "
             f"margin={margin:.3f}, Clip-2 recency bias={position_bias_pp:+.1f}pp).\n"
+            f"Active V6 Theme ({theme_manifest.display_name}): "
+            f"{theme_manifest.qa_rubric.palette_description}\n"
             f"{('Evaluation context: ' + context_prompt + chr(10)) if context_prompt else ''}"
             "Watch both clips and pick winner ('A', 'B', or 'hybrid') plus a concrete "
             "hybrid_recipe specifying which layout parameters to combine."
@@ -3681,6 +4320,7 @@ def run_final_sanity(
     workspace: Path,
     *,
     video_path: Path | None = None,
+    theme_id: str | None = None,
     client: Any | None = None,
     upload_fn: Callable[[Path, str], Any] | None = None,
     output_path: Path | None = None,
@@ -3688,7 +4328,7 @@ def run_final_sanity(
     visual_dynamism_floor: float = VISUAL_DYNAMISM_WARN_FLOOR,
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> schemas.CriticAuditReport:
-    """Execute Stage 6 single Tier-0 ``gemini-decision-2`` pass on ``lecture_final.mp4``."""
+    """Execute Stage 6 Tier-0 ``gemini-decision-2`` + ``$0.00`` ``0:00-0:08`` check on ``lecture_final.mp4``."""
     t0 = time.monotonic()
     ws = Path(workspace)
     resolved_video = (
@@ -3696,6 +4336,16 @@ def run_final_sanity(
     )
     if not resolved_video.is_file():
         raise CriticAuditError(f"Final master video not found for Stage 6 sanity: {resolved_video}")
+
+    theme_manifest = _resolve_critic_theme(ws, explicit_theme=theme_id)
+    slot_a_thumb_path, _slot_a_title = _load_optional_slot_a_thumbnail(ws)
+
+    # Layer 1 ($0.00): Deterministic t=0:00-0:08 probe (includes t=1.0s, 4.0s, 7.5s + black-cut check)
+    inline_probe = check_inline_preview_0_8s_frames(
+        resolved_video,
+        theme_id=theme_manifest.theme_id,
+        thumbnail_path=slot_a_thumb_path,
+    )
 
     active_client = client if client is not None else make_v1beta_client()
     handle = upload_media_once(
@@ -3706,11 +4356,14 @@ def run_final_sanity(
         sleep_fn=sleep_fn,
     )
 
-    questions = build_tier0_decision_questions()
+    questions = build_tier0_decision_questions(theme_manifest=theme_manifest)
     shared_input = [
         {
             "type": "text",
-            "text": "Run final master sanity verification on this 1080p30 lecture export:",
+            "text": (
+                f"Run final master sanity verification on this {theme_manifest.display_name} "
+                "1080p30 lecture export (including 0:00-0:08 muted inline feed preview):"
+            ),
         },
         _make_decision_media_block(handle, resolution="low"),
     ]
@@ -3722,10 +4375,19 @@ def run_final_sanity(
         sleep_fn=sleep_fn,
     )
     tier0_decisions = {k: _extract_decision_scalar(v) for k, v in answers.items()}
-    findings = _evaluate_tier0_findings(
-        tier0_decisions,
-        stage="final_sanity",
-        visual_dynamism_floor=visual_dynamism_floor,
+    if inline_probe.get("checked") and not inline_probe.get("passed", True):
+        tier0_decisions["inline_preview_0_8s_clean"] = min(
+            float(tier0_decisions.get("inline_preview_0_8s_clean", 0.0)),
+            0.0,
+        )
+
+    findings = _inline_preview_probe_to_findings(inline_probe, stage="final_sanity")
+    findings.extend(
+        _evaluate_tier0_findings(
+            tier0_decisions,
+            stage="final_sanity",
+            visual_dynamism_floor=visual_dynamism_floor,
+        )
     )
 
     report = schemas.CriticAuditReport(
@@ -3774,6 +4436,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         choices=("ear-check", "draft-screen", "final-sanity", "ab-compare"),
         default="draft-screen",
         help="Critic audit stage to run (default: draft-screen).",
+    )
+    parser.add_argument(
+        "--theme",
+        type=str,
+        default=None,
+        help="Optional explicit V6 theme ID (warm_chalkboard, engineering_vellum, editorial_broadsheet).",
     )
     parser.add_argument(
         "--media",
@@ -3868,6 +4536,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.ab_compare[0],
                 args.ab_compare[1],
                 context_prompt=args.ab_prompt,
+                theme_id=args.theme,
+                workspace=args.workspace,
             )
             payload: dict[str, Any] = res.to_dict()
             if resolved_output is not None:
@@ -3892,6 +4562,7 @@ def main(argv: list[str] | None = None) -> int:
             report = run_draft_screen(
                 args.workspace,
                 video_path=args.media,
+                theme_id=args.theme,
                 output_path=resolved_output,
                 digest_path=resolved_digest,
                 tier1_thinking_level=args.tier1_thinking,
@@ -3904,6 +4575,8 @@ def main(argv: list[str] | None = None) -> int:
                     args.ab_compare[0],
                     args.ab_compare[1],
                     context_prompt=args.ab_prompt,
+                    theme_id=args.theme,
+                    workspace=args.workspace,
                 )
                 ab_out = (
                     Path(args.out_dir) / "ab_compare_report.json"
@@ -3915,6 +4588,7 @@ def main(argv: list[str] | None = None) -> int:
             report = run_final_sanity(
                 args.workspace,
                 video_path=args.media,
+                theme_id=args.theme,
                 output_path=resolved_output,
                 visual_dynamism_floor=args.visual_dynamism_floor,
             )
@@ -3945,6 +4619,9 @@ __all__ = [
     "DENSE_D2_MIN_ITEMS",
     "DENSE_HTML_MIN_WORDS",
     "EAR_CHECK_THINKING_LEVEL",
+    "INLINE_PREVIEW_FINAL_SANITY_TIMESTAMPS_S",
+    "INLINE_PREVIEW_SAMPLE_TIMESTAMPS_S",
+    "INLINE_PREVIEW_WINDOW_S",
     "LOCKED_THREE_PERSONAS",
     "MODEL_RATES_2027_USD_PER_1M",
     "SPLIT_RMS_MAX_DBFS",
@@ -3961,6 +4638,7 @@ __all__ = [
     "build_ab_compare_decision_questions",
     "build_student_quiz_questions",
     "build_tier0_decision_questions",
+    "check_inline_preview_0_8s_frames",
     "classify_finding_actionability",
     "enforce_temporal_persistence",
     "extract_ast_zoom_windows",

@@ -42,12 +42,12 @@ Runs immediately **after Stage 3 `tts_align.py` and BEFORE Stage 4/5 rendering**
 
 ## 3. Stage 4.5 — Tiered `480p15` Draft Screening (`--stage draft-screen`)
 
-Assemble `05_output/lecture_draft.mp4` (`assemble.py --workspace "<CHAPTER_DIR>" --quality draft --fast-draft`), then run `--stage draft-screen`. `upload_media_once()` uploads the compact `480p15` cut **ONCE** via the free Files API (48h TTL) and shares that single URI across Tiers 0, 1, and 2:
+Assemble `05_output/lecture_draft.mp4` (`assemble.py --workspace "<CHAPTER_DIR>" --quality draft --fast-draft`), then run `--stage draft-screen`. Before any API call, `critic_audit.py` runs the `$0.00` **`check_inline_preview_0_8s_frames(video_path, theme_id)`** probe (`t = 0.0s, 0.5s, 2.0s, 4.5s, 7.0s` at `320×180`, `< 150ms`) to verify zero pure-black `#000000` fade-in void, live muted motion (`MAE >= 0.012`), and immediate foreground visual mass (`>= 0.06` by `t=2.0s`) inside YouTube's muted *Playback in Feeds* window (`0:00–0:08`). Then `upload_media_once()` uploads the compact `480p15` cut **ONCE** via the free Files API (48h TTL) and shares that single URI across Tiers 0, 1, and 2:
 
 ### 3.1 Tier 0 — `gemini-decision-2` Zero-Output-Token Triage (`~$0.015`)
-Evaluates **12 parallel atomic rubric questions** in one forward pass (`$0.00` output tokens):
+Evaluates **13 parallel atomic rubric questions** in one forward pass (`$0.00` output tokens):
 - **6 Binary Defect Checks (`noul`):** `has_unpacked_namedrop`, `has_book_or_chapter_plug`, `has_visual_readability_bug`, `has_audible_glitch`, `has_raw_ascii_math_leak`, `has_telegraphed_puzzle`.
-- **3 Binary Positive Checks (`noul`):** `formula_double_read_present`, `scale_calibration_unhurried`, `standalone_cold_outsider_clear`.
+- **4 Binary Positive Checks (`noul`):** `formula_double_read_present`, `scale_calibration_unhurried`, `standalone_cold_outsider_clear`, **`inline_preview_0_8s_clean`** (*verifies `0:00–0:08` opens immediately into concrete visual tension/motion with zero black fade-in and zero channel logo bumper; `< 0.50` emits a `MED` `pacing_advisory` on `0.0..8.0s`*).
 - **3 Score Checks (`0–4` scale):**
   - `visual_dynamism` — **Gate 1 H4 Locked Floor: warns if `< 2.51 / 4.0`** (`VISUAL_DYNAMISM_WARN_FLOOR = 2.51`, calibrated from V5.1 `3.012 - 0.5`; `3.51 / 5.0` shifted).
   - `visual_honesty_explanatory_ratio` (warns if `< 2.0 / 4.0`).
@@ -55,7 +55,7 @@ Evaluates **12 parallel atomic rubric questions** in one forward pass (`$0.00` o
 
 ### 3.2 Tier 1 — Fixed-`thinking_level` Cached `STATIC LOW` Screening (`~$0.25–$0.30`)
 - **Strict Mode & Prefix-Cache Locks:** Uses `media_processing="STATIC"`, `media_resolution="LOW"` (`~105 tok/s`; **NEVER `AGENTIC`** on full cuts), immutable `TIER1_SHARED_SYSTEM_INSTRUCTION`, and an **identical `--tier1-thinking` level** (`medium` default) across Passes 1a, 1b, and 1c so Gemini 4's 95% implicit prefix cache (`$0.075/1M` cached input) never invalidates!
-- **Pass 1a — Director Watch-Notes:** Structured `CriticFinding[]` across `audio_defect`, `visual_sync`, `visual_geometry`, `pedagogy_gap`, `pacing_advisory`, plus **`protected_great`** (`severity="GREAT"`, `actionability="protected_keep"`) moments so repairs NEVER break what already shines.
+- **Pass 1a — Director Watch-Notes (+ Optional Slot-A Thumbnail Continuity):** Structured `CriticFinding[]` across `audio_defect`, `visual_sync`, `visual_geometry`, `pedagogy_gap`, `pacing_advisory`, plus **`protected_great`** (`severity="GREAT"`, `actionability="protected_keep"`) moments so repairs NEVER break what already shines. Also audits `t=0:00–0:08` muted inline feed-preview continuity — and whenever `05_output/thumbnails/thumbnail_plan.json` + Slot A PNG exist in the workspace, attaches Slot A PNG + paired title so `gemini-helium` verifies thumbnail-to-opening-7s visual promise alignment!
 - **Pass 1b — Cached Simulated Student Closed-Book Quiz:** `build_student_quiz_questions()` deterministically extracts `5–8` transfer & named-entity questions from storyboard learning objectives and capitalized companies/papers/case studies, anchored to `BookMemory.learner_profile` (preventing over-naive prerequisite complaints). Evaluates strictly from the video and emits `GAP IN VIDEO: <premise>` for untaught premises or unpacked name-drops (`student_quiz_score`, `student_quiz_gaps`).
 - **Pass 1c — Cached 3-Persona Visual Honesty & Retention Audit:** Scores 30s retention buckets and per-plate `explanatory` vs `decorative_wallpaper` tags across **`Backend Engineer`**, **`Staff ML Engineer`**, and **`Skeptical 3B1B Fan`**. Warns when `visual_honesty_decorative_pct > 40.0%`. Hard system & user prompt lock explicitly forbids penalizing Pause & Ponder holds (`3–4s`), Formula Double-Reads, or Operational Scale Calibration!
 
@@ -69,6 +69,7 @@ Because `LOW` resolution (`70 tok/frame`) cannot resolve `12px` route chamfers o
 
 ### 3.4 Optional Position-Debiased Dual-Order (`AB` + `BA`) Template Self-Play (`--ab-compare`)
 - **Strict Scope Rule:** Compares **ONLY parameterized `WebScene` / `html_motion` template variants** (e.g., cold-open layout config `A` vs `B`) — **NEVER** author two separate scratch Manim `scene.py` scripts!
+- **Theme-Agnostic Evaluation:** `build_ab_compare_decision_questions(..., theme_id)` grades active-theme palette cohesion (`warm_chalkboard`, `engineering_vellum`, or `editorial_broadsheet`) rather than hardcoding any single dark substrate.
 - **Mandatory Swapped Execution (`run_ab_template_compare()`):** Runs `gemini-decision-2` (`choice` over `visual_craft`, `pedagogical_clarity`, `overall_winner`) twice — `(A, B)` and `(B, A)` — computing `P_debiased(A) = 0.5 * (P_AB(A) + P_BA(A))` to neutralize `+13–26pp` Clip B recency bias.
 - Auto-selects a winner ONLY when both presentation orders agree OR `P_debiased >= 0.70` (`AB_DECISION_CONFIDENT_THRESHOLD`); close margins (`|P_A - P_B| < 0.20`, `AB_DECISION_CLOSE_MARGIN`) escalate to a single `gemini-helium` (`thinking_level="low"`) hybrid layout recommendation.
 
@@ -76,7 +77,7 @@ Because `LOW` resolution (`70 tok/frame`) cannot resolve `12px` route chamfers o
 
 ## 4. Stage 6 — Lightweight Master Sanity (`--stage final-sanity`)
 
-After `assemble.py --workspace "<CHAPTER_DIR>" --quality final`, run `--stage final-sanity` (`~$0.015`, ~`10s`): executes one Tier-0 `gemini-decision-2` pass on `05_output/lecture_final.mp4` confirming zero regressions between the approved `480p15` draft and `1080p30` final master, writing `05_output/final_sanity_report.json`.
+After `assemble.py --workspace "<CHAPTER_DIR>" --quality final`, run `--stage final-sanity` (`~$0.015`, ~`10s`): runs `$0.00` `check_inline_preview_0_8s_frames()` plus one Tier-0 `gemini-decision-2` 13-check pass (including `inline_preview_0_8s_clean`) on `05_output/lecture_final.mp4` confirming zero regressions between the approved `480p15` draft and `1080p30` final master, writing `05_output/final_sanity_report.json`.
 
 ---
 

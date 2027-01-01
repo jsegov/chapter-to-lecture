@@ -1,0 +1,126 @@
+{% extends "_thumb_base.html" %}
+
+{% block extra_css %}
+  /* Big Number Poster: colossal 150-240px numeral + 1-2w twist on left/center-left; bleeding hero right/center */
+  .bnp-hero-rgba-stage {
+    position: absolute;
+    left: 520px;
+    top: 22px;
+    width: 740px;
+    height: 676px;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  /* Feather-soft radial readability cushion strictly behind left copy on warm_chalkboard (NO sidebar, NO vertical wall!) */
+  .bnp-chalk-cushion {
+    display: none;
+    position: absolute;
+    left: -40px;
+    top: 20px;
+    width: 760px;
+    height: 680px;
+    z-index: 16;
+    pointer-events: none;
+    background: radial-gradient(
+      ellipse 78% 76% at 34% 48%,
+      rgba(25, 35, 31, 0.72) 0%,
+      rgba(25, 35, 31, 0.36) 54%,
+      rgba(25, 35, 31, 0.0) 100%
+    );
+  }
+
+  #thumb-root[data-theme="warm_chalkboard"] .bnp-chalk-cushion {
+    display: block;
+  }
+
+  /* Safe box: x: 40..700, y: 44..668 */
+  .bnp-copy-zone {
+    position: absolute;
+    left: 44px;
+    top: 52px;
+    width: 652px;
+    height: 608px;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 22px;
+    overflow: hidden;
+  }
+
+  .bnp-primary {
+    font-family: var(--thumb-font-display);
+    font-size: {{ primary_font_px | default(192) }}px;
+    font-weight: 900;
+    line-height: 0.90;
+    letter-spacing: -0.045em;
+    font-variant-numeric: tabular-nums;
+    color: var(--thumb-accent);
+  }
+
+  #thumb-root[data-theme="engineering_vellum"] .bnp-primary {
+    color: var(--ctl-text-primary, #1A222D);
+    background: linear-gradient(
+      180deg,
+      transparent 60%,
+      color-mix(in srgb, var(--thumb-warning-fill) 52%, transparent) 60%,
+      color-mix(in srgb, var(--thumb-warning-fill) 52%, transparent) 92%,
+      transparent 92%
+    );
+    padding: 0 8px 4px 2px;
+  }
+
+  #thumb-root[data-theme="editorial_broadsheet"] .bnp-primary {
+    color: var(--ctl-text-primary, #1B1917);
+  }
+
+  .bnp-secondary {
+    font-family: var(--thumb-font-display);
+    font-size: {{ secondary_font_px | default(82) }}px;
+    font-weight: 900;
+    line-height: 1.02;
+    letter-spacing: -0.030em;
+    color: var(--thumb-secondary-accent);
+  }
+
+  #thumb-root[data-theme="engineering_vellum"] .bnp-secondary {
+    font-family: var(--thumb-font-sans);
+    font-weight: 700;
+  }
+{% endblock %}
+
+{% block canvas_layers %}
+  {% if hero_image_url %}
+    {% if hero_is_transparent_rgba %}
+      <div class="bnp-hero-rgba-stage" data-hero-mode="rgba_plate">
+        <img class="thumb-hero-rgba-img" src="{{ hero_image_url }}" alt="" />
+      </div>
+    {% else %}
+      <img class="thumb-hero-full" data-hero-mode="full_16x9" src="{{ hero_image_url }}" alt="" />
+      <div class="bnp-chalk-cushion" aria-hidden="true"></div>
+    {% endif %}
+  {% endif %}
+
+  <div class="bnp-copy-zone" data-safe-box="40,44,700,668">
+    {% if headline_primary %}
+      <div
+        class="thumb-headline-primary bnp-primary"
+        data-thumb-text="primary"
+        data-min-font-px="{{ primary_min_font_px | default(72) }}"
+        data-single-line="{{ 'true' if (headline_primary | length) <= 8 else 'false' }}"
+      >{{ headline_primary }}</div>
+    {% endif %}
+    {% if headline_secondary %}
+      <div
+        class="thumb-headline-secondary bnp-secondary"
+        data-thumb-text="secondary"
+        data-min-font-px="56"
+      >{{ headline_secondary }}</div>
+    {% endif %}
+  </div>
+{% endblock %}
