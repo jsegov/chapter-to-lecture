@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -283,6 +284,7 @@ def test_live_preflight_json_via_uv_no_project(tmp_path: Path) -> None:
     assert checks_by_id["tex_free_info"]["status"] == "pass"
     assert "python_runtime_smoke" not in checks_by_id
     assert "bundled_v4_assets" not in checks_by_id
+    assert "bundled_v5_webscene_assets" not in checks_by_id
     assert "v4_postprod_filters" not in checks_by_id
 
     # Must NOT create .venv inside repo root or tmp_path/ctl-venv
@@ -315,6 +317,7 @@ def test_live_full_json_smoke_without_latex() -> None:
     assert payload["mode"] == "full"
     checks_by_id = {c["id"]: c for c in payload["checks"]}
     assert checks_by_id["bundled_v4_assets"]["status"] == "pass"
+    assert checks_by_id["bundled_v5_webscene_assets"]["status"] == "pass"
     assert checks_by_id["v4_postprod_filters"]["status"] in ("pass", "warn")
     assert checks_by_id["python_runtime_smoke"]["status"] == "pass"
     assert "google-genai" in checks_by_id["python_runtime_smoke"]["detail"]
@@ -425,6 +428,7 @@ def test_allow_missing_api_key_in_full_mode_unit_and_cli(
     checks_ok = {c["id"]: c for c in payload_ok["checks"]}
     assert checks_ok["gemini_api_key"]["status"] == "warn"
     assert checks_ok["bundled_v4_assets"]["status"] == "pass"
+    assert checks_ok["bundled_v5_webscene_assets"]["status"] == "pass"
     assert checks_ok["v4_postprod_filters"]["status"] in ("pass", "warn")
     assert checks_ok["python_runtime_smoke"]["status"] == "pass"
     assert checks_ok["browser_playwright"]["status"] in ("pass", "warn")
@@ -712,10 +716,11 @@ def test_bundled_v4_assets_detects_icon_pack_and_motion_template_failures(tmp_pa
 
 
 def test_preflight_skips_full_only_v4_checks(tmp_path: Path) -> None:
-    """Preflight mode must NOT run full-only V4 asset or optional filter checks."""
+    """Preflight mode must NOT run full-only V4/V5 asset or optional filter checks."""
     report = doctor.run_doctor(mode="preflight", plugin_root=tmp_path)
     checks_by_id = {c["id"]: c for c in report["checks"]}  # type: ignore[index]
     assert "bundled_v4_assets" not in checks_by_id
+    assert "bundled_v5_webscene_assets" not in checks_by_id
     assert "v4_postprod_filters" not in checks_by_id
     assert "python_runtime_smoke" not in checks_by_id
 
@@ -764,3 +769,190 @@ def test_v4_postprod_filters_advisory_warn_never_fails(monkeypatch: pytest.Monke
     )
     v4_pass = doctor.check_v4_postprod_filters(system="Linux")
     assert v4_pass.status == "pass"
+
+
+def _populate_valid_v5_webscene_assets(root: Path, *, include_templates: bool = True) -> None:
+    skill_dir = root / "skills" / "chapter-to-lecture"
+    assets_dir = skill_dir / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+
+    tokens = {
+        "schema_version": "1.0",
+        "surfaces": {"obsidian_void": "#06090F", "card_bg": "#0D1117", "dark_ink": "#010101"},
+        "palette": {"BLUE": "#58C4DD", "WHITE": "#FFFFFF"},
+        "typography": {
+            "serif": "CMU Serif",
+            "sans": "Inter",
+            "mono": "JetBrainsMonoNL",
+            "min_body_px_1080p": 24,
+            "min_mono_px_1080p": 17,
+        },
+        "safe_zones_1080p": {
+            "width_px": 1920,
+            "height_px": 1080,
+            "safe_frame": {"x": 69, "y": 61, "w": 1782, "h": 864},
+            "caption_safe_y_px": 925,
+        },
+        "easings": {"out_cubic": [0.33, 1.0, 0.68, 1.0]},
+    }
+    (assets_dir / "ctl_tokens.json").write_text(json.dumps(tokens, indent=2), encoding="utf-8")
+
+    vendor_dir = assets_dir / "vendor"
+    (vendor_dir / "ctl").mkdir(parents=True, exist_ok=True)
+    (vendor_dir / "d3").mkdir(parents=True, exist_ok=True)
+
+    vendor_payloads = {
+        "ctl/LICENSE.txt": (
+            "ctl",
+            "chapter-to-lecture/web_lecture_kit",
+            "1.0.0",
+            "MIT",
+            b"MIT License\n",
+        ),
+        "ctl/web_lecture_kit.js": (
+            "ctl",
+            "chapter-to-lecture/web_lecture_kit",
+            "1.0.0",
+            "MIT",
+            b"window.__ctlCollectSfx = () => ({}); window.__ctlBeatOffsets = () => ({});\n",
+        ),
+        "d3/LICENSE.txt": ("d3", "d3", "7.9.2", "ISC", b"ISC License\n"),
+        "d3/d3.min.js": ("d3", "d3", "7.9.2", "ISC", b"/* d3 stub */\n"),
+    }
+    files_list: list[dict[str, object]] = []
+    for rel_path, (lib_id, pkg, ver, lic, raw) in vendor_payloads.items():
+        target = vendor_dir / rel_path
+        target.write_bytes(raw)
+        files_list.append(
+            {
+                "path": rel_path,
+                "library": lib_id,
+                "package": pkg,
+                "version": ver,
+                "license": lic,
+                "bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+            }
+        )
+
+    manifest = {
+        "schema_version": "1.0",
+        "allowed_licenses": ["MIT", "ISC"],
+        "libraries": [
+            {
+                "id": "ctl",
+                "package": "chapter-to-lecture/web_lecture_kit",
+                "version": "1.0.0",
+                "license": "MIT",
+                "license_file": "ctl/LICENSE.txt",
+            },
+            {
+                "id": "d3",
+                "package": "d3",
+                "version": "7.9.2",
+                "license": "ISC",
+                "license_file": "d3/LICENSE.txt",
+            },
+        ],
+        "files": files_list,
+    }
+    (vendor_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    if include_templates:
+        ws_dir = skill_dir / "templates" / "web_scenes"
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        for name in doctor.REQUIRED_V5_WEBSCENE_TEMPLATES:
+            if name == "_base_web_scene.html":
+                body = (
+                    '<!doctype html><script src="https://ctl.local/vendor/ctl/web_lecture_kit.js">'
+                    "</script><script>window.__ctlSetTime = (t) => t;</script>"
+                )
+            else:
+                body = '{% extends "_base_web_scene.html" %}<script>window.__ctlSetTime = (t) => t;</script>'
+            (ws_dir / name).write_text(body, encoding="utf-8")
+
+
+def test_bundled_v5_webscene_assets_passes_on_real_repo() -> None:
+    res = doctor.check_bundled_v5_webscene_assets(plugin_root=REPO_ROOT)
+    assert res.status == "pass", res.detail
+    assert res.id == "bundled_v5_webscene_assets"
+    assert "ctl_tokens.json" in res.detail
+    assert "MIT/ISC vendor files" in res.detail
+    assert "web_lecture_kit.js" in res.detail
+    assert f"{len(doctor.REQUIRED_V5_WEBSCENE_TEMPLATES)} web_scenes templates" in res.detail
+
+
+def test_bundled_v5_webscene_assets_detects_corrupt_sha256_and_missing_vendor_file(
+    tmp_path: Path,
+) -> None:
+    _populate_valid_v5_webscene_assets(tmp_path)
+    assert doctor.check_bundled_v5_webscene_assets(plugin_root=tmp_path).status == "pass"
+
+    vendor_dir = tmp_path / "skills" / "chapter-to-lecture" / "assets" / "vendor"
+    # Same byte length, tampered content -> SHA-256 mismatch
+    (vendor_dir / "d3" / "d3.min.js").write_bytes(b"/* d3 HACK */\n")
+    # Missing license file & unlisted GSAP file on disk
+    (vendor_dir / "d3" / "LICENSE.txt").unlink()
+    (vendor_dir / "gsap_bad.js").write_bytes(b"// forbidden\n")
+
+    res = doctor.check_bundled_v5_webscene_assets(plugin_root=tmp_path)
+    assert res.status == "fail"
+    assert "SHA-256 mismatch" in res.detail
+    assert "missing vendor file d3/LICENSE.txt" in res.detail
+    assert "forbidden GSAP file on disk: gsap_bad.js" in res.detail
+    assert "unlisted file in vendor directory: gsap_bad.js" in res.detail
+
+
+def test_bundled_v5_webscene_assets_detects_bad_tokens_and_disallowed_license(
+    tmp_path: Path,
+) -> None:
+    _populate_valid_v5_webscene_assets(tmp_path)
+    assets_dir = tmp_path / "skills" / "chapter-to-lecture" / "assets"
+
+    tokens = json.loads((assets_dir / "ctl_tokens.json").read_text(encoding="utf-8"))
+    tokens["surfaces"]["obsidian_void"] = "#FFFFFF"
+    tokens["safe_zones_1080p"]["caption_safe_y_px"] = 999
+    (assets_dir / "ctl_tokens.json").write_text(json.dumps(tokens), encoding="utf-8")
+
+    manifest_path = assets_dir / "vendor" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["libraries"][1]["license"] = "AGPL-3.0"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    res = doctor.check_bundled_v5_webscene_assets(plugin_root=tmp_path)
+    assert res.status == "fail"
+    assert "obsidian_void != '#06090F'" in res.detail
+    assert "caption_safe_y_px=999 != 925" in res.detail
+    assert "AGPL-3.0" in res.detail
+
+
+def test_bundled_v5_webscene_assets_detects_missing_template_and_missing_hook(
+    tmp_path: Path,
+) -> None:
+    _populate_valid_v5_webscene_assets(tmp_path)
+    ws_dir = tmp_path / "skills" / "chapter-to-lecture" / "templates" / "web_scenes"
+
+    # Strip required hooks & delete one template
+    (ws_dir / "_base_web_scene.html").write_text(
+        "<html><body>empty base</body></html>", encoding="utf-8"
+    )
+    (ws_dir / "world_3d_orbit.html").write_text(
+        "<html><body>no hook</body></html>", encoding="utf-8"
+    )
+    (ws_dir / "act_stinger_v2.html").unlink()
+
+    res = doctor.check_bundled_v5_webscene_assets(plugin_root=tmp_path)
+    assert res.status == "fail"
+    assert "_base_web_scene.html missing __ctlSetTime or web_lecture_kit.js" in res.detail
+    assert (
+        "world_3d_orbit.html missing __ctlSetTime hook or _base_web_scene.html extends"
+        in res.detail
+    )
+    assert "missing web_scenes template act_stinger_v2.html" in res.detail
+
+    # When templates/web_scenes/ directory is absent altogether (but tokens + vendor OK) -> WARN
+    warn_root = tmp_path / "no_templates_yet"
+    _populate_valid_v5_webscene_assets(warn_root, include_templates=False)
+    warn_res = doctor.check_bundled_v5_webscene_assets(plugin_root=warn_root)
+    assert warn_res.status == "warn"
+    assert "templates/web_scenes/ directory not yet present" in warn_res.detail

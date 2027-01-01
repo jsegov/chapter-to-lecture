@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import importlib
 import importlib.metadata
 import io
@@ -92,6 +93,26 @@ REQUIRED_V4_MOTION_TEMPLATES: tuple[str, ...] = (
     "act_stinger.html",
     "animated_code_diff.html",
 )
+
+REQUIRED_V5_TOKEN_SECTIONS: tuple[str, ...] = (
+    "schema_version",
+    "surfaces",
+    "palette",
+    "typography",
+    "safe_zones_1080p",
+    "easings",
+)
+REQUIRED_V5_WEBSCENE_TEMPLATES: tuple[str, ...] = (
+    "_base_web_scene.html",
+    "world_3d_orbit.html",
+    "data_morph_katex.html",
+    "terminal_notebook_replay.html",
+    "trace_stream_panel.html",
+    "act_stinger_v2.html",
+)
+ALLOWED_V5_VENDOR_LICENSES: frozenset[str] = frozenset({"MIT", "ISC"})
+MAX_V5_VENDOR_PACK_BYTES: int = 3 * 1024 * 1024
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 REQUIRED_FFMPEG_ENCODERS: tuple[str, ...] = ("libx264", "aac")
 REQUIRED_FFMPEG_FILTERS: tuple[str, ...] = (
@@ -928,6 +949,268 @@ def check_bundled_v4_assets(*, plugin_root: Path) -> CheckResult:
     )
 
 
+def _file_sha256_hex(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(65536):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_bundled_v5_webscene_assets(*, plugin_root: Path) -> CheckResult:
+    """Validate bundled V5 tokens, pure-MIT/ISC vendor pack SHA-256, and WebScene templates (stdlib-only)."""
+    issues: list[str] = []
+    skill_dir = plugin_root / "skills" / "chapter-to-lecture"
+    remediation = (
+        "Reinstall the chapter-to-lecture plugin to restore "
+        "skills/chapter-to-lecture/assets/{ctl_tokens.json,vendor/} and templates/web_scenes/."
+    )
+
+    # 1. Single-source design tokens (ctl_tokens.json)
+    tokens_path = skill_dir / "assets" / "ctl_tokens.json"
+    if not tokens_path.is_file():
+        issues.append("missing skills/chapter-to-lecture/assets/ctl_tokens.json")
+    else:
+        try:
+            tokens_data = json.loads(tokens_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            issues.append(f"invalid ctl_tokens.json ({exc})")
+        else:
+            if not isinstance(tokens_data, dict):
+                issues.append("ctl_tokens.json root must be a JSON object")
+            else:
+                missing_sections = [s for s in REQUIRED_V5_TOKEN_SECTIONS if s not in tokens_data]
+                if missing_sections:
+                    issues.append(
+                        f"ctl_tokens.json missing sections: {', '.join(missing_sections)}"
+                    )
+                surfaces = tokens_data.get("surfaces")
+                if not isinstance(surfaces, dict) or surfaces.get("obsidian_void") != "#06090F":
+                    issues.append("ctl_tokens.json surfaces.obsidian_void != '#06090F'")
+                safe_zones = tokens_data.get("safe_zones_1080p")
+                if not isinstance(safe_zones, dict):
+                    issues.append("ctl_tokens.json missing safe_zones_1080p object")
+                else:
+                    if safe_zones.get("caption_safe_y_px") != 925:
+                        issues.append(
+                            f"ctl_tokens.json caption_safe_y_px={safe_zones.get('caption_safe_y_px')!r} != 925"
+                        )
+                    if safe_zones.get("safe_frame") != {"x": 69, "y": 61, "w": 1782, "h": 864}:
+                        issues.append(
+                            f"ctl_tokens.json safe_frame={safe_zones.get('safe_frame')!r} != expected 1080p box"
+                        )
+
+    # 2. Pure-MIT/ISC offline vendor pack + SHA-256 manifest + LICENSE.txt + web_lecture_kit.js
+    vendor_dir = skill_dir / "assets" / "vendor"
+    manifest_path = vendor_dir / "manifest.json"
+    vendor_file_count = 0
+    total_vendor_bytes = 0
+    if not manifest_path.is_file():
+        issues.append("missing skills/chapter-to-lecture/assets/vendor/manifest.json")
+    else:
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            issues.append(f"invalid vendor/manifest.json ({exc})")
+        else:
+            if not isinstance(manifest, dict):
+                issues.append("vendor/manifest.json root must be a JSON object")
+            else:
+                libraries = manifest.get("libraries")
+                files = manifest.get("files")
+                if not isinstance(libraries, list) or not libraries:
+                    issues.append("vendor/manifest.json missing non-empty 'libraries' list")
+                if not isinstance(files, list) or not files:
+                    issues.append("vendor/manifest.json missing non-empty 'files' list")
+
+                resolved_vendor = vendor_dir.resolve()
+                total_vendor_bytes = manifest_path.stat().st_size
+
+                if isinstance(libraries, list):
+                    for lib in libraries:
+                        if not isinstance(lib, dict):
+                            issues.append(f"invalid library entry in vendor/manifest.json: {lib!r}")
+                            continue
+                        lib_id = str(lib.get("id") or lib.get("package") or "unknown")
+                        if (
+                            "gsap" in lib_id.lower()
+                            or "gsap" in str(lib.get("package", "")).lower()
+                        ):
+                            issues.append(f"forbidden non-OSI vendor library: {lib_id}")
+                        lic = str(lib.get("license", ""))
+                        if lic not in ALLOWED_V5_VENDOR_LICENSES:
+                            issues.append(
+                                f"vendor library {lib_id} license {lic!r} not in {sorted(ALLOWED_V5_VENDOR_LICENSES)}"
+                            )
+                        lic_file = lib.get("license_file")
+                        if not isinstance(lic_file, str) or not lic_file:
+                            issues.append(f"vendor library {lib_id} missing license_file")
+                        else:
+                            lic_path = (vendor_dir / lic_file).resolve()
+                            if (
+                                not lic_path.is_relative_to(resolved_vendor)
+                                or not lic_path.is_file()
+                            ):
+                                issues.append(f"missing vendor license file {lic_file}")
+                            elif lic_path.stat().st_size == 0:
+                                issues.append(f"empty vendor license file {lic_file}")
+
+                seen_paths: set[str] = set()
+                if isinstance(files, list):
+                    for entry in files:
+                        if not isinstance(entry, dict):
+                            issues.append(f"invalid file entry in vendor/manifest.json: {entry!r}")
+                            continue
+                        rel_path = str(entry.get("path", ""))
+                        if not rel_path:
+                            issues.append("vendor/manifest.json file entry missing 'path'")
+                            continue
+                        if "gsap" in rel_path.lower():
+                            issues.append(f"forbidden GSAP vendor path: {rel_path}")
+                        if rel_path in seen_paths:
+                            issues.append(f"duplicate vendor/manifest.json path: {rel_path}")
+                            continue
+                        seen_paths.add(rel_path)
+
+                        lic = str(entry.get("license", ""))
+                        if lic not in ALLOWED_V5_VENDOR_LICENSES:
+                            issues.append(
+                                f"vendor file {rel_path} license {lic!r} not in {sorted(ALLOWED_V5_VENDOR_LICENSES)}"
+                            )
+
+                        target = (vendor_dir / rel_path).resolve()
+                        if not target.is_relative_to(resolved_vendor):
+                            issues.append(f"vendor file path escapes vendor root: {rel_path}")
+                            continue
+                        if not target.is_file():
+                            issues.append(f"missing vendor file {rel_path}")
+                            continue
+                        actual_size = target.stat().st_size
+                        if actual_size == 0:
+                            issues.append(f"empty vendor file {rel_path}")
+                            continue
+                        total_vendor_bytes += actual_size
+
+                        expected_size = entry.get("bytes")
+                        if not isinstance(expected_size, int) or expected_size != actual_size:
+                            issues.append(
+                                f"vendor file {rel_path} size {actual_size} != manifest {expected_size}"
+                            )
+
+                        expected_sha = (
+                            str(entry.get("sha256", "")).strip().lower().removeprefix("sha256:")
+                        )
+                        if not _HEX64_RE.fullmatch(expected_sha):
+                            issues.append(f"vendor file {rel_path} has invalid sha256")
+                        else:
+                            actual_sha = _file_sha256_hex(target)
+                            if actual_sha != expected_sha:
+                                issues.append(
+                                    f"vendor file {rel_path} SHA-256 mismatch "
+                                    f"({actual_sha[:12]}.. != {expected_sha[:12]}..)"
+                                )
+
+                vendor_file_count = len(seen_paths)
+                if "ctl/web_lecture_kit.js" not in seen_paths:
+                    issues.append("vendor/manifest.json missing ctl/web_lecture_kit.js")
+                else:
+                    kit_path = vendor_dir / "ctl" / "web_lecture_kit.js"
+                    if kit_path.is_file():
+                        try:
+                            kit_text = kit_path.read_text(encoding="utf-8")
+                        except OSError as exc:
+                            issues.append(f"ctl/web_lecture_kit.js unreadable ({exc})")
+                        else:
+                            if (
+                                "__ctlCollectSfx" not in kit_text
+                                or "__ctlBeatOffsets" not in kit_text
+                            ):
+                                issues.append(
+                                    "ctl/web_lecture_kit.js missing __ctlCollectSfx/__ctlBeatOffsets hooks"
+                                )
+
+                if vendor_dir.is_dir():
+                    for disk_file in sorted(vendor_dir.rglob("*")):
+                        if not disk_file.is_file():
+                            continue
+                        rel_posix = disk_file.relative_to(vendor_dir).as_posix()
+                        if rel_posix == "manifest.json":
+                            continue
+                        if "gsap" in rel_posix.lower():
+                            issues.append(f"forbidden GSAP file on disk: {rel_posix}")
+                        if rel_posix.startswith("katex/fonts/") and not rel_posix.endswith(
+                            ".woff2"
+                        ):
+                            issues.append(f"non-.woff2 KaTeX font bundled: {rel_posix}")
+                        if rel_posix not in seen_paths:
+                            issues.append(f"unlisted file in vendor directory: {rel_posix}")
+
+                if total_vendor_bytes > MAX_V5_VENDOR_PACK_BYTES:
+                    issues.append(
+                        f"vendor pack size {total_vendor_bytes} B exceeds "
+                        f"{MAX_V5_VENDOR_PACK_BYTES} B (3.0 MiB) cap"
+                    )
+
+    # 3. Tier-A WebScene templates (skills/chapter-to-lecture/templates/web_scenes/*.html)
+    web_scenes_dir = skill_dir / "templates" / "web_scenes"
+    web_scenes_dir_present = web_scenes_dir.is_dir()
+    if web_scenes_dir_present:
+        for filename in REQUIRED_V5_WEBSCENE_TEMPLATES:
+            tpl_path = web_scenes_dir / filename
+            if not tpl_path.is_file():
+                issues.append(f"missing web_scenes template {filename}")
+                continue
+            try:
+                tpl_text = tpl_path.read_text(encoding="utf-8")
+            except OSError as exc:
+                issues.append(f"web_scenes template {filename} unreadable ({exc})")
+                continue
+            if not tpl_text.strip():
+                issues.append(f"empty web_scenes template {filename}")
+                continue
+            if filename == "_base_web_scene.html":
+                if "__ctlSetTime" not in tpl_text and "web_lecture_kit.js" not in tpl_text:
+                    issues.append(
+                        "web_scenes/_base_web_scene.html missing __ctlSetTime or web_lecture_kit.js"
+                    )
+            elif "__ctlSetTime" not in tpl_text and "_base_web_scene.html" not in tpl_text:
+                issues.append(
+                    f"web_scenes/{filename} missing __ctlSetTime hook or _base_web_scene.html extends"
+                )
+
+    if issues:
+        return CheckResult(
+            id="bundled_v5_webscene_assets",
+            status="fail",
+            detail="Bundled V5 WebScene asset verification failed: " + "; ".join(issues),
+            remediation=remediation,
+        )
+
+    if not web_scenes_dir_present:
+        return CheckResult(
+            id="bundled_v5_webscene_assets",
+            status="warn",
+            detail=(
+                f"Verified ctl_tokens.json, {vendor_file_count} MIT/ISC vendor files "
+                f"({total_vendor_bytes / (1024 * 1024):.2f} MiB, SHA-256 OK), and web_lecture_kit.js; "
+                f"templates/web_scenes/ directory not yet present "
+                f"(0/{len(REQUIRED_V5_WEBSCENE_TEMPLATES)} templates)"
+            ),
+            remediation=remediation,
+        )
+
+    return CheckResult(
+        id="bundled_v5_webscene_assets",
+        status="pass",
+        detail=(
+            f"Verified ctl_tokens.json, {vendor_file_count} MIT/ISC vendor files "
+            f"({total_vendor_bytes / (1024 * 1024):.2f} MiB, SHA-256 OK), "
+            f"web_lecture_kit.js, and {len(REQUIRED_V5_WEBSCENE_TEMPLATES)} web_scenes templates"
+        ),
+        remediation=None,
+    )
+
+
 def check_tex_free_info() -> CheckResult:
     latex_bin = shutil.which("latex")
     if latex_bin:
@@ -1137,6 +1420,7 @@ def run_doctor(
     if mode == "full":
         checks.append(check_v4_postprod_filters(system=sys_name))
         checks.append(check_bundled_v4_assets(plugin_root=resolved_root))
+        checks.append(check_bundled_v5_webscene_assets(plugin_root=resolved_root))
         checks.append(check_python_runtime_smoke(plugin_root=resolved_root, venv_path=venv_path))
 
     overall_status = "fail" if any(c.status == "fail" for c in checks) else "ok"

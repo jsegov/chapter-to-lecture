@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import struct
@@ -66,6 +67,41 @@ EXPECTED_V4_SCRIPTS = (
 EXPECTED_V4_MOTION_TEMPLATES = (
     "act_stinger.html",
     "animated_code_diff.html",
+)
+
+EXPECTED_V5_SCRIPTS = (
+    "ctl_tokens.py",
+    "gemini_qa.py",
+    "lint_web_scene.py",
+)
+
+EXPECTED_V5_WEBSCENE_TEMPLATES = (
+    "_base_web_scene.html",
+    "world_3d_orbit.html",
+    "data_morph_katex.html",
+    "terminal_notebook_replay.html",
+    "trace_stream_panel.html",
+    "act_stinger_v2.html",
+)
+
+EXPECTED_V5_VENDOR_LIBS = (
+    "d3",
+    "observable-plot",
+    "flubber",
+    "katex",
+    "roughjs",
+    "xterm",
+    "three",
+    "ctl",
+)
+
+EXPECTED_V5_TOKEN_SECTIONS = (
+    "schema_version",
+    "surfaces",
+    "palette",
+    "typography",
+    "safe_zones_1080p",
+    "easings",
 )
 
 EXPECTED_RUNTIME_DEPS = (
@@ -331,11 +367,15 @@ def test_skill_md_frontmatter_and_skeleton() -> None:
         "3b1b_style_spec.md",
         "storyboard_schema.md",
         "lecture_kit_api.md",
+        "web_scene_api.md",
         "visual_craft_and_genmedia.md",
         "qa_rubric.md",
     ):
         ref_path = refs_dir / ref_name
-        assert ref_path.is_file() and ref_path.stat().st_size > 500, f"Missing/empty {ref_path}"
+        min_bytes = 2_500 if ref_name == "web_scene_api.md" else 500
+        assert ref_path.is_file() and ref_path.stat().st_size > min_bytes, (
+            f"Missing/too-small {ref_path}"
+        )
         assert f"references/{ref_name}" in text, f"SKILL.md does not link references/{ref_name}"
 
 
@@ -359,6 +399,22 @@ def test_license_file() -> None:
         assert ofl_name in notices_text, f"Missing {ofl_name} attribution in THIRD_PARTY_NOTICES.md"
     assert "ISC License" in notices_text
     assert "assets/icons/LICENSE-Lucide-ISC.txt" in notices_text
+    assert "Bundled Offline WebScene Runtime Libraries" in notices_text
+    assert "skills/chapter-to-lecture/assets/vendor/" in notices_text
+    for vendor_ref in (
+        "d3/LICENSE.txt",
+        "observable-plot/LICENSE.txt",
+        "flubber/LICENSE.txt",
+        "katex/LICENSE.txt",
+        "roughjs/LICENSE.txt",
+        "xterm/LICENSE.txt",
+        "three/LICENSE.txt",
+        "ctl/LICENSE.txt",
+        "web_lecture_kit.js",
+    ):
+        assert vendor_ref in notices_text, (
+            f"Missing {vendor_ref} attribution in THIRD_PARTY_NOTICES.md"
+        )
 
     lucide_lic = REPO_ROOT / "assets" / "icons" / "LICENSE-Lucide-ISC.txt"
     assert lucide_lic.is_file() and lucide_lic.stat().st_size > 0
@@ -454,6 +510,96 @@ def test_bundled_v4_assets_scripts_and_templates() -> None:
     assert total_sfx_bytes <= 512 * 1024, f"SFX pack too large: {total_sfx_bytes} bytes"
 
 
+def test_bundled_v5_webscene_assets_tokens_vendor_and_scripts() -> None:
+    skill_dir = REPO_ROOT / "skills" / "chapter-to-lecture"
+    scripts_dir = skill_dir / "scripts"
+    for script_name in EXPECTED_V5_SCRIPTS:
+        script_path = scripts_dir / script_name
+        assert script_path.is_file() and script_path.stat().st_size > 0, (
+            f"Missing/empty V5 script {script_name}"
+        )
+
+    # 1. Single-source ctl_tokens.json
+    tokens_path = skill_dir / "assets" / "ctl_tokens.json"
+    assert tokens_path.is_file() and tokens_path.stat().st_size > 0
+    tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
+    for section in EXPECTED_V5_TOKEN_SECTIONS:
+        assert section in tokens, f"ctl_tokens.json missing section {section!r}"
+    assert tokens["surfaces"]["obsidian_void"] == "#06090F"
+    assert tokens["safe_zones_1080p"]["caption_safe_y_px"] == 925
+
+    # 2. Pure-MIT/ISC offline vendor pack + SHA-256 manifest + zero GSAP + < 3 MiB cap
+    vendor_dir = skill_dir / "assets" / "vendor"
+    vendor_root = vendor_dir.resolve()
+    manifest_path = vendor_dir / "manifest.json"
+    assert manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    allowed_licenses = {"MIT", "ISC"}
+
+    libraries = manifest.get("libraries")
+    files = manifest.get("files")
+    assert isinstance(libraries, list) and len(libraries) == len(EXPECTED_V5_VENDOR_LIBS)
+    assert {lib["id"] for lib in libraries} == set(EXPECTED_V5_VENDOR_LIBS)
+    for lib in libraries:
+        assert lib["license"] in allowed_licenses, f"Disallowed license for {lib['id']}"
+        assert "gsap" not in str(lib["id"]).lower()
+        assert "gsap" not in str(lib.get("package", "")).lower()
+        lic_path = (vendor_dir / lib["license_file"]).resolve()
+        assert lic_path.is_relative_to(vendor_root) and lic_path.is_file()
+        assert lic_path.stat().st_size > 0
+
+    assert isinstance(files, list) and len(files) > 0
+    total_vendor_bytes = manifest_path.stat().st_size
+    seen_paths: set[str] = set()
+    for entry in files:
+        rel_path = entry["path"]
+        assert "gsap" not in rel_path.lower(), f"Forbidden GSAP vendor path: {rel_path}"
+        assert entry["license"] in allowed_licenses, f"Disallowed license on {rel_path}"
+        assert rel_path not in seen_paths, f"Duplicate manifest entry: {rel_path}"
+        seen_paths.add(rel_path)
+
+        target = (vendor_dir / rel_path).resolve()
+        assert target.is_relative_to(vendor_root) and target.is_file(), (
+            f"Missing vendor file {rel_path}"
+        )
+        raw = target.read_bytes()
+        assert len(raw) == entry["bytes"], f"Size mismatch for {rel_path}"
+        expected_sha = str(entry["sha256"]).strip().lower().removeprefix("sha256:")
+        assert hashlib.sha256(raw).hexdigest() == expected_sha, f"SHA-256 mismatch for {rel_path}"
+        total_vendor_bytes += len(raw)
+
+    assert "ctl/web_lecture_kit.js" in seen_paths
+    kit_text = (vendor_dir / "ctl" / "web_lecture_kit.js").read_text(encoding="utf-8")
+    assert "__ctlCollectSfx" in kit_text and "__ctlBeatOffsets" in kit_text
+    assert total_vendor_bytes <= 3 * 1024 * 1024, (
+        f"Vendor pack size {total_vendor_bytes} B exceeds 3 MiB cap"
+    )
+
+    for disk_file in sorted(vendor_dir.rglob("*")):
+        if not disk_file.is_file():
+            continue
+        rel_posix = disk_file.relative_to(vendor_dir).as_posix()
+        assert "gsap" not in rel_posix.lower(), f"Forbidden GSAP file on disk: {rel_posix}"
+        if rel_posix.startswith("katex/fonts/"):
+            assert rel_posix.endswith(".woff2"), f"Non-.woff2 KaTeX font: {rel_posix}"
+        if rel_posix != "manifest.json":
+            assert rel_posix in seen_paths, f"Unlisted file in vendor directory: {rel_posix}"
+
+    # 3. Six Tier-A WebScene templates
+    web_scenes_dir = skill_dir / "templates" / "web_scenes"
+    assert web_scenes_dir.is_dir()
+    for tmpl_name in EXPECTED_V5_WEBSCENE_TEMPLATES:
+        tmpl_path = web_scenes_dir / tmpl_name
+        assert tmpl_path.is_file() and tmpl_path.stat().st_size > 0, (
+            f"Missing/empty WebScene template {tmpl_name}"
+        )
+        tmpl_text = tmpl_path.read_text(encoding="utf-8")
+        if tmpl_name == "_base_web_scene.html":
+            assert "__ctlSetTime" in tmpl_text or "web_lecture_kit.js" in tmpl_text
+        else:
+            assert "__ctlSetTime" in tmpl_text or "_base_web_scene.html" in tmpl_text
+
+
 @pytest.mark.parametrize(
     "ignored_path",
     [
@@ -467,6 +613,10 @@ def test_bundled_v4_assets_scripts_and_templates() -> None:
         "visual_bible/style_contact_sheet.png",
         "04_scenes/scene_01_team_eval_and_duplex/video_overlays.json",
         "04_scenes/scene_01_team_eval_and_duplex/sfx_events.json",
+        "04_scenes/scene_08_calibration/web_gate_c_report.json",
+        "web_gate_c_report.json",
+        "05_output/youtube_publish_pack.md",
+        "youtube_publish_pack.md",
         "inputs/page1.heic",
         "inputs/photo_01.jpg",
         "chapter4_scan.pdf",
@@ -505,11 +655,25 @@ def test_gitignore_blocks_private_and_generated_paths(ignored_path: str) -> None
         "assets/sfx/chime_ponder.wav",
         "skills/chapter-to-lecture/SKILL.md",
         "skills/chapter-to-lecture/references/visual_craft_and_genmedia.md",
+        "skills/chapter-to-lecture/references/web_scene_api.md",
+        "skills/chapter-to-lecture/assets/ctl_tokens.json",
+        "skills/chapter-to-lecture/assets/vendor/manifest.json",
+        "skills/chapter-to-lecture/assets/vendor/ctl/web_lecture_kit.js",
+        "skills/chapter-to-lecture/assets/vendor/d3/d3.min.js",
+        "skills/chapter-to-lecture/assets/vendor/katex/katex.min.css",
+        "skills/chapter-to-lecture/assets/vendor/katex/fonts/KaTeX_Main-Regular.woff2",
+        "skills/chapter-to-lecture/assets/vendor/three/LICENSE.txt",
         "skills/chapter-to-lecture/templates/motion/act_stinger.html",
         "skills/chapter-to-lecture/templates/motion/animated_code_diff.html",
+        "skills/chapter-to-lecture/templates/web_scenes/_base_web_scene.html",
+        "skills/chapter-to-lecture/templates/web_scenes/world_3d_orbit.html",
+        "skills/chapter-to-lecture/templates/web_scenes/act_stinger_v2.html",
         "skills/chapter-to-lecture/scripts/visual_bible.py",
         "skills/chapter-to-lecture/scripts/genmedia_assets.py",
         "skills/chapter-to-lecture/scripts/build_tier1_assets.py",
+        "skills/chapter-to-lecture/scripts/ctl_tokens.py",
+        "skills/chapter-to-lecture/scripts/gemini_qa.py",
+        "skills/chapter-to-lecture/scripts/lint_web_scene.py",
     ],
 )
 def test_gitignore_does_not_ignore_plugin_files(tracked_path: str) -> None:

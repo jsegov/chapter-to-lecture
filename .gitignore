@@ -17,6 +17,8 @@ visual_bible/
 visual_bible_refs/
 video_overlays.json
 sfx_events.json
+web_gate_c_report.json
+youtube_publish_pack.md
 *.qa.json
 
 # Raw book photos, PDFs, audio, video & subtitle outputs

@@ -23,7 +23,7 @@ UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv"
 | Goldilocks chunks (`L07`) | Every `tts_chunk_id` contiguous, uniform `style_cue`, `75–150` words (`[45, 175]` error), warn on monolithic single-beat chunks `> 95w` (encourage 2–4 snappy beats/chunk), total chunks `<= 90` (`<= 65` warn), trailing `?` hold `>= 1.5s` warn |
 | Parity, anti-slide-deck & math (`L08`–`L10`) | 100% `<anchor/>` <-> `anchor:` parity, valid `asset_refs`/`target_anchor`, `<= 4` colors, `RESERVED_EMPTY` caption zone, `redraw_first`, HTML card rendered words `<= 75w` warn / `> 100w` error (muted `spec.source_citation` excluded), **two-tier speech-vs-card content overlap warn (`<= 45%` dense `> 65w` / `<= 65%` slim `<= 65w`, `>= 12` content tokens; `source_citation` excluded)**, `manim_card` runtime share `<= 40%` warn / `> 55%` error, consecutive `manim_card` scenes `<= 2` error, 100% `tex2typst` + `typst.compile()` dry-run pass |
 | Standalone self-containment (`L11`) | `0` `L11a`–`L11e` errors across **ALL beats including the final beat of the final scene** (including `html_motion` titles/diff text & `editorial_plate`/`icon_emblem` `fallback_card` text): bans companion handouts/cheat-sheets everywhere (including `source_citation`), bans page-number homework outside muted HTML `spec.source_citation`, bans **ALL** spoken book/author shoutouts/plugs and `"Further Reading"` callouts (`L11b`), bans chapter-index framing everywhere (`L11c`), bans book-internal figure/table/section numbering (`L11d`), and bans book-pointer/page/chapter and `"Further Reading"` visual banners/end cards (`L11e`); credit books/authors in the YouTube description & muted HTML `.card-citation` footers ONLY, ending cleanly on subject-mastery synthesis; `0` `L11f` unexplained internal trace/exercise ID warnings outside `source_citation`; `0` `L11g` unclosed sibling crowding warnings (`>= 100w` & `>= 40s` per term when a scene introduces `>= 3` new technical terms) |
-| Visual cadence & anti-box-spam (`L12`) | `WARNING`-only cadence rubric: **`L12a`** warns on consecutive multi-box/multi-column slide layouts (`> 1` consecutive beat) or repeated box-grid beats in one scene; **`L12b`** warns on static single-asset freezes (`>= 3` consecutive beats, `> 45s`, `< 2` distinct target anchors); **`L12c`** warns on monotone text-wall runs (`>= 4` consecutive text-heavy non-dynamic beats) |
+| Visual cadence & V5 Cinema Motion (`L12`–`L15`) | V5 mode (`--v5` or any V5 motion field / `scene_engine="web"`): **`L12`** (`ERROR`; legacy V4: `WARNING`) tightens static single-asset freeze to `<= 20.0s` (`< 2` anchors/layers), requires `>= 3` shot types & `>= 2` non-static camera moves on `>= 4`-beat scenes, and requires every `editorial_plate` in `PARALLAX_PUSH`/`RACK_FOCUS_DETAIL`; **`L13`** (`ERROR`) requires `>= 40%` `carry_morph`, `<= 20%` `fade_clear`, `0` consecutive `fade_clear`, and valid `carry_objects[]`; **`L14`** (`ERROR`) caps `SPLIT_STAGE_COMPARE <= 20%`, bans consecutive splits, and caps `<= 2` boxed containers/beat (Act 7 synthesis-grid exception); **`L15`** (`WARNING`, `ERROR` under `--strict`) requires first-seen `eq_id` formulas to use `CONCRETE_TO_SYMBOL_MORPH`/`LIVE_PARAM_EXPLORER` or follow a concrete beat sharing `carry_objects[]` (rewrites & Act 7 recaps exempt) |
 
 **Mandatory Pedagogical Craft Checks (Gate A Qualitative Audit — all 3 required before Stage 3):**
 1. **Formula -> Plain-Intuition Double-Read:** **EVERY formula introduced in the lecture is read twice** — first in crisp natural symbols, then immediately translated part-by-part (numerator, denominator, and whole ratio/relationship) into plain everyday intuition so viewers internalize *what it means* without memorizing symbols.
@@ -32,81 +32,85 @@ UV_PROJECT_ENVIRONMENT="${XDG_CACHE_HOME:-$HOME/.cache}/chapter-to-lecture/venv"
 
 ---
 
-## Gate B.5 — GenMedia Editorial Plate Cohesion Audit (Stage 4)
+## Gate B.5 — 3-Stage GenMedia Cohesion & OCR Audit (Stage 4, `gemini_qa.py`)
 
-Runs automatically inside `genmedia_assets.py` (via `render_assets.py`) for every `editorial_plate` and `icon_emblem` compiled in `editorial_standard` mode (`AssetAnchorsManifest.cohesion_score`, `gate_b5_metrics`, `fallback_used`):
+Runs automatically inside `genmedia_assets.py` (via `render_assets.py`) for every `editorial_plate` and `icon_emblem` compiled in `editorial_standard` mode (`AssetAnchorsManifest.cohesion_score`, `gate_b5_metrics`, `fallback_used`), logging exact modality-split `CallTelemetry` (`nb3_thought_tokens`, `decision_qa_calls`, `helium_qa_calls`, `genmedia_actual_usd`):
 
-| Check | Pass Condition |
-|---|---|
-| **1. Zero-Baked-Text OCR Audit** | **`0` readable words or numbers** baked inside generated pixels (hard fail on any AI typography; all labels must be rendered deterministically in Manim or HTML) |
-| **2. Deterministic NumPy Telemetry** | Post-bake canonical `_C` / obsidian gamut share **`>= 0.82`** (pre-bake `>= 0.65`), mean luminance **`<= 0.34`** (pre-bake `<= 0.62`), peak luminance **`<= 0.86`**, black-floor median **`<= 0.045`**, and RGBA opaque coverage in **`[0.02, 0.92]`** for transparent cutouts (runs even under `--skip-vlm-qa`) |
-| **3. Side-by-Side VLM Style Cohesion (`gemini-3.8-flash`)** | Candidate inspected side-by-side against `<BOOK_DIR>/visual_bible/style_contact_sheet.png` across 5 binary rubric flags (`bas_obsidian_palette_match`, `bas_accent_restraint`, `bas_no_uncanny_faces`, `dsg_subject_matches_prompt`, `gqm_clean_edges_no_artifacts`) with overall cohesion score **`>= 4.0 / 5.0`** |
-| **Retry & Clean Fallback Contract** | Up to **2 critique-guided retries** appending failure feedback to the NB3 prompt; if still failing (or under `--no-genmedia` / `deterministic_pro`), emits `fallback_used: true` so `LectureScene.load_editorial_frame()` renders a deterministic `GlassCard + SafeIcon` cleanly |
+| Stage | Model / Cost | Pass Condition |
+|---|---|---|
+| **Stage 1 — Deterministic NumPy Telemetry** *(always on)* | Local (`$0.00`) | Post-bake canonical `_C` / obsidian gamut share **`>= 0.82`** (pre-bake `>= 0.65`), mean luminance **`<= 0.34`** (pre-bake `<= 0.62`), peak luminance **`<= 0.86`**, black-floor median **`<= 0.045`**, RGBA opaque coverage in **`[0.02, 0.92]`** for transparent cutouts, and expected layer count (`1..6`) matched |
+| **Stage 2 — Fast Zero-Output Typed Triage** | `gemini-decision-2` (`~$0.0003`/plate, `0` output tokens) | Single `client.decisions.create()` pass over `[contact_sheet, candidate, prompt]` evaluating 7 isolated questions (`has_visible_text`, `bas_obsidian_palette_match`, `bas_accent_restraint`, `bas_no_uncanny_faces`, `dsg_subject_matches_prompt`, `gqm_clean_edges_no_artifacts`, `cohesion_score 1..5`). **Auto-Accept Fast Path:** `has_visible_text <= 0.20` (`conf >= 0.80`), all 5 binary checks `>= 0.75` (`conf >= 0.70`), AND `cohesion_score >= 4.0` -> **PASS immediately (`0` Helium calls!)** |
+| **Stage 3 — Escalated Critique & OCR Token Extraction** | `gemini-helium` (`thinking_level="low"`, 95% implicit cache) | Triggered **ONLY** on Stage 2 failure or low confidence (or legacy mock without `.decisions`): runs `run_ocr_hygiene_check()` to extract exact `detected_tokens[]` for `previous_interaction_id` surgical text erase, and/or `run_vlm_cohesion_check()` for concrete retry critique + verified cohesion `>= 4.0 / 5.0` |
+| **Retry & Clean Fallback Contract** | Max `2` retries -> `$0` fallback | Up to **2 critique-guided retries** (OCR-erase chains stay Standard Interactions); if still failing (or under `--no-genmedia` / `deterministic_pro`), emits `fallback_used: true` so `load_diorama()` / `load_editorial_frame()` renders a deterministic `GlassCard + SafeIcon` cleanly |
 
 ---
 
-## Gate B — Visual, Geometry & VLM Contact-Sheet Audit (Stage 5)
+## Gate B — Visual, Plane-Aware Geometry, WebScene DOM Gate C & VLM Contact-Sheet Audit (Stage 5)
 
-### Layer 1: Static AST Gate (`lint_scene.py`)
-- `error_count == 0` across `CTL001`–`CTL016` (enforced automatically by `hooks.json` `PostToolUse` hook and again as pre-flight inside `render_scene.py`).
+### Layer 1: Static AST & WebScene Lint Gates (`hooks.json` `PostToolUse`)
+- **ManimCE (`scene.py`):** `lint_scene.py` `error_count == 0` across **`CTL001`–`CTL020`** (incl. `CTL017` unboxed diorama/double-bezel/box-header caps, `CTL018` diorama-only micro-drift, `CTL019` HUD-pinned zoom guard, `CTL020` raw ASCII `<=`/`->` guard).
+- **`WebScene` (`scene.html` / Tier-A compiled HTML):** `lint_web_scene.py` (auto-delegated by `lint_scene.py --hook` via `uv run --no-project`!) `error_count == 0` across **`WCTL001`–`WCTL008`** (no non-deterministic JS or unseeded `rough.*`, no non-`ctl.local` URLs, no wall-clock timers/CSS animations, required `__ctlSetTime`/`#scene-root`/`tokens.css`, no bright backgrounds/remote fonts, standalone & ASCII hygiene, audio cue parity, no WebGL `alpha:true`/`UnrealBloomPass`).
 
-### Layer 2: Programmatic Bounding-Box Gate (`04_scenes/<scene_id>/geometry_report.json`)
-Emitted automatically on every `LectureScene` render (`verify_frame` at beat starts, beat ends, and `scene_end`):
+### Layer 2A: ManimCE Plane-Aware Bounding-Box Gate (`04_scenes/<scene_id>/geometry_report.json`)
+Emitted automatically on every `LectureScene` render (`verify_frame` at beat starts, beat ends, and `scene_end`), scoped by **`CTL_PLANES = ("backdrop", "diorama", "scrim", "content", "hud")`**:
 - `passed == true` and `error_count == 0`:
-  - **`0` `EDGE_OVERFLOW`:** All visible mobjects inside `SAFE_FRAME` (`x ∈ [-6.60, 6.60]`, `y ∈ [-2.85, 3.55]`).
-  - **`0` `CAPTION_ZONE_INTRUSION`:** Zero mobjects with bottom `y < -2.90` (`BOTTOM_CAPTION_SAFE`).
-  - **`0` `MOBJECT_OVERLAP`:** Zero unintended pairwise collisions (`IoU > 0.08` or `IoMin > 0.15`; dim masks, spotlights, `StageGlow`, `_ctl_is_backdrop`, `EditorialFrame.overlay_layer(...)`, and parent-card callouts auto-excluded).
-  - **`0` `IMAGE_BUDGET_EXCEEDED`:** `<= 5` simultaneous `ImageMobject`s in frame (excluding `_ctl_is_backdrop`).
+  - **`0` `EDGE_OVERFLOW`:** Checked strictly on `plane in ("content", "hud")` inside `SAFE_FRAME` (`x ∈ [-6.60, 6.60]`, `y ∈ [-2.85, 3.55]`); unboxed `ParallaxDiorama` (`"diorama"`), `"scrim"`, and `"backdrop"` are exempt.
+  - **`0` `CAPTION_ZONE_INTRUSION`:** Checked strictly on `plane in ("content", "hud")` above `y = -2.90` (`BOTTOM_CAPTION_SAFE`).
+  - **`0` `MOBJECT_OVERLAP`:** Checked strictly intra-plane (`content × content` and `hud × hud`; `IoU > 0.08` or `IoMin > 0.15`; anonymous plain `Group` wrappers unwrapped; cross-plane stacking is legal).
+  - **`0` `IMAGE_BUDGET_EXCEEDED`:** `<= 5` distinct top-level image assets AND `<= 8` raw `ImageMobject`s in frame (supports 4–6 layer `ParallaxDiorama` + 1 card cleanly).
 - Review any `LEGIBILITY_FLOOR_WARNING` (glyph height `< 0.22` Manim units) and split dense layouts across beats.
 
+### Layer 2B: WebScene Runtime DOM Gate C (`04_scenes/<scene_id>/web_gate_c_report.json` + `geometry_report.json`)
+Executed by `lint_web_scene.run_dom_gate_c()` inside Playwright across `t = 0.0`, every `cue_s + 0.35`, `0.5 * duration_s`, and `duration_s - 0.1`:
+- **`0` `DOM_OVERFLOW`:** `scrollWidth <= clientWidth + 1` and `scrollHeight <= clientHeight + 1`.
+- **`0` `CAPTION_ZONE_INTRUSION`:** Visible `[data-no-overlap], [data-hud], [data-callout], h1, h2, .katex-display` satisfy `rect.bottom <= (925 / 1080) * height_px` (**`<= 925px`** at 1080p).
+- **`0` `DOM_OVERLAP`:** Visible `[data-no-overlap]` pairs satisfy **`IoU <= 0.02`** and **`IoMin <= 0.05`**.
+- **`0` `TYPOGRAPHY_FLOOR`:** Computed `fontSize >= 24px` (scaled) on body text and **`>= 17px`** on monospace (`.xterm`, `code`, `pre`).
+- **`0` `SEEK_NONDETERMINISM`:** Two-pass scrub (`0.0 -> 0.9*dur -> 0.5*dur` repeated) satisfies **`p99.9 pixel diff <= 2`** and **`mean diff <= 0.15`**.
+
 ### Layer 3: Host Agent VLM Inspection of `qa_contact_sheet.png`
-Inspect `04_scenes/<scene_id>/qa_contact_sheet.png` (plus `qa_contact_sheet_2.png` if >9 beats) via `view_file`. Each `1920×1080` sheet renders up to 9 beat-climax tiles (`640×360`) overlaid with:
-- A subtle `2.0`-unit **Code2Video coordinate ruler grid** (`x = -6..+6`, `y = -2..+2`) for exact coordinate fixes.
-- A dashed cyan **`SAFE_FRAME`** box and a red hatched **`CAPTION SAFE`** bottom strip.
-- A top tile status bar: `[#k] <beat_id> | t=<sec> | GEO: OK` (or red error count).
+Inspect `04_scenes/<scene_id>/qa_contact_sheet.png` (plus `qa_contact_sheet_2.png` if >9 beats) via `view_file`. Each `1920×1080` sheet renders up to 9 beat-climax tiles (`640×360`) overlaid with a `2.0`-unit coordinate ruler grid, dashed cyan `SAFE_FRAME`, red hatched `CAPTION SAFE` strip, and top status bar.
 
 **Visual Pass Checklist (all 7 must pass per scene):**
-1. **Legibility & Hierarchy:** All prose, card text, axis ticks, and formula subscripts cleanly readable (`>= 26pt` equivalent at 1080p); `<= 25` display words outside HTML cards; HTML cards `<= 75` rendered words of scannable visual shorthand (never dense slide paragraphs; muted `source_citation` excluded).
-2. **Safe-Zone & Caption Hygiene:** Nothing clips cyan `SAFE_FRAME` or dips into the red `CAPTION SAFE` strip.
-3. **Zero Unintended Overlap:** Arrows, braces, labels, and formulas never collide with card text or each other.
-4. **Palette, Obsidian Surface & Container Discipline:** Clean obsidian mood backdrop (or `#000000`; zero YUV purple bloom shift — opt-in bloom must be planar-RGB `gbrp` only!), `<= 4` active semantic `_C` hues consistent with `symbol_palette`, crisp dark-glass `GlassCard`/`EditorialFrame` borders, crisp `SafeIcon` Lucide strokes, `ctl_dark_viridis` + hatched masked cells on heatmaps, zero pure-black invisible text on dark cards or flipped white text on bright pills, zero `Indicate` fill washout on dark-glass containers (`CTL015`), and zero malformed CMU Serif Greek glyphs (`CTL014`).
-5. **Anchor, Spotlight, Multi-Layer, Overlay & Orthogonal D2 Route Precision:** Every `anchor_rect`, `spotlight`, `arrow_to`, `route_mobject`, `trace_route`, `EditorialFrame.overlay_layer(...)`, and `video_overlays.json` motion slot aligns flush with its target box/path without clipping or color shift. For animated orthogonal D2 routes, verify the glowing trace hugs every 90° corner pixel-for-pixel with the leading dot locked to the tip (must use `route, dot, anim = card.trace_route(edge_id, ...)` — **NEVER `TracedPath(dot.get_center)`** [`CTL013`, chamfers 90° corners] **or naive `Create(route)` + `MoveAlongPath(dot, route)`** [desyncs the dot across unequal L-segments in ManimCE `v0.22.1`]!).
-6. **Pedagogical Clarity:** Each tile visually reinforces the beat's narration (no blank/stale frames lingering past their cue).
-7. **Standalone Visual Hygiene & Spoiler Check:** Zero `"Further Reading"` end cards / book-credit end slates, `"Book Signpost"`, `"Chapter N"`, `"Figure N-M"`, companion-handout, or unexplained internal trace-ID banners/headers/badges anywhere (`CTL016`, including the final beat — end cleanly on crisp subject-mastery synthesis/takeaway); muted corner `.card-citation` (`source_citation`) on source-grounded HTML cards stays cleanly inside `SAFE_FRAME` above `BOTTOM_CAPTION_SAFE`; zero premature formula/symbol spoilers in early diagrams before formalism arrives.
+1. **Legibility & Hierarchy:** All prose, card text, axis ticks, and formula subscripts cleanly readable (`>= 26pt` Manim / `>= 24px` body & `>= 17px` mono WebScene); `<= 25` display words outside HTML cards; HTML cards `<= 75` rendered words (muted `source_citation` excluded).
+2. **Safe-Zone & Caption Hygiene:** Nothing in `content`/`hud` clips cyan `SAFE_FRAME` or dips into the red `CAPTION SAFE` strip (`y < -2.90` Manim / `> 925px` WebScene).
+3. **Zero Unintended Overlap:** Arrows, braces, projected 3D pins, rough.js highlights, and formulas never collide with card text or each other.
+4. **Palette, Obsidian Surface & Container Discipline:** Clean obsidian mood backdrop (zero YUV purple bloom shift; exact `ctl_tokens.json` hex parity across Manim & WebScene cuts), `<= 4` active semantic hues, unboxed `ParallaxDiorama` for multi-layer plates (zero caged dioramas or double-bezel stingers!), HUD-pinned `HeaderBar` during zooms, zero `Indicate` fill washout (`CTL015`), zero CMU Serif Greek glyphs (`CTL014`), and zero raw ASCII `<=`/`->` leaks (`CTL020`/`WCTL006`).
+5. **Anchor, Spotlight, Multi-Layer, Overlay & Orthogonal D2 Route Precision:** Every `anchor_rect`, `spotlight`, `arrow_to`, `route_mobject`, `trace_route`, `ParallaxDiorama.reveal_layer(...)`, and `video_overlays.json` slot aligns flush without clipping or shift. Animated orthogonal D2 routes must use `route, dot, anim = card.trace_route(edge_id, ...)` (`CTL013`).
+6. **Pedagogical Clarity & Motion Dynamism:** Each tile visually reinforces the beat's narration with continuous `carry_morph` / parallax motion rather than frozen slides, while keeping `4–6s` calm stillness during math derivations (`CTL018`).
+7. **Standalone Visual Hygiene & Spoiler Check:** Zero `"Further Reading"` end cards / book-credit end slates, `"Chapter N"`, `"Figure N-M"`, companion-handout, or unexplained internal trace-ID banners/headers anywhere (`CTL016`/`WCTL006`, incl. final beat); muted corner `.card-citation` (`source_citation`) stays inside `SAFE_FRAME`; zero premature formula spoilers.
 
 ### Repair Decision Tree (Max **3 Iterations** Per Scene)
-1. **Traceback (`AttributeError` / `TypeError` / `NameError`):** Read `docstring_hint` from `render_scene.py --json` + RITL-DOC recipes in `references/lecture_kit_api.md` -> patch `scene.py` -> re-render draft.
-2. **Geometry / VLM coordinate bug:** Use the `2.0`-unit contact-sheet ruler grid to compute exact `.shift()` / zone move / `stage.clear_except()` -> patch `scene.py` -> re-render draft.
-3. **Card text overflow, missing anchor, or GenMedia fallback (`CardOverflowError` / `MissingAnchorError` / Gate B.5):** Tighten text, adjust `width_px`, or refine `editorial_plate` prompt in `director_storyboard.json` `assets[]` -> re-run `render_assets.py --scenes <scene_id>` -> re-render draft.
-4. **Beat timing overrun (`actual_beat_offsets.json` `overrun_s > 0.15s`):** Bind animation `run_time` to `self.timeline.span()` / `self.timeline.remaining_until()` -> re-render draft.
-5. **Still failing after 3 iterations:** Stop looping and present the contact sheet + `geometry_report.json` to the user at HITL CP-2 for simplification guidance.
+1. **Traceback or `CTL`/`WCTL` error:** Read `docstring_hint` / linter hint + RITL-DOC recipes in [`references/lecture_kit_api.md`](./lecture_kit_api.md) or [`references/web_scene_api.md`](./web_scene_api.md) -> patch `scene.py` / `scene.html` -> re-render draft.
+2. **Geometry / DOM Gate C / VLM coordinate bug:** Use contact-sheet ruler grid or `web_gate_c_report.json` offending rects -> adjust zones, padding, or `[data-no-overlap]` bounds -> re-render draft.
+3. **Card overflow, missing anchor, or GenMedia fallback:** Tighten text, adjust `width_px`, or refine `editorial_plate` prompt -> re-run `render_assets.py --scenes <scene_id>` -> re-render draft.
+4. **Beat timing overrun (`actual_beat_offsets.json` `overrun_s > 0.15s`):** Bind animation `run_time` to `self.timeline.span()` / `remaining_until()` / `wait_until_word()` -> re-render draft.
+5. **Still failing after 3 iterations:** Stop looping and present the contact sheet + geometry report to the user at HITL CP-2.
 
 ---
 
-## Gate C — Audio QA, Micro-SFX, Stream Parity & Final Master Audit (Stages 3 & 6)
+## Gate C — Audio QA, Micro-SFX, Stream Parity, Publish Pack & Final Master Audit (Stages 3 & 6)
 
 ### Stage 3 Per-Chunk 5-Point Audio QA & Internal Split Quietness (`03_audio/<scene_id>/<short_hash>.qa.json`)
 Automatic in `tts_align.py` (retries bad takes up to 3× — escalating sluggish Attempt 1 takes with a brisk cadence hint and midpoint-splitting trailing repeats — before flagging):
 1. **Acoustics & Clipping:** Speech RMS `>= -45.0 dBFS`, no severe digital clipping, clean silence trim *(auto-generated `voices.create()` / `voices.get()` preview clips are exempt from synthesis clipping QA)*.
 2. **WPM Anomaly Bound:** `chunk_wpm` within **`[135, 225]`** (`[125, 225]` in `dense_math_mode`) and `active_wpm` within **`[150, 255]`** (`[140, 255]` in `dense_math_mode`).
 3. **Transcript Fidelity:** Normalized Levenshtein WER `<= 8.0%` via `gemini-transcribe-1`.
-4. **Hallucination / Trailing Repeat + Check #4b Acoustic Boundary Speech Guard:** Zero looped trailing phrases or hallucinated suffixes, plus **Check #4b**: `tail_active_speech_s <= 0.60s` and `head_active_speech_s <= 0.60s` (20ms active frames `> -40 dBFS` outside ASR span `±0.35s`; logs `"trailing_repeat"` + `"untranscribed_tail"` / `"untranscribed_head"`) to catch ASR-missed trailing repeats.
+4. **Hallucination / Trailing Repeat + Check #4b Acoustic Boundary Speech Guard:** Zero looped trailing phrases or hallucinated suffixes, plus **Check #4b**: `tail_active_speech_s <= 0.60s` and `head_active_speech_s <= 0.60s` (20ms active frames `> -40 dBFS` outside ASR span `±0.35s`; logs `"trailing_repeat"` + `"untranscribed_tail"` / `"untranscribed_head"`).
 5. **Spoken-Tag Leak Guard:** Zero vocal/anchor tags read aloud (`"short pause"`, `"anchor id"`).
-6. **Internal Multi-Beat Split Quietness (`<= -36 dBFS`):** When slicing a multi-beat Goldilocks chunk at internal beat boundaries, adaptive RMS silence-valley search (`find_rms_valley_s`) snaps each cut into a genuine inter-sentence silence valley (`measure_split_rms_dbfs <= -36.0 dBFS`, targeting `<= -42 dBFS`) so zero consonant/word attack bleed crosses consecutive beats (any split `> -36.0 dBFS` logs a warning for inspection).
+6. **Internal Multi-Beat Split Quietness (`<= -36 dBFS`):** Adaptive RMS silence-valley search (`find_rms_valley_s`) snaps multi-beat cuts into genuine inter-sentence silence valleys (`measure_split_rms_dbfs <= -36.0 dBFS`, targeting `<= -42 dBFS`).
 
-> **Dual `active_wpm` Metric Note:** Do not conflate Stage 3 `QaReport.active_wpm` with storyboard/manifest `active_wpm`:
-> - **`QaReport.active_wpm`** (Gate C Check #2, `[150, 255]` / `[140, 255]` dense math) excludes internal `>160ms` inter-word pauses inside a WAV (e.g., a brisk ~`184` chunk WPM `Whiteboard Peer Educator` clip measures ~`215–225` QA `active_wpm`).
-> - **`SceneAudioManifest.pacing_summary.active_wpm` & `lint_storyboard.py` planned `active_wpm`** (Gate A `L02`, `[175, 205]` / `[160, 200]` dense math) divide spoken words by full speech span `speech_end_s - speech_start_s` (excluding inter-beat `visual_hold_s`, e.g., ~`184` WPM).
+> **Dual `active_wpm` Metric Note:** Do not conflate Stage 3 `QaReport.active_wpm` (`[150, 255]` / `[140, 255]` dense math, excluding `>160ms` internal pauses) with `SceneAudioManifest.pacing_summary.active_wpm` / Gate A `L02` planned `active_wpm` (`[175, 205]` / `[160, 200]` dense math, full speech span excluding inter-beat `visual_hold_s`).
 
-### Stage 6 Master Verification (`05_output/assembly_report.json` & `ffprobe`)
+### Stage 6 Master Verification (`05_output/assembly_report.json`, `youtube_publish_pack.md` & `ffprobe`)
 Audit every field of `05_output/assembly_report.json` after `assemble.py --workspace "<CHAPTER_DIR>" --quality final`:
 
 | Metric | Pass Threshold |
 |---|---|
-| Lossless concat (`used_stream_copy`) | `true` (`fallback_reasons == []`; all scene `final_1080p30.mp4` clips match `h264 High@4.1`, `1920×1080`, `30.000 fps` CFR, `yuv420p`, `bt709`, `timescale 30000`, `has_audio: false` — preserved even with Step 4 bloom, `video_overlays.json`, and `#030509` edge dip fades) |
+| Lossless concat (`used_stream_copy`) | `true` (`fallback_reasons == []`; ALL ManimCE AND `WebScene` `final_1080p30.mp4` clips match `h264 High@4.1`, `1920×1080`, `30.000 fps` CFR, `yuv420p`, `bt709`, `timescale 30000`, `has_audio: false`) |
 | Loudness (`loudness`) | Integrated `-14.0 ± 1.0 LUFS` (`±0.5` target), True Peak `<= -1.0 dBTP` (`<= -0.9` tolerance), two-pass linear `loudnorm` |
 | Audio format (`probe`) | `48 kHz` stereo AAC (`192k` final), sample-exact `adelay=<start_frame * 1600>S:all=1` |
 | Micro-SFX Bus (`sfx_events.json`) | D-minor tonal match with `lyria-4` (+ D5+A5 Pause & Ponder chime deduped within `1.0s`), `<= 12 cues/min` non-ponder density cap, `>= 450 ms` refractory spacing, pre-mixed in NumPy before mastering with `0.000 ms` A/V drift (`--no-sfx` override supported) |
 | A/V Sync & Overruns (`probe`, `overrun_audit`) | `|video_dur - audio_dur| <= 0.10 s`; zero severe unresolved overruns (`> 1.5s/beat` or `> 2.0s` total) |
-| Chapters & Captions | `chapters_count == len(scenes)`, embedded `FFMETADATA1` chapters (`-map_chapters 2`), `-movflags +faststart`; `.srt` & `.vtt` clean (`<= 42` chars/line, `<= 2` lines, zero scene-cut straddling, zero raw tags) |
-| Cost & Repo Hygiene | Total API spend logged in `project.json` (`< $1.00` `deterministic_pro` / `~$1.10–$1.50` `editorial_standard` full chapter; `$0.00` music after first cached generation; `$0.20` one-time Book Visual Bible); `git status` clean with zero private scans or `lectures/` tracked |
+| Chapters, Publish Pack & Captions | `chapters_count == len(scenes)`, embedded `FFMETADATA1` chapters (`-map_chapters 2`), `-movflags +faststart`; **`05_output/youtube_publish_pack.md`** emitted & recorded (`assembly_report.json.youtube_publish_pack`) with `00:00` first chapter, `>= 10s` chapter validation, source attribution, and pinned Pause-&-Ponder draft; `.srt` & `.vtt` clean (`<= 42` chars/line, `<= 2` lines, zero scene-cut straddling, zero raw tags) |
+| Cost & Repo Hygiene | Real modality-split API spend logged in `project.json` (`nb3_thought_tokens`, `decision_qa_calls`, `helium_qa_calls`, `genmedia_actual_usd`); `git status` clean with zero private scans, `lectures/`, `web_gate_c_report.json`, or `youtube_publish_pack.md` tracked |

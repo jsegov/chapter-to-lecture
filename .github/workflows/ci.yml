@@ -67,16 +67,80 @@ jobs:
           uv run --project . --group dev ruff check .
           uv run --project . --group dev ruff format --check .
 
-      - name: Plugin hygiene & AGENTS.md byte budget audit
+      - name: Plugin hygiene, V5 vendor SHA-256 & AGENTS.md byte budget audit
         run: |
           python3 - <<'PY'
+          import hashlib
+          import json
           import subprocess
+          import tomllib
           from pathlib import Path
 
           agents_bytes = Path("rules/AGENTS.md").read_bytes()
           assert len(agents_bytes) < 10_000, f"rules/AGENTS.md is {len(agents_bytes)} bytes (>= 10,000)"
 
+          pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          deps = pyproject["project"]["dependencies"]
+          assert len(deps) == 12, f"Expected 12 runtime deps in pyproject.toml, got {len(deps)}"
+
+          tokens_path = Path("skills/chapter-to-lecture/assets/ctl_tokens.json")
+          assert tokens_path.is_file(), f"Missing {tokens_path}"
+          tokens = json.loads(tokens_path.read_text(encoding="utf-8"))
+          assert isinstance(tokens, dict), "ctl_tokens.json root must be a JSON object"
+          for section in ("schema_version", "surfaces", "palette", "typography", "safe_zones_1080p", "easings"):
+              assert section in tokens, f"ctl_tokens.json missing required section {section!r}"
+
+          vendor_dir = Path("skills/chapter-to-lecture/assets/vendor")
+          vendor_root = vendor_dir.resolve()
+          manifest_path = vendor_dir / "manifest.json"
+          assert manifest_path.is_file(), f"Missing {manifest_path}"
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          allowed_licenses = {"MIT", "ISC"}
+          libraries = manifest.get("libraries")
+          files = manifest.get("files")
+          assert isinstance(libraries, list) and libraries, "vendor/manifest.json missing non-empty 'libraries'"
+          assert isinstance(files, list) and files, "vendor/manifest.json missing non-empty 'files'"
+          for lib in libraries:
+              lib_id = str(lib.get("id") or lib.get("package") or "")
+              assert "gsap" not in lib_id.lower() and "gsap" not in str(lib.get("package", "")).lower(), f"Forbidden GSAP library: {lib}"
+              assert lib.get("license") in allowed_licenses, f"Non-MIT/ISC library license: {lib}"
+              lic_path = (vendor_dir / str(lib.get("license_file", ""))).resolve()
+              assert lic_path.is_relative_to(vendor_root) and lic_path.is_file() and lic_path.stat().st_size > 0, (
+                  f"Missing/empty vendor license file for {lib_id}: {lib.get('license_file')}"
+              )
+
+          total_vendor_bytes = manifest_path.stat().st_size
+          seen_vendor_paths = set()
+          for entry in files:
+              rel = str(entry.get("path", ""))
+              assert rel, f"vendor/manifest.json entry missing path: {entry}"
+              assert "gsap" not in rel.lower(), f"Forbidden GSAP vendor path: {rel}"
+              assert entry.get("license") in allowed_licenses, f"Non-MIT/ISC license for {rel}: {entry.get('license')!r}"
+              target = (vendor_dir / rel).resolve()
+              assert target.is_relative_to(vendor_root) and target.is_file(), f"Missing vendor file {rel}"
+              actual_bytes = target.stat().st_size
+              assert actual_bytes == entry.get("bytes"), f"Vendor size mismatch for {rel}: {actual_bytes} != {entry.get('bytes')}"
+              expected_sha = str(entry.get("sha256", "")).strip().lower().removeprefix("sha256:")
+              actual_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+              assert actual_sha == expected_sha, f"Vendor SHA-256 mismatch for {rel}: {actual_sha} != {expected_sha}"
+              total_vendor_bytes += actual_bytes
+              seen_vendor_paths.add(rel)
+
+          assert total_vendor_bytes <= 3 * 1024 * 1024, (
+              f"Vendor pack size {total_vendor_bytes} B exceeds 3 MiB cap"
+          )
+          for disk_file in sorted(vendor_dir.rglob("*")):
+              if not disk_file.is_file():
+                  continue
+              rel_posix = disk_file.relative_to(vendor_dir).as_posix()
+              assert "gsap" not in rel_posix.lower(), f"Forbidden GSAP file on disk: {rel_posix}"
+              if rel_posix != "manifest.json":
+                  assert rel_posix in seen_vendor_paths, f"Unlisted vendor file on disk: {rel_posix}"
+
           tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          gsap_tracked = [p for p in tracked if "vendor/" in p and "gsap" in p.lower()]
+          assert not gsap_tracked, f"Forbidden GSAP tracked in vendor paths: {gsap_tracked}"
+
           forbidden_prefixes = ("lectures/", ".venv/", ".manim_media/", "inputs/", "01_ingested/", "02_pedagogy/", "03_audio/", "04_scenes/", "05_output/")
           forbidden_suffixes = (".pdf", ".heic", ".mp4", ".wav", ".mp3", ".srt", ".vtt")
           allowed_bundled_wavs = {
@@ -100,6 +164,8 @@ jobs:
               "visual_bible.json",
               "video_overlays.json",
               "sfx_events.json",
+              "web_gate_c_report.json",
+              "youtube_publish_pack.md",
           )
           bad = [
               p for p in tracked
@@ -108,7 +174,11 @@ jobs:
               or Path(p).name in forbidden_filenames
           ]
           assert not bad, f"Forbidden private/generated files tracked in git: {bad}"
-          print(f"Hygiene OK: rules/AGENTS.md={len(agents_bytes)} bytes, tracked={len(tracked)} files")
+          print(
+              f"Hygiene OK: rules/AGENTS.md={len(agents_bytes)} B, deps={len(deps)}, "
+              f"vendor={len(seen_vendor_paths)} files ({total_vendor_bytes / (1024 * 1024):.2f} MiB, SHA-256 OK), "
+              f"tracked={len(tracked)} files"
+          )
           PY
 
       - name: Run full offline pytest suite (TeX-free PATH)

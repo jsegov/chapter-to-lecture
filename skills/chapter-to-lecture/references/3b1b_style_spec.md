@@ -113,26 +113,41 @@ Textbooks present `Definition -> Theorem -> Proof -> Example`. Lectures invert t
 
 ---
 
-## 3. Seven-Domain Translation Matrix, Anti-Slide-Deck & V4 Visual Cadence Rules
+## 3. Seven-Domain Translation Matrix, V5 Cinema Motion Grammar & Anti-Slide-Deck Rules
 
-Map `ChapterKnowledge.domain` to primary visual metaphors and `VisualModality` (`manim`, `manim_card`, `manim_diagram`, `manim_chart`, `manim_figure_overlay`, plus V4 `manim_editorial` [split-stage `EditorialFrame` + Manim/card] and `manim_motion` [Playwright `html_motion` kinetic stinger / animated diff]):
+Map `ChapterKnowledge.domain` to primary visual metaphors and `VisualModality` (`manim`, `manim_card`, `manim_diagram`, `manim_chart`, `manim_figure_overlay`, `manim_editorial`, `manim_motion`, plus V5 **`web_scene`** for co-equal offline Playwright scenes — see [`references/web_scene_api.md`](./web_scene_api.md)):
 
-| `domain` | Signature Visual Metaphors | Primary Architecture B Modalities |
+| `domain` | Signature Visual Metaphors | Primary Modalities (`manim` + `web_scene`) |
 |---|---|---|
-| `pure_math` | Moving grid/basis transforms, area/volume dissections, dynamic `SafeAxes` & `SafeNumberLine` sweeps, `morph_formula` derivations | `manim` (85%), `manim_chart` (15%) |
-| `cs_ml_engineering` | Native Manim failure-mode animations, dark-obsidian isometric editorial plates, D2 TALA workflow swimlanes, metric heatmaps/charts, kinetic code-diff stingers, sparse slim trace/diff cards | `manim`, `manim_editorial`, `manim_motion`, `manim_diagram`, `manim_chart`, `manim_card` |
-| `physics_ee` | Vector/field lines, phase-space trajectories, conservation balances, circuit/signal block diagrams | `manim`, `manim_diagram`, `manim_chart` |
-| `economics_finance` | Supply/demand equilibrium shifts, payoff matrices (`SafeMatrix`), game trees, empirical distribution CIs | `manim`, `manim_editorial`, `manim_chart`, `manim_card` |
+| `pure_math` | Moving grid/basis transforms, area/volume dissections, dynamic `SafeAxes` & `SafeNumberLine` sweeps, `morph_formula` derivations, 3D parametric surfaces | `manim` (80%), `web_scene` / `manim_chart` (20%) |
+| `cs_ml_engineering` | Unboxed `ParallaxDiorama` cutaways, native Manim failure-mode animations, WebScene 3D orbits / KaTeX morphs / `@xterm/xterm` notebook replays / trace streams, D2 TALA swimlanes, metric heatmaps, sparse slim trace/diff cards | `manim`, `web_scene`, `manim_editorial`, `manim_motion`, `manim_diagram`, `manim_chart`, `manim_card` |
+| `physics_ee` | Vector/field lines, phase-space trajectories, conservation balances, 3D field orbits, circuit/signal block diagrams | `manim`, `web_scene`, `manim_diagram`, `manim_chart` |
+| `economics_finance` | Supply/demand equilibrium shifts, payoff matrices (`SafeMatrix`), game trees, empirical distribution CIs, KaTeX calibration rails | `manim`, `web_scene`, `manim_editorial`, `manim_chart`, `manim_card` |
 | `biology_chem` | Pathway swimlanes (D2), concentration kinetics curves, state-transition networks, comparative tables | `manim_diagram`, `manim_chart`, `manim`, `manim_editorial` |
-| `history_law_humanities` | Causal timelines, primary-source excerpt spotlight cards, multi-factor comparison cards, institutional flow diagrams | `manim_card`, `manim_editorial`, `manim_diagram` |
+| `history_law_humanities` | Causal timelines, primary-source excerpt spotlight cards, multi-factor comparison cards, institutional flow diagrams | `manim_card`, `manim_editorial`, `manim_diagram`, `web_scene` |
 | `mixed` | Blend domain metaphors consistently; lock one running example across all acts | Hybrid per scene |
 
-**Anti-Slide-Deck & Visual Cadence Discipline (`L09` + `L12`):**
-- Keep `manim_card` runtime `<= 40%` of the lecture (hard error `> 55%`) and **never** schedule `> 2` consecutive `manim_card` scenes (hard error `> 2`).
-- Open with native Manim motion or a kinetic `act_stinger` from **`0:00`** (even in a `manim_card` opening scene, stage-set dynamically before mounting static cards).
-- Cap every `html_card` at **`<= 75` rendered words** (hard error `> 100w`; aim `<= 55–65w` of crisp visual shorthand while narration tells the conversational story; muted corner `spec.source_citation` is auto-excluded).
-- Two-tier speech-vs-card content-token overlap cap (cards with `>= 12` content tokens, excluding `spec.source_citation`): warn `> 45%` on dense cards (`> 65w`) and `> 65%` on slim cards (`<= 65w`).
-- **V4 Surface & Motion Discipline (`L12`):** Avoid repeating multi-column/multi-box layouts across consecutive beats (`L12a`), avoid freezing one static asset `> 45s` without interactive spotlights/overlays (`L12b`), and avoid `>= 4` consecutive monotone text-wall beats (`L12c`). Prefer dark-glass `GlassCard` surfaces (muted `#30363D` structural border + single semantic accent edge) with kinetic `Ease.out_cubic` / `stagger_enter` / shared-element morphs over neon wireframe box-spam and default `smooth` `FadeIn`/`FadeOut`.
+### V5 Cinema Motion Grammar (`ShotType`, `TransitionIn`, `CameraMove` — Enforced by `L12`–`L15`)
+Kill the slide-deck `[EditorialFrame left | stacked GlassCards right]` loop by assigning explicit cinematic grammar on every beat (`BeatVisualTrack`):
+
+| `ShotType` (8 Closed Values) | Visual Grammar & When to Use |
+|---|---|
+| `FULL_BLEED_DIORAMA` | Edge-to-edge unboxed `ParallaxDiorama` (`overscan=1.06`, zero glass bezel, `hide_header()`) anchoring a real-world scene |
+| `PARALLAX_PUSH` | Camera `dolly_to()` / `pan_to()` across registered (`-0.045/+0.035`) or spatial (`-0.14/+0.08`) diorama layers + floating HUD elbow callouts |
+| `RACK_FOCUS_DETAIL` | `stage.rack_focus()` or `diorama.reveal_layer(..., scrim_opacity=0.48)` dimming backdrop cleanly behind focal formula/callout without wiping context |
+| `CONCRETE_TO_SYMBOL_MORPH` | Tangible concrete tokens/tiles/bars transform directly (`carry_morph` / `morph_formula` / `flubber`) into abstract symbols on first `eq_id` reveal (`L15`) |
+| `LIVE_PARAM_EXPLORER` | Dynamic `SafeAxes` / `SafeVariable` sweep or `data_morph_katex` operational calibration rail driven by live parameter change |
+| `KINETIC_TYPO_BEAT` | Full-bleed `act_stinger_v2` (`bezel=False`, `zone=FULL_BLEED`) or sparse word-locked kinetic statement (`<= 12` words, `hide_header()`) |
+| `THREE_D_ORBIT` | Co-equal WebScene `world_3d_orbit.html` (WebGL2 opaque 720p AA canvas + crisp 1080p DOM pins) |
+| `SPLIT_STAGE_COMPARE` | Side-by-side comparison (`LEFT_ZONE` vs `RIGHT_ZONE`) — **strictly rationed to `<= 20%` of beats/scene and NEVER consecutive (`L14`)!** |
+
+- **`TransitionIn` (`7` values):** `carry_morph` (`>= 40%` intra-scene share, non-empty `carry_objects[]` referencing beat `i-1`!), `spatial_pan`, `dolly_through`, `match_cut`, `rack_handoff`, `beat_cut`, `fade_clear` (**capped `<= 20%`**, zero consecutive `fade_clear`; `L13`).
+- **`CameraMove` (`7` values):** `static` (required for `4–6s` calm reading stillness on math derivations — **NEVER** run `start_micro_drift()` during math, `CTL018`!), `micro_drift` (dioramas ONLY), `dolly_push`, `dolly_pull`, `lateral_pan`, `parallax_push`, `orbit_3d`.
+- **`HudHeaderMode`:** `shown` (HUD-pinned via `pin_to_hud`, `CTL019`), `auto_hide`, `hidden` (`hide_header()` on full-bleed cinema shots).
+- **Anti-Slide-Deck & Visual Cadence Discipline (`L09`, `L12`–`L15`):**
+  - Keep `manim_card` runtime `<= 40%` (`> 55%` error) and `<= 2` consecutive card scenes; cap every `html_card` at `<= 75` rendered words (`> 100w` error; muted `spec.source_citation` excluded) and enforce two-tier speech-vs-card overlap (`<= 45%` dense `> 65w` / `<= 65%` slim `<= 65w`).
+  - Open with native Manim motion or full-bleed `act_stinger_v2` from `0:00`.
+  - Cap single-asset static freeze at **`<= 20.0s`** (`L12b`), require `>= 3` distinct `shot_type`s and `>= 2` non-`static` `camera_move`s on `>= 4`-beat scenes (`L12`), cap `<= 2` boxed containers per beat (`L14`), and introduce every first-seen `eq_id` via `CONCRETE_TO_SYMBOL_MORPH` / `LIVE_PARAM_EXPLORER` or immediately after a concrete beat sharing `carry_objects[]` (`L15`; algebraic rewrites & Act 7 recaps exempt).
 
 ---
 
@@ -140,7 +155,7 @@ Map `ChapterKnowledge.domain` to primary visual metaphors and `VisualModality` (
 
 Every beat carries **triple-track text** (`spoken_text`, `caption_text`, `display_latex`):
 
-1. **Visual Deixis (`±0.25s` lock):** Pair deictic words (*"this numerator"*, *"that red loop"*) with explicit `<anchor id="..."/>` cues matched 1:1 to `visual_events[].trigger = "anchor:<id>"`.
+1. **Visual Deixis (`±0.25s` lock):** Pair deictic words (*"this numerator"*, *"that red loop"*) with explicit `<anchor id="..."/>` cues matched 1:1 to `visual_events[].trigger = "anchor:<id>"`, or lock sub-beat impacts directly to ASR `words[]` via `word_cues[]` (`AudioTimeline.wait_until_word()` / `ctl.wordTime()`).
 2. **MANDATORY Formula -> Plain-Intuition Double-Read (Always On):** **EVERY formula introduced in a lecture MUST be read twice.**
    - *Pass 1 — Crisp Spoken Symbols:* Read the structure in clean, natural spoken English (e.g., *"kappa equals P sub oh minus P sub e, divided by one minus P sub e"* — never *"backslash frac open paren P underscore o..."*).
    - *Pass 2 — Immediate Part-by-Part Plain-English Translation:* Immediately translate the **numerator**, the **denominator**, and the **whole ratio/relationship** into plain everyday intuition so viewers internalize *what it means* without memorizing symbols (e.g., *"the top is the agreement you actually earned above blind chance; the bottom is all the headroom still available above chance; so the whole ratio is simply what fraction of the possible gain above luck your team captured"*). Pair this second pass with visual braces/highlights (`SafeBraceLabel` + color-locked `Formula`).
@@ -168,15 +183,16 @@ Every beat carries **triple-track text** (`spoken_text`, `caption_text`, `displa
 
 ---
 
-## 5. Canonical `_C` Palette, Obsidian Surfaces, Post-Production & Frame Geometry
+## 5. Single-Source `_C` / `ctl_tokens.json` Palette, Obsidian Surfaces, Post-Production & Frame Geometry
 
-Lock symbol-to-color bindings globally across chapters in `../book_memory.json` (`global_symbol_color_ledger`). Use at most **4 active semantic hues per frame** (`active_palette_keys <= 4`):
+Lock symbol-to-color bindings globally across chapters in `../book_memory.json` (`global_symbol_color_ledger`). All hex values below are verified 1:1 across `skills/chapter-to-lecture/assets/ctl_tokens.json`, `lecture_kit._C`, `schemas.CANONICAL_3B1B_PALETTE`, and WebScene `https://ctl.local/tokens.css`. Use at most **4 active semantic hues per frame** (`active_palette_keys <= 4`):
 
-| Token (`_C.*`) | Hex | Canonical Role |
+| Token (`_C.*` / `ctl_tokens.json`) | Hex | Canonical Role |
 |---|---|---|
-| `BLACK` / `CANVAS_BG` | `#000000` / obsidian mood canvas | Pure black fallback or pre-baked `1920×1080` obsidian mood backdrop (`obsidian_{curiosity,build,derivation,resolution}.png`: `#0B111C -> #030509` radial vignette + 3.5% dot matrix via `CTL_AMBIENT_CANVAS=1`) |
-| `DARK_INK` | `#010101` | **Mandatory** dark text ink inside bright `Typst` / `Formula` pills (prevents `Typst.init_colors()` white-flip bug) |
-| `CARD_BG` | `#0D1117` | Primary dark-glass HTML/D2/`GlassCard` surface |
+| `BLACK` / `CANVAS_BG` / `obsidian_void` | `#000000` / `#06090F` | Pure black fallback or pre-baked `1920×1080` obsidian mood backdrop (`#0B111C -> #030509` radial vignette + 3.5% dot matrix via `CTL_AMBIENT_CANVAS=1` or WebScene `_base_web_scene.html`) |
+| `SCRIM_BG` (`scrim_bg`) | `#05080E` | Built-in rack-focus scrim behind foreground HUD/formulas on `ParallaxDiorama` (`z=1.0`, `_ctl_plane="scrim"`) |
+| `DARK_INK` (`dark_ink`) | `#010101` | **Mandatory** dark text ink inside bright `Typst` / `Formula` pills (prevents `Typst.init_colors()` white-flip bug) |
+| `CARD_BG` (`card_bg`) | `#0D1117` | Primary dark-glass HTML/D2/`GlassCard` surface (`card_bg_top #131924`, `card_bg_bottom #0B0F17`) |
 | `CARD_BG_ELEVATED` | `#161B22` | Elevated sub-panel / pill surface |
 | `CARD_BORDER` | `#30363D` | Subtle structural dark-glass card border stroke (pair with one semantic accent edge) |
 | `BLUE` | `#58C4DD` | Primary concept / input / baseline |
@@ -185,14 +201,15 @@ Lock symbol-to-color bindings globally across chapters in `../book_memory.json` 
 | `GREEN` | `#83C167` | Pass / agreement / positive gain / verified state |
 | `RED` | `#FC6255` | Fail / contradiction / error / loop-back hazard |
 | `ORANGE` | `#FF862F` | Caution / skew / threshold warning |
+| `GOLD` | `#F0AC5F` | Warm secondary highlight / calibration accent |
 | `PURPLE` | `#9A72AC` | Meta-layer / abstraction / judge / synthesis |
-| `WHITE` | `#FFFFFF` | Primary typography & crisp equations |
-| `GREY_B` | `#BBBBBB` | Secondary labels / axes / muted metadata |
+| `PINK` | `#D147BD` | Rare auxiliary contrast accent |
+| `WHITE` / `TEXT_PRIMARY` | `#FFFFFF` / `#F0F6FC` | Primary Manim equations (`WHITE`) / crisp Web UI body text (`TEXT_PRIMARY`) |
+| `GREY_B` / `TEXT_MUTED` | `#BBBBBB` / `#9BA3B0` | Secondary Manim labels/axes (`GREY_B`) / muted Web captions (`TEXT_MUTED`) |
 | `GREY_D` | `#444444` | Dividers / dimmed context / subtle guides |
 
+- **Typography hygiene (`CTL020` / `WCTL006`):** Never leak raw ASCII `<=`, `>=`, `!=`, `->`, `<-`, `<->`, `=>` inside rendered display text (outside `MonoText`/`<code>`/`<pre>`/`Formula`) — always use clean Unicode `≤`, `≥`, `≠`, `→`, `←`, `↔`, `⇒` (`font="Inter"` or `Formula` / KaTeX).
 - **Matplotlib dark charts (`mpl_chart`):** Use `cmap="ctl_dark_viridis"` (calibrated to dark-obsidian surfaces) and `masked_hatch: true` for clean masked/N/A cells on `3b1b_dark.mplstyle`.
-- **Single-pass Step 4 post-production (`render_scene.py`):** Applies `eq=saturation` (default `1.30`) -> opt-in `final`-only **planar-RGB (`gbrp`) soft optical bloom** (zero YUV purple black-floor shift!) -> `video_overlays.json` compositing at untouched `1.00×` saturation -> **obsidian `#030509` edge dip fades** (`scene_edge_fade_s = 0.30s` default) -> canonical `bt709` H.264 normalization.
-- **Harmonic D-minor micro-SFX & Pause & Ponder chime (`assemble.py`):** Eight bundled D-minor studio cues (`assets/sfx/*.wav`) + **D5 + A5** open-fifth Pause & Ponder chime pre-mixed in NumPy before `-14 LUFS` mastering (`<= 12 cues/min`, `450 ms` refractory spacing, `--no-sfx` override).
-- **Safe frame:** `x ∈ [-6.60, 6.60]`, `y ∈ [-2.85, 3.55]` (`SAFE_FRAME`).
-- **Caption safe band:** `y ∈ [-4.00, -2.90]` (`BOTTOM_CAPTION_SAFE`, bottom 14%) — strictly `RESERVED_EMPTY`.
-- **Legibility floor:** `>= 26pt` equivalent at 1080p (`fit_in_zone` min glyph height `0.22` Manim units).
+- **Single-pass Step 4 post-production (`render_scene.py`):** ManimCE runs `eq=saturation` (`1.30`) -> opt-in `final`-only planar-RGB (`gbrp`) soft optical bloom -> `video_overlays.json` compositing at `1.00×` (mask-free pass-through for `FULL_BLEED` `bezel=False`) -> `#030509` edge dip fades (`0.30s`). `WebScene` runs Step 4 at **`saturation=1.00`** (exact `ctl_tokens.json` hex parity) + `#030509` edge dip fades -> canonical `bt709` H.264 stream parity (`used_stream_copy=True`).
+- **Harmonic D-minor micro-SFX & YouTube Publish Pack (`assemble.py`):** Eight bundled D-minor studio cues (`assets/sfx/*.wav`, supporting `align="apex"` impact offsets) + **D5 + A5** Pause & Ponder chime pre-mixed in NumPy before `-14 LUFS` mastering (`<= 12 cues/min`, `450 ms` refractory). `assemble.py` also writes **`05_output/youtube_publish_pack.md`** — the canonical home for verified `00:00` YouTube description chapters, source book/author attribution, and a pinned Pause-&-Ponder comment draft.
+- **Safe frame & caption band:** Manim `SAFE_FRAME` `x ∈ [-6.60, 6.60], y ∈ [-2.85, 3.55]` (`BOTTOM_CAPTION_SAFE` `y ∈ [-4.00, -2.90]` empty); WebScene `safe_frame {x: 69, y: 61, w: 1782, h: 864}` (`caption_safe_y_px: 925` at 1080p); legibility floor `>= 26pt` Manim (`0.22` units) / `>= 24px` body & `>= 17px` mono WebScene.
