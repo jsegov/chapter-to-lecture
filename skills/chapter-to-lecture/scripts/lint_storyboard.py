@@ -394,6 +394,7 @@ class LintMetrics(StrictModel):
     max_consecutive_card_scenes: int = 0
     max_html_card_words: int = 0
     cadence_warning_count: int = 0
+    deixis_warning_count: int = 0
     v5_motion_mode: bool = False
     computed_truth_runtime_ratio: float = 0.0
 
@@ -2930,6 +2931,463 @@ def _check_l16_computed_truth_and_media_guards(
     return demo_ratio
 
 
+# ---------------------------------------------------------------------------
+# V5 Phase 3 Rule L17: Concept-Named Deixis Accessibility Guard (WARNING-only)
+# ---------------------------------------------------------------------------
+
+_L17_COLORS_PAT = (
+    r"red|blue|green|yellow|orange|purple|pink|teal|cyan|emerald|amber|coral|gold|white|gray|grey"
+)
+_L17_SHAPES_PAT = (
+    r"box(?:es)?|squares?|rectangles?|bars?|lines?|circles?|dots?|arrows?|blocks?|cards?|panels?|"
+    r"shapes?|regions?|areas?|corners?|cells?|columns?|rows?|curves?|slices?|wedges?|rings?|"
+    r"triangles?|blobs?|badges?|pills?|tiles?"
+)
+_L17_SPATIAL_ADJ_PAT = (
+    r"left|right|top|bottom|upper|lower|middle|center|centre|small|large|big|tiny|tall|short|"
+    r"first|second|next|other|bright|dark|light|thin|thick"
+)
+
+_L17_DEIXIS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Bare color + generic shape pointer (e.g. "the red box", "this yellow square", "the green bar")
+    re.compile(
+        rf"\b(?:the|this|that|these|those|a|an)\s+"
+        rf"(?:(?:{_L17_SPATIAL_ADJ_PAT})\s+)?(?:{_L17_COLORS_PAT})\s+"
+        rf"(?:(?:{_L17_SPATIAL_ADJ_PAT})\s+)?(?:{_L17_SHAPES_PAT})\b"
+        rf"(?:\s+(?:on|at|to|in)\s+the\s+(?:(?:upper|lower|top|bottom)\s+)?(?:left|right|top|bottom))?",
+        re.IGNORECASE,
+    ),
+    # Demonstrative/article + generic shape + bare spatial locator (e.g. "the box on the left")
+    re.compile(
+        rf"\b(?:the|this|that|these|those)\s+(?:(?:{_L17_SPATIAL_ADJ_PAT})\s+)?"
+        rf"(?:{_L17_SHAPES_PAT})\s+(?:on|at|to|in)\s+the\s+"
+        rf"(?:(?:upper|lower|top|bottom)\s+)?(?:left|right|top|bottom)\b",
+        re.IGNORECASE,
+    ),
+    # Explicit bare spatial deixis cues (e.g. "over on the right", "look over there", "look on the left")
+    re.compile(
+        r"\b(?:over\s+on\s+the\s+(?:left|right|top|bottom)|"
+        r"(?:look|see|watch|notice)\s+(?:over\s+)?(?:on|at|to)\s+the\s+"
+        r"(?:(?:upper|lower|top|bottom)\s+)?(?:left|right|top|bottom)|"
+        r"(?:look|see|watch|notice)\s+over\s+(?:here|there))\b",
+        re.IGNORECASE,
+    ),
+)
+
+_L17_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*")
+_L17_GENERIC_NON_CONCEPT_WORDS: frozenset[str] = _OVERLAP_STOPWORDS | frozenset(
+    {
+        "red",
+        "blue",
+        "green",
+        "yellow",
+        "orange",
+        "purple",
+        "pink",
+        "teal",
+        "cyan",
+        "emerald",
+        "amber",
+        "coral",
+        "gold",
+        "white",
+        "gray",
+        "grey",
+        "box",
+        "boxes",
+        "square",
+        "squares",
+        "rectangle",
+        "rectangles",
+        "bar",
+        "bars",
+        "line",
+        "lines",
+        "circle",
+        "circles",
+        "dot",
+        "dots",
+        "arrow",
+        "arrows",
+        "block",
+        "blocks",
+        "card",
+        "cards",
+        "panel",
+        "panels",
+        "shape",
+        "shapes",
+        "region",
+        "regions",
+        "area",
+        "areas",
+        "corner",
+        "corners",
+        "cell",
+        "cells",
+        "column",
+        "columns",
+        "row",
+        "rows",
+        "curve",
+        "curves",
+        "slice",
+        "slices",
+        "wedge",
+        "wedges",
+        "ring",
+        "rings",
+        "triangle",
+        "triangles",
+        "blob",
+        "blobs",
+        "badge",
+        "badges",
+        "pill",
+        "pills",
+        "tile",
+        "tiles",
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "upper",
+        "lower",
+        "middle",
+        "center",
+        "centre",
+        "small",
+        "large",
+        "big",
+        "tiny",
+        "tall",
+        "short",
+        "first",
+        "second",
+        "next",
+        "other",
+        "bright",
+        "dark",
+        "light",
+        "thin",
+        "thick",
+        "look",
+        "see",
+        "watch",
+        "notice",
+        "move",
+        "moves",
+        "drop",
+        "drops",
+        "grow",
+        "grows",
+        "climb",
+        "climbs",
+        "sit",
+        "sits",
+        "shift",
+        "shifts",
+        "screen",
+        "side",
+        "part",
+        "thing",
+        "things",
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right",
+        "upper-left",
+        "upper-right",
+        "lower-left",
+        "lower-right",
+        "left-hand",
+        "right-hand",
+        "on-screen",
+    }
+)
+
+_L17_DOMAIN_CONCEPT_NOUNS: frozenset[str] = frozenset(
+    {
+        "accuracy",
+        "activation",
+        "agreement",
+        "alignment",
+        "amplitude",
+        "annotator",
+        "annotators",
+        "attention",
+        "auc",
+        "axiom",
+        "baseline",
+        "benchmark",
+        "bias",
+        "booth",
+        "booths",
+        "bound",
+        "calibration",
+        "chance",
+        "classification",
+        "cluster",
+        "coefficient",
+        "collusion",
+        "confusion",
+        "consensus",
+        "constraint",
+        "correlation",
+        "cost",
+        "covariance",
+        "criteria",
+        "critic",
+        "denominator",
+        "derivative",
+        "diagonal",
+        "disagreement",
+        "distribution",
+        "drift",
+        "duplex",
+        "eigenvalue",
+        "eigenvector",
+        "embedding",
+        "entropy",
+        "equation",
+        "error",
+        "errors",
+        "eval",
+        "evals",
+        "evaluation",
+        "evaluator",
+        "evaluators",
+        "expected",
+        "f1",
+        "fail",
+        "failure",
+        "formula",
+        "fraction",
+        "frequency",
+        "function",
+        "gradient",
+        "harmonic",
+        "hypothesis",
+        "integral",
+        "judge",
+        "judges",
+        "kappa",
+        "latency",
+        "layer",
+        "lemma",
+        "likelihood",
+        "limit",
+        "logit",
+        "loss",
+        "lufs",
+        "mae",
+        "margin",
+        "marginal",
+        "marginals",
+        "matrix",
+        "metric",
+        "metrics",
+        "model",
+        "models",
+        "mse",
+        "negative",
+        "noise",
+        "numerator",
+        "observed",
+        "outlier",
+        "overlap",
+        "parameter",
+        "parameters",
+        "pass",
+        "percent",
+        "percentage",
+        "phase",
+        "pipeline",
+        "policy",
+        "population",
+        "positive",
+        "posterior",
+        "precision",
+        "prediction",
+        "prior",
+        "prism",
+        "probability",
+        "product",
+        "prompt",
+        "proof",
+        "proportion",
+        "quotient",
+        "rate",
+        "rater",
+        "raters",
+        "ratio",
+        "recall",
+        "regression",
+        "residual",
+        "reward",
+        "rmse",
+        "roc",
+        "rubric",
+        "sample",
+        "score",
+        "scores",
+        "sensitivity",
+        "series",
+        "signal",
+        "skew",
+        "snr",
+        "softmax",
+        "specificity",
+        "spectrum",
+        "statistic",
+        "summation",
+        "tail",
+        "theorem",
+        "threshold",
+        "throughput",
+        "token",
+        "tokens",
+        "trace",
+        "traces",
+        "truth",
+        "variance",
+        "vector",
+        "verdict",
+        "verdicts",
+        "verifier",
+        "weight",
+        "weights",
+    }
+)
+
+
+def _extract_l17_semantic_vocab(
+    storyboard: DirectorStoryboard,
+    knowledge: ChapterKnowledge | None,
+) -> set[str]:
+    """Collect domain concept tokens from symbol_palette, new_technical_terms & chapter_knowledge."""
+    vocab: set[str] = set(_L17_DOMAIN_CONCEPT_NOUNS)
+
+    def _add_phrase(phrase: str | None) -> None:
+        if not phrase:
+            return
+        for tok in _L17_TOKEN_RE.findall(phrase):
+            low = tok.lower()
+            if len(low) >= 3 and low not in _L17_GENERIC_NON_CONCEPT_WORDS:
+                vocab.add(low)
+                if "-" in low:
+                    for part in low.split("-"):
+                        if len(part) >= 3 and part not in _L17_GENERIC_NON_CONCEPT_WORDS:
+                            vocab.add(part)
+
+    for sym, entry in storyboard.symbol_palette.items():
+        _add_phrase(sym)
+        _add_phrase(entry.meaning)
+        _add_phrase(entry.spoken_as)
+    for term in storyboard.custom_vocabulary:
+        _add_phrase(term)
+    for k, v in storyboard.pronunciation_glossary.items():
+        _add_phrase(k)
+        _add_phrase(v)
+    for scene in storyboard.scenes:
+        for term in scene.new_technical_terms:
+            _add_phrase(term)
+    if knowledge is not None:
+        for node in knowledge.concept_dag.nodes:
+            _add_phrase(node.label)
+        for prereq in knowledge.implicit_prerequisites:
+            _add_phrase(prereq.name)
+
+    return vocab
+
+
+def _is_l17_compound_concept_modifier(token: str) -> bool:
+    """Return True for explicit hyphenated concept modifiers (e.g. ``Pass-Pass``, ``false-positive``)."""
+    if "-" not in token:
+        return False
+    low = token.lower()
+    if low in _L17_GENERIC_NON_CONCEPT_WORDS:
+        return False
+    parts = [p for p in low.split("-") if p]
+    if len(parts) < 2:
+        return False
+    return not all(p in _L17_GENERIC_NON_CONCEPT_WORDS for p in parts)
+
+
+def _check_l17_concept_named_deixis(
+    storyboard: DirectorStoryboard,
+    knowledge: ChapterKnowledge | None,
+    findings: list[LintFinding],
+) -> int:
+    """Enforce Phase 3 Rule L17 (WARNING-only): flag bare color/spatial deixis lacking concept names."""
+    semantic_vocab = _extract_l17_semantic_vocab(storyboard, knowledge)
+    warning_count = 0
+
+    for scene in storyboard.scenes:
+        for beat in scene.beats:
+            clean_spoken = strip_spoken_tags(beat.audio_track.spoken_text)
+            if not clean_spoken:
+                continue
+
+            token_spans = [
+                (m.start(), m.end(), m.group(0)) for m in _L17_TOKEN_RE.finditer(clean_spoken)
+            ]
+            if not token_spans:
+                continue
+
+            raw_matches: list[tuple[int, int, str]] = []
+            for pat in _L17_DEIXIS_PATTERNS:
+                for m in pat.finditer(clean_spoken):
+                    raw_matches.append((m.start(), m.end(), m.group(0)))
+
+            if not raw_matches:
+                continue
+
+            # Deduplicate overlapping/adjacent matches within the same clause
+            raw_matches.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+            merged: list[tuple[int, int, str]] = []
+            for start, end, text in raw_matches:
+                if merged and start <= merged[-1][1] + 2:
+                    prev_s, prev_e, _ = merged[-1]
+                    new_e = max(prev_e, end)
+                    merged[-1] = (prev_s, new_e, clean_spoken[prev_s:new_e])
+                else:
+                    merged.append((start, end, text))
+
+            for m_start, m_end, phrase in merged:
+                # Map match character span to word token index span
+                tok_indices = [
+                    idx
+                    for idx, (ts, te, _) in enumerate(token_spans)
+                    if te > m_start and ts < m_end
+                ]
+                if not tok_indices:
+                    continue
+                lo_idx = max(0, tok_indices[0] - 6)
+                hi_idx = min(len(token_spans), tok_indices[-1] + 7)
+                window_tokens = [token_spans[i][2] for i in range(lo_idx, hi_idx)]
+
+                has_semantic_anchor = any(
+                    (tok.lower() in semantic_vocab) or _is_l17_compound_concept_modifier(tok)
+                    for tok in window_tokens
+                )
+                if not has_semantic_anchor:
+                    warning_count += 1
+                    _add(
+                        findings,
+                        "L17",
+                        "WARNING",
+                        f"[L17] Bare visual deixis ({phrase!r}) without a semantic concept noun "
+                        "within ±6 words; name the underlying domain concept in the same clause "
+                        "(e.g. 'the emerald agreement bar' or 'that blue Pass-Pass corner') for "
+                        "audio-only and blind-viewer clarity.",
+                        scene_id=scene.scene_id,
+                        beat_id=beat.beat_id,
+                    )
+
+    return warning_count
+
+
 def lint_storyboard_data(
     raw_data: Any,
     *,
@@ -2937,7 +3395,7 @@ def lint_storyboard_data(
     strict: bool = False,
     strict_v5: bool = False,
 ) -> StoryboardLintReport:
-    """Run all 16 deterministic rules (`L01`-`L16`) over parsed storyboard JSON."""
+    """Run all 17 deterministic rules (`L01`-`L17`) over parsed storyboard JSON."""
     findings: list[LintFinding] = []
     knowledge, figure_policy, math_engine = _load_workspace_context(workspace, findings)
 
@@ -3003,6 +3461,11 @@ def lint_storyboard_data(
         findings,
         strict=strict,
     )
+    deixis_warning_count = _check_l17_concept_named_deixis(
+        storyboard,
+        knowledge,
+        findings,
+    )
 
     error_count = sum(1 for f in findings if f.severity == "ERROR")
     warning_count = sum(1 for f in findings if f.severity == "WARNING")
@@ -3032,6 +3495,7 @@ def lint_storyboard_data(
         max_consecutive_card_scenes=max_consecutive_card_scenes,
         max_html_card_words=max_html_card_words,
         cadence_warning_count=cadence_warning_count,
+        deixis_warning_count=deixis_warning_count,
         v5_motion_mode=is_v5,
         computed_truth_runtime_ratio=round(computed_truth_runtime_ratio, 4),
     )
@@ -3082,7 +3546,7 @@ def lint_workspace(
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lint_storyboard.py",
-        description="Stage 2 deterministic storyboard linter (rules L01-L16).",
+        description="Stage 2 deterministic storyboard linter (rules L01-L17).",
     )
     parser.add_argument(
         "--workspace",

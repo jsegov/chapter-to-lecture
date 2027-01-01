@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+{% set w_px = width_px | default(1920) %}
+{% set h_px = height_px | default(1080) %}
+{% set accent = spec.accent_hex | default(spec.accent_color | default('#58C4DD')) %}
+{% set dur_s = spec.duration_s | default(15.0) %}
+{% set scale_x = w_px / 1920.0 %}
+{% set scale_y = h_px / 1080.0 %}
+<style>
+  {% if font_uris is defined %}
+  {% if "cmunrm.ttf" in font_uris %}
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunrm.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
+  {% endif %}
+  {% if "cmunbx.ttf" in font_uris %}
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunbx.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
+  {% endif %}
+  {% if "Inter-Regular.ttf" in font_uris %}
+  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Regular.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
+  {% endif %}
+  {% if "Inter-Medium.ttf" in font_uris %}
+  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Medium.ttf"] }}') format('truetype'); font-weight: 500; font-style: normal; }
+  {% endif %}
+  {% if "Inter-SemiBold.ttf" in font_uris %}
+  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-SemiBold.ttf"] }}') format('truetype'); font-weight: 600; font-style: normal; }
+  {% endif %}
+  {% if "Inter-Bold.ttf" in font_uris %}
+  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Bold.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
+  {% endif %}
+  {% endif %}
+
+  :root {
+    --obsidian-void: #06090F;
+    --obsidian-center: #0B111C;
+    --obsidian-edge: #030509;
+    --text-primary: #F0F6FC;
+    --text-muted: #9BA3B0;
+    --accent: {{ accent }};
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-serif: 'CMU Serif', Georgia, serif;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: {{ w_px }}px;
+    height: {{ h_px }}px;
+    overflow: hidden;
+    background: var(--obsidian-edge);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  #motion-root {
+    position: relative;
+    width: {{ w_px }}px;
+    height: {{ h_px }}px;
+    overflow: hidden;
+    background: var(--obsidian-edge);
+  }
+
+  /* Canonical 1920x1080 design stage scaled cleanly to final (1920x1080) or draft (854x480) */
+  #coda-stage {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1920px;
+    height: 1080px;
+    transform-origin: top left;
+    transform: scale({{ "%.6f" | format(scale_x) }}, {{ "%.6f" | format(scale_y) }});
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse 72% 66% at 50% 48%, var(--obsidian-center) 0%, var(--obsidian-void) 58%, var(--obsidian-edge) 100%);
+  }
+
+  .stage-dots {
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(rgba(165, 195, 225, 0.11) 1.2px, transparent 1.2px);
+    background-size: 48px 48px;
+    background-position: 24px 24px;
+    -webkit-mask-image: radial-gradient(ellipse 68% 58% at 52% 46%, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.0) 84%);
+    mask-image: radial-gradient(ellipse 68% 58% at 52% 46%, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.0) 84%);
+    pointer-events: none;
+  }
+
+  .ambient-glow {
+    position: absolute;
+    left: 980px;
+    top: 260px;
+    width: 820px;
+    height: 580px;
+    border-radius: 50%;
+    background: radial-gradient(ellipse at center, var(--accent) 0%, transparent 72%);
+    opacity: 0.08;
+    filter: blur(88px);
+    pointer-events: none;
+  }
+
+  /* Quiet domain-level header strictly bounded inside x: 96..820, y: 96..250 */
+  .coda-header {
+    position: absolute;
+    left: 96px;
+    top: 96px;
+    width: 724px;
+    max-height: 154px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    opacity: 0;
+    transform: translateY(14px);
+  }
+
+  .coda-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--font-sans);
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--accent);
+    line-height: 1.2;
+  }
+
+  .coda-kicker-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 12px var(--accent);
+    flex-shrink: 0;
+  }
+
+  .coda-title {
+    font-family: var(--font-serif);
+    font-size: 40px;
+    font-weight: 700;
+    line-height: 1.16;
+    color: var(--text-primary);
+    letter-spacing: -0.01em;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .coda-accent-rule {
+    width: 180px;
+    height: 2px;
+    background: linear-gradient(90deg, var(--accent) 0%, transparent 100%);
+    transform-origin: left center;
+    transform: scaleX(0);
+    opacity: 0.85;
+  }
+
+  /* Reserved unobstructed YouTube Studio clear docks (transparent structural geometry markers) */
+  .yt-clear-dock-video {
+    position: absolute;
+    left: 112px;
+    top: 390px;
+    width: 640px;
+    height: 360px;
+    pointer-events: none;
+    background: transparent;
+    border: none;
+  }
+
+  .yt-clear-dock-subscribe {
+    position: absolute;
+    left: 1312px;
+    top: 422px;
+    width: 296px;
+    height: 296px;
+    border-radius: 50%;
+    pointer-events: none;
+    background: transparent;
+    border: none;
+  }
+
+  /* Bottom player scrub bar clearance reference band (y: 940..1080) — 100% empty */
+  .yt-bottom-player-bar-zone {
+    position: absolute;
+    left: 0;
+    top: 940px;
+    width: 1920px;
+    height: 140px;
+    pointer-events: none;
+    background: transparent;
+  }
+
+  .exit-curtain {
+    position: absolute;
+    inset: 0;
+    background: var(--obsidian-edge);
+    opacity: 0;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <div id="motion-root">
+    <div id="coda-stage">
+      <div class="stage-dots"></div>
+      <div class="ambient-glow" id="ambient-glow"></div>
+
+      <header class="coda-header" id="coda-header" data-anchor="endscreen_header">
+        <div class="coda-kicker">
+          <span class="coda-kicker-dot"></span>
+          <span>{{ spec.domain_kicker | default('VISUAL LECTURE') }}</span>
+        </div>
+        <h1 class="coda-title">{{ spec.title | default('Visual Concept Explainer') }}</h1>
+        <div class="coda-accent-rule" id="coda-accent-rule"></div>
+      </header>
+
+      <!-- Reserved unobstructed YouTube End-Screen Video/Playlist Card Clear Dock (x:112..752, y:390..750; clear margin to 862x485) -->
+      <div
+        class="yt-clear-dock-video"
+        id="yt-dock-video"
+        data-anchor="endscreen_video_dock"
+        data-clear-dock="video"
+        data-max-card-size="862x485"
+      ></div>
+
+      <!-- Reserved unobstructed Circular Subscribe Clear Dock (x:1312..1608, y:422..718; >=120px above y:940..1080 player bar) -->
+      <div
+        class="yt-clear-dock-subscribe"
+        id="yt-dock-subscribe"
+        data-anchor="endscreen_subscribe_dock"
+        data-clear-dock="subscribe"
+      ></div>
+
+      <div
+        class="yt-bottom-player-bar-zone"
+        id="yt-bottom-bar"
+        data-anchor="endscreen_bottom_bar"
+      ></div>
+
+      <div class="exit-curtain" id="exit-curtain"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const DURATION = Math.max(10.0, Math.min(20.0, Number({{ dur_s | tojson }}) || 15.0));
+      const headerEl = document.getElementById('coda-header');
+      const ruleEl = document.getElementById('coda-accent-rule');
+      const glowEl = document.getElementById('ambient-glow');
+      const exitCurtain = document.getElementById('exit-curtain');
+
+      function clamp(x, lo, hi) {
+        return x < lo ? lo : x > hi ? hi : x;
+      }
+
+      function progress(t, start, end) {
+        if (end <= start) return t >= end ? 1 : 0;
+        return clamp((t - start) / (end - start), 0, 1);
+      }
+
+      function easeOutCubic(x) {
+        return 1 - Math.pow(1 - x, 3);
+      }
+
+      function easeInCubic(x) {
+        return x * x * x;
+      }
+
+      window.__ctlSetTime = function (tSeconds) {
+        const t = clamp(Number(tSeconds) || 0, 0, DURATION);
+
+        const pIn = easeOutCubic(progress(t, 0.0, 1.1));
+        const pRule = easeOutCubic(progress(t, 0.25, 1.35));
+        const pExit = easeInCubic(progress(t, Math.max(0.0, DURATION - 2.0), DURATION));
+
+        headerEl.style.opacity = String((pIn * (1.0 - pExit)).toFixed(4));
+        headerEl.style.transform = `translateY(${((1.0 - pIn) * 14.0).toFixed(2)}px)`;
+        ruleEl.style.transform = `scaleX(${pRule.toFixed(4)})`;
+
+        // Subtle atmospheric breathe well below contrast ceiling
+        const breathe = 0.075 + 0.035 * Math.sin((t / DURATION) * Math.PI * 2.0);
+        glowEl.style.opacity = String((breathe * (1.0 - pExit)).toFixed(4));
+
+        exitCurtain.style.opacity = String(pExit.toFixed(4));
+      };
+
+      window.__ctlSetTime(0);
+    })();
+  </script>
+</body>
+</html>

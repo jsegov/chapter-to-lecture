@@ -136,7 +136,7 @@ OPTIONAL_V4_FFMPEG_FILTERS: tuple[str, ...] = (
     "highpass",
     "equalizer",
 )
-OPTIONAL_V5_FFMPEG_FILTERS: tuple[str, ...] = ("lut3d",)
+OPTIONAL_V5_FFMPEG_FILTERS: tuple[str, ...] = ("lut3d", "atempo")
 
 EXPECTED_MANIM_VERSION = "0.22.1"
 MIN_D2_VERSION = (0, 12, 1)
@@ -422,13 +422,13 @@ def check_v4_postprod_filters(*, system: str) -> CheckResult:
 
 
 def check_v5_postprod_filters(*, system: str) -> CheckResult:
-    """Advisory (non-blocking) check for optional V5 Phase 2 FFmpeg filters (``lut3d``)."""
+    """Advisory (non-blocking) check for optional V5 FFmpeg filters (``lut3d``, ``atempo``)."""
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
         return CheckResult(
             id="v5_postprod_filters",
             status="warn",
-            detail="ffmpeg not found; unable to verify optional V5 3D LUT filter (lut3d)",
+            detail="ffmpeg not found; unable to verify optional V5 filters (lut3d, atempo)",
             remediation=_ffmpeg_remediation(system),
         )
 
@@ -437,7 +437,7 @@ def check_v5_postprod_filters(*, system: str) -> CheckResult:
         return CheckResult(
             id="v5_postprod_filters",
             status="warn",
-            detail="Failed to query ffmpeg filters for optional V5 3D LUT support (lut3d)",
+            detail="Failed to query ffmpeg filters for optional V5 support (lut3d, atempo)",
             remediation=_ffmpeg_remediation(system),
         )
 
@@ -448,14 +448,16 @@ def check_v5_postprod_filters(*, system: str) -> CheckResult:
         if not re.search(rf"\b{re.escape(flt)}\b", flt_out)
     ]
     if missing_v5:
+        notes: list[str] = []
+        if "lut3d" in missing_v5:
+            notes.append("Step-4 book_unifier.cube will fall back cleanly to lutrgb")
+        if "atempo" in missing_v5:
+            notes.append("MLA isochronic dubbing time-stretch in dub_lecture.py will be limited")
+        note_str = f" ({'; '.join(notes)})" if notes else ""
         return CheckResult(
             id="v5_postprod_filters",
             status="warn",
-            detail=(
-                "Optional V5 FFmpeg 3D LUT filter unavailable "
-                "(Step-4 book_unifier.cube will fall back cleanly to lutrgb): "
-                f"{', '.join(missing_v5)}"
-            ),
+            detail=f"Optional V5 FFmpeg filter(s) unavailable{note_str}: {', '.join(missing_v5)}",
             remediation=_ffmpeg_remediation(system),
         )
 

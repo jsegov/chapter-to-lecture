@@ -2844,15 +2844,54 @@ def align_clean_words_to_asr(
     return result
 
 
+_CJK_NOSPACE_LANGS: frozenset[str] = frozenset({"ja", "zh", "yue"})
+_CJK_CAPTION_TOKEN_RE = re.compile(r"[A-Za-z0-9_α-ωΑ-Ω][A-Za-z0-9_'’._%+\-α-ωΑ-Ω]*|[^\s]")
+
+
+def _is_cjk_nospace_char(ch: str) -> bool:
+    cp = ord(ch)
+    return (0x3040 <= cp <= 0x30FF) or (0x4E00 <= cp <= 0x9FFF) or (0x3400 <= cp <= 0x4DBF)
+
+
+def _is_cjk_nospace_locale(locale: str | None, text: str = "") -> bool:
+    """Return True for no-space CJK locales (ja/zh/yue) or >=35% CJK text when locale unset."""
+    if locale and locale.strip():
+        primary = locale.strip().replace("_", "-").split("-", 1)[0].lower()
+        return primary in _CJK_NOSPACE_LANGS
+    non_ws = [ch for ch in text if not ch.isspace()]
+    if not non_ws:
+        return False
+    cjk_count = sum(1 for ch in non_ws if _is_cjk_nospace_char(ch))
+    return (cjk_count / float(len(non_ws))) >= 0.35
+
+
+def _tokenize_caption_text_for_locale(caption_text: str, locale: str | None = "en-US") -> list[str]:
+    """Tokenize ``caption_text`` using legacy ``.split()`` for Latin/Korean and char-tokens for CJK."""
+    if not _is_cjk_nospace_locale(locale, caption_text):
+        return [tok for tok in caption_text.split() if tok]
+    tokens: list[str] = []
+    for match in _CJK_CAPTION_TOKEN_RE.finditer(caption_text):
+        tok = match.group(0).strip()
+        if tok:
+            tokens.append(tok)
+    return tokens
+
+
 def align_caption_words_to_beat(
     caption_text: str,
     beat_words: list[schemas.WordTiming],
     speech_start_s: float,
     speech_end_s: float,
     pronunciation_glossary: dict[str, str],
+    locale: str = "en-US",
 ) -> list[schemas.CaptionWordTiming]:
     """Align clean ``caption_text`` tokens to scene-relative beat word timestamps."""
-    cap_tokens = [tok for tok in caption_text.split() if tok]
+    is_cjk = _is_cjk_nospace_locale(locale, caption_text)
+    cap_tokens = (
+        _tokenize_caption_text_for_locale(caption_text, locale=locale)
+        if is_cjk
+        else [tok for tok in caption_text.split() if tok]
+    )
     if not cap_tokens:
         return []
     if not beat_words:
@@ -2879,7 +2918,14 @@ def align_caption_words_to_beat(
     spk_norm: list[str] = []
     spk_times: list[tuple[float, float]] = []
     for bw in beat_words:
-        parts = normalize_token_to_words(bw.word, aliases) or [bw.word.lower()]
+        norm_parts = normalize_token_to_words(bw.word, aliases)
+        if norm_parts:
+            parts = norm_parts
+        elif is_cjk:
+            cjk_parts = _tokenize_caption_text_for_locale(bw.word, locale=locale)
+            parts = [p.lower() for p in cjk_parts] if cjk_parts else [bw.word.lower()]
+        else:
+            parts = [bw.word.lower()]
         step = (bw.end_s - bw.start_s) / float(len(parts))
         for k, p in enumerate(parts):
             spk_norm.append(p)

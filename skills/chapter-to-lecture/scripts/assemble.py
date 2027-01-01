@@ -41,6 +41,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import wave
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -68,10 +69,60 @@ MASTER_CHANNELS = 2
 MINOR_OVERRUN_TOTAL_S = 2.0
 MINOR_OVERRUN_BEAT_S = 1.5
 CAPTION_MAX_LINE_LEN = 42
+CAPTION_CJK_MAX_LINE_LEN = 20
+CAPTION_KO_MAX_LINE_LEN = 24
 CAPTION_MAX_LINES = 2
 CAPTION_GAP_SPLIT_S = 0.70
 CAPTION_MAX_DURATION_S = 5.0
 CAPTION_MIN_DURATION_S = 0.80
+CAPTION_LATIN_CLAUSE_PUNCT = ".?!;:,—"
+CAPTION_CJK_CLAUSE_PUNCT = "。？！、；：…—.?!;:,—"
+CAPTION_CJK_KINSOKU_LINE_START = "。、？！）」』】・"
+
+# Opt-in --youtube-endscreen coda geometry & stream-parity constants (matches render_scene.QUALITY_PROFILES)
+ENDSCREEN_MIN_DURATION_S = 10.0
+ENDSCREEN_MAX_DURATION_S = 20.0
+ENDSCREEN_DEFAULT_DURATION_S = 15.0
+ENDSCREEN_MUSIC_SWELL_DB = 2.0
+ENDSCREEN_MUSIC_FADE_OUT_S = 2.5
+ENDSCREEN_CROSSFADE_S = 2.5
+ENDSCREEN_SAFE_DOCKS_1080P: dict[str, Any] = {
+    "header": {"x0": 96, "y0": 96, "x1": 820, "y1": 250},
+    "video_card_dock": {"x0": 112, "y0": 390, "x1": 752, "y1": 750, "width": 640, "height": 360},
+    "video_card_margin_max": {"width": 862, "height": 485},
+    "subscribe_dock": {
+        "x0": 1312,
+        "y0": 422,
+        "x1": 1608,
+        "y1": 718,
+        "cx": 1460,
+        "cy": 570,
+        "diameter": 296,
+    },
+    "bottom_player_bar": {"y0": 940, "y1": 1080},
+}
+_ENDSCREEN_QUALITY_PROFILES: dict[str, dict[str, Any]] = {
+    "draft": {
+        "width": 854,
+        "height": 480,
+        "fps": 15,
+        "ffmpeg_crf": 23,
+        "ffmpeg_preset": "veryfast",
+        "level": "3.1",
+        "gop": 30,
+        "timescale": 15000,
+    },
+    "final": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "ffmpeg_crf": 18,
+        "ffmpeg_preset": "medium",
+        "level": "4.1",
+        "gop": 60,
+        "timescale": 30000,
+    },
+}
 
 # V4 Tier 1 D-minor micro-SFX bus safety limits & per-cue mix calibration
 SFX_REFRACTORY_MS = 450
@@ -1572,10 +1623,17 @@ def mix_pre_master(
     music_bed_path: Path | None,
     enable_ponder_chime: bool,
     sfx_bus_path: Path | None = None,
+    output_path: Path | None = None,
+    total_samples_override: int | None = None,
 ) -> Path:
     """Run Stage 2 conditioning, optional music ducking, SFX bus, and optional ponder chime."""
-    pre_master_path = workspace / "03_audio" / "pre_master_48k.wav"
-    total_samples = timeline.total_samples
+    pre_master_path = output_path or (workspace / "03_audio" / "pre_master_48k.wav")
+    pre_master_path.parent.mkdir(parents=True, exist_ok=True)
+    total_samples = (
+        int(total_samples_override)
+        if total_samples_override is not None
+        else timeline.total_samples
+    )
     has_music = music_bed_path is not None and music_bed_path.is_file()
     has_sfx = sfx_bus_path is not None and sfx_bus_path.is_file()
     # When sfx_bus_path is supplied, Pause & Ponder chimes are already mixed via chime_ponder.wav
@@ -1599,8 +1657,13 @@ def mix_pre_master(
         next_input_idx += 1
 
     filter_parts: list[str] = []
+    voice_pad = (
+        f"apad=whole_len={total_samples},atrim=end_sample={total_samples},"
+        if total_samples > timeline.total_samples
+        else ""
+    )
     voice_chain = (
-        "[0:a]highpass=f=80:poles=2,"
+        f"[0:a]{voice_pad}highpass=f=80:poles=2,"
         "acompressor=threshold=-20dB:ratio=2.5:attack=10:release=120:knee=4:makeup=1.5dB"
     )
 
@@ -1825,61 +1888,280 @@ def run_two_pass_loudnorm(
 # Stage 4: Clean Captions (`.srt` & `.vtt`) & `FFMETADATA1` Chapters
 # ---------------------------------------------------------------------------
 
+_CJK_NOSPACE_LANGS: frozenset[str] = frozenset({"ja", "zh", "yue"})
+_CJK_CAPTION_TOKEN_RE = re.compile(r"[A-Za-z0-9_α-ωΑ-Ω][A-Za-z0-9_'’._%+\-α-ωΑ-Ω]*|[^\s]")
 
-def _break_oversize_token(token: str, max_len: int) -> list[str]:
-    if len(token) <= max_len:
+
+@dataclass(frozen=True)
+class CaptionLocaleProfile:
+    """Locale-specific caption joining, line-length, punctuation & kinsoku wrapping profile."""
+
+    locale: str
+    join_mode: Literal["space", "cjk_smart"]
+    max_line_len: int
+    max_lines: int = CAPTION_MAX_LINES
+    clause_punct: str = CAPTION_LATIN_CLAUSE_PUNCT
+    kinsoku_line_start: str = ""
+    display_width_mode: Literal["chars", "cjk_units"] = "chars"
+
+
+def _is_cjk_nospace_char(ch: str) -> bool:
+    cp = ord(ch)
+    return (0x3040 <= cp <= 0x30FF) or (0x4E00 <= cp <= 0x9FFF) or (0x3400 <= cp <= 0x4DBF)
+
+
+def _is_fullwidth_display_char(ch: str) -> bool:
+    cp = ord(ch)
+    if (
+        0x3000 <= cp <= 0x30FF
+        or 0x3400 <= cp <= 0x4DBF
+        or 0x4E00 <= cp <= 0x9FFF
+        or 0xAC00 <= cp <= 0xD7AF
+        or 0xF900 <= cp <= 0xFAFF
+        or 0xFF01 <= cp <= 0xFF60
+        or 0xFFE0 <= cp <= 0xFFE6
+    ):
+        return True
+    return unicodedata.east_asian_width(ch) in ("W", "F")
+
+
+def _is_latin_or_math_word_char(ch: str) -> bool:
+    return ch.isalnum() and not _is_fullwidth_display_char(ch)
+
+
+def _needs_cjk_smart_space(prev_tok: str, curr_tok: str) -> bool:
+    """Insert a single ASCII space ONLY between adjacent Latin/ASCII/math word tokens."""
+    if not prev_tok or not curr_tok:
+        return False
+    prev_ch = prev_tok[-1]
+    curr_ch = curr_tok[0]
+    if _is_latin_or_math_word_char(prev_ch) and _is_latin_or_math_word_char(curr_ch):
+        return True
+    return bool(
+        prev_ch in "%,;:?!"
+        and prev_tok[0].isascii()
+        and curr_ch.isalpha()
+        and _is_latin_or_math_word_char(curr_ch)
+    )
+
+
+def resolve_caption_locale_profile(
+    locale: str | None,
+    sample_tokens: Sequence[str] = (),
+) -> CaptionLocaleProfile:
+    """Resolve deterministic caption wrapping profile for Latin/English, CJK, or Korean."""
+    if locale and locale.strip():
+        clean_loc = locale.strip()
+        primary = clean_loc.replace("_", "-").split("-", 1)[0].lower()
+        if primary in _CJK_NOSPACE_LANGS:
+            return CaptionLocaleProfile(
+                locale=clean_loc,
+                join_mode="cjk_smart",
+                max_line_len=CAPTION_CJK_MAX_LINE_LEN,
+                max_lines=CAPTION_MAX_LINES,
+                clause_punct=CAPTION_CJK_CLAUSE_PUNCT,
+                kinsoku_line_start=CAPTION_CJK_KINSOKU_LINE_START,
+                display_width_mode="cjk_units",
+            )
+        if primary == "ko":
+            return CaptionLocaleProfile(
+                locale=clean_loc,
+                join_mode="space",
+                max_line_len=CAPTION_KO_MAX_LINE_LEN,
+                max_lines=CAPTION_MAX_LINES,
+                clause_punct=CAPTION_CJK_CLAUSE_PUNCT,
+                kinsoku_line_start="",
+                display_width_mode="cjk_units",
+            )
+        return CaptionLocaleProfile(
+            locale=clean_loc,
+            join_mode="space",
+            max_line_len=CAPTION_MAX_LINE_LEN,
+            max_lines=CAPTION_MAX_LINES,
+            clause_punct=CAPTION_LATIN_CLAUSE_PUNCT,
+            kinsoku_line_start="",
+            display_width_mode="chars",
+        )
+
+    # Auto-detect no-space CJK when locale is None and >=35% of non-ws chars are in CJK ranges
+    if sample_tokens:
+        non_ws = [ch for tok in sample_tokens for ch in tok if not ch.isspace()]
+        if non_ws:
+            cjk_count = sum(1 for ch in non_ws if _is_cjk_nospace_char(ch))
+            if (cjk_count / float(len(non_ws))) >= 0.35:
+                return CaptionLocaleProfile(
+                    locale="ja-JP",
+                    join_mode="cjk_smart",
+                    max_line_len=CAPTION_CJK_MAX_LINE_LEN,
+                    max_lines=CAPTION_MAX_LINES,
+                    clause_punct=CAPTION_CJK_CLAUSE_PUNCT,
+                    kinsoku_line_start=CAPTION_CJK_KINSOKU_LINE_START,
+                    display_width_mode="cjk_units",
+                )
+
+    return CaptionLocaleProfile(
+        locale="en-US",
+        join_mode="space",
+        max_line_len=CAPTION_MAX_LINE_LEN,
+        max_lines=CAPTION_MAX_LINES,
+        clause_punct=CAPTION_LATIN_CLAUSE_PUNCT,
+        kinsoku_line_start="",
+        display_width_mode="chars",
+    )
+
+
+def caption_display_width(text: str, profile: CaptionLocaleProfile) -> float:
+    """Measure line length in chars (Latin) or full-width display units (CJK=1.0, ASCII=0.5)."""
+    if profile.display_width_mode == "chars":
+        return float(len(text))
+    return sum(1.0 if _is_fullwidth_display_char(ch) else 0.5 for ch in text)
+
+
+def join_caption_tokens(tokens: Sequence[str], profile: CaptionLocaleProfile) -> str:
+    """Join caption tokens using space mode or CJK smart no-phantom-space mode."""
+    if not tokens:
+        return ""
+    if profile.join_mode == "space":
+        return " ".join(tokens)
+    parts: list[str] = [tokens[0]]
+    for tok in tokens[1:]:
+        if _needs_cjk_smart_space(parts[-1], tok):
+            parts.append(" ")
+        parts.append(tok)
+    return "".join(parts)
+
+
+def _tokenize_cjk_fallback_text(text: str) -> list[str]:
+    """Segment CJK text into char-level tokens while preserving intact ASCII/math runs."""
+    tokens: list[str] = []
+    for match in _CJK_CAPTION_TOKEN_RE.finditer(text):
+        tok = match.group(0).strip()
+        if tok:
+            tokens.append(tok)
+    return tokens
+
+
+def _break_oversize_token(
+    token: str,
+    max_len: int,
+    *,
+    profile: CaptionLocaleProfile | None = None,
+) -> list[str]:
+    if profile is None or profile.display_width_mode == "chars":
+        if len(token) <= max_len:
+            return [token]
+        return [token[i : i + max_len] for i in range(0, len(token), max_len)]
+    if caption_display_width(token, profile) <= max_len + 1e-9:
         return [token]
-    return [token[i : i + max_len] for i in range(0, len(token), max_len)]
+    pieces: list[str] = []
+    buf: list[str] = []
+    cur_w = 0.0
+    for ch in token:
+        w = 1.0 if _is_fullwidth_display_char(ch) else 0.5
+        if buf and cur_w + w > max_len + 1e-9:
+            pieces.append("".join(buf))
+            buf = [ch]
+            cur_w = w
+        else:
+            buf.append(ch)
+            cur_w += w
+    if buf:
+        pieces.append("".join(buf))
+    return pieces
 
 
 def wrap_caption_lines(
     words: list[str],
     *,
-    max_line_len: int = CAPTION_MAX_LINE_LEN,
+    max_line_len: int | None = None,
     max_lines: int = CAPTION_MAX_LINES,
+    locale: str | None = None,
 ) -> tuple[str, ...] | None:
-    """Wrap ``words`` into at most ``max_lines`` balanced lines of ``<= max_line_len`` chars.
+    """Wrap ``words`` into at most ``max_lines`` balanced lines obeying locale width & kinsoku.
 
-    Returns ``None`` if ``words`` cannot fit cleanly inside ``max_lines * max_line_len``.
+    Preserves 100% bit-identical legacy output for English / Latin locales (``locale=None`` or
+    ``en-*``/``es-*``/``fr-*``/``pt-*``/``de-*``). Returns ``None`` if ``words`` cannot fit cleanly.
     """
     if not words:
         return ()
-    joined = " ".join(words)
-    if len(joined) <= max_line_len:
+
+    profile = resolve_caption_locale_profile(locale, words)
+    eff_max_len = profile.max_line_len if max_line_len is None else int(max_line_len)
+
+    # Exact legacy path for Latin / English — 100% bit-identical output
+    if profile.join_mode == "space" and profile.display_width_mode == "chars":
+        joined = " ".join(words)
+        if len(joined) <= eff_max_len:
+            return (joined,)
+        if max_lines < 2 or len(words) < 2:
+            return None
+
+        best_split: tuple[float, int] | None = None
+        half = len(joined) / 2.0
+        for split_idx in range(1, len(words)):
+            line1 = " ".join(words[:split_idx])
+            line2 = " ".join(words[split_idx:])
+            if len(line1) <= eff_max_len and len(line2) <= eff_max_len:
+                imbalance = abs(len(line1) - half)
+                punct_bonus = -6.0 if line1 and line1[-1] in ".?!;:,—" else 0.0
+                orphan_penalty = (
+                    8.0
+                    if (len(words) - split_idx == 1 and len(line2) <= 5 and len(words) >= 4)
+                    else 0.0
+                )
+                score = imbalance + punct_bonus + orphan_penalty
+                if best_split is None or score < best_split[0]:
+                    best_split = (score, split_idx)
+
+        if best_split is None:
+            return None
+        idx = best_split[1]
+        return (" ".join(words[:idx]), " ".join(words[idx:]))
+
+    # CJK / Korean display-width-aware + kinsoku-guarded wrapping path
+    joined = join_caption_tokens(words, profile)
+    total_w = caption_display_width(joined, profile)
+    if total_w <= eff_max_len + 1e-9:
         return (joined,)
     if max_lines < 2 or len(words) < 2:
         return None
 
-    # Find best balanced 2-line split near len(joined) / 2, preferring punctuation splits
-    # and avoiding stranding a tiny lone orphan word on Line 2.
-    best_split: tuple[float, int] | None = None
-    half = len(joined) / 2.0
+    best_cjk_split: tuple[float, int] | None = None
+    half_w = total_w / 2.0
     for split_idx in range(1, len(words)):
-        line1 = " ".join(words[:split_idx])
-        line2 = " ".join(words[split_idx:])
-        if len(line1) <= max_line_len and len(line2) <= max_line_len:
-            imbalance = abs(len(line1) - half)
-            # Bonus for splitting after clause punctuation
-            punct_bonus = -6.0 if line1 and line1[-1] in ".?!;:,—" else 0.0
-            # Penalty for stranding a lone short orphan word on line 2
-            orphan_penalty = (
-                8.0
-                if (len(words) - split_idx == 1 and len(line2) <= 5 and len(words) >= 4)
-                else 0.0
-            )
+        line1 = join_caption_tokens(words[:split_idx], profile)
+        line2 = join_caption_tokens(words[split_idx:], profile)
+        if profile.kinsoku_line_start and line2 and line2[0] in profile.kinsoku_line_start:
+            continue
+        w1 = caption_display_width(line1, profile)
+        w2 = caption_display_width(line2, profile)
+        if w1 <= eff_max_len + 1e-9 and w2 <= eff_max_len + 1e-9:
+            imbalance = abs(w1 - half_w)
+            punct_bonus = -6.0 if line1 and line1[-1] in profile.clause_punct else 0.0
+            if profile.join_mode == "cjk_smart":
+                orphan_penalty = 4.0 if (w2 <= 2.0 and total_w >= 8.0) else 0.0
+            else:
+                orphan_penalty = (
+                    6.0 if (len(words) - split_idx == 1 and w2 <= 3.0 and len(words) >= 4) else 0.0
+                )
             score = imbalance + punct_bonus + orphan_penalty
-            if best_split is None or score < best_split[0]:
-                best_split = (score, split_idx)
+            if best_cjk_split is None or score < best_cjk_split[0]:
+                best_cjk_split = (score, split_idx)
 
-    if best_split is None:
+    if best_cjk_split is None:
         return None
-    idx = best_split[1]
-    return (" ".join(words[:idx]), " ".join(words[idx:]))
+    idx = best_cjk_split[1]
+    return (
+        join_caption_tokens(words[:idx], profile),
+        join_caption_tokens(words[idx:], profile),
+    )
 
 
 def _beat_caption_word_stream(
     beat: ReconciledBeat,
     global_scene_start_s: float,
+    *,
+    locale: str | None = None,
 ) -> list[tuple[str, float, float]]:
     """Return ``[(text, global_start_s, global_end_s), ...]`` strictly from ``caption_text``."""
     sp_start = global_scene_start_s + beat.effective_speech_start_s
@@ -1894,8 +2176,13 @@ def _beat_caption_word_stream(
             for cw in beat.caption_words
             if cw.text.strip()
         ]
+        profile = resolve_caption_locale_profile(locale, [item[0] for item in raw_items])
     else:
-        tokens = [t for t in beat.caption_text.split() if t]
+        profile = resolve_caption_locale_profile(locale, [beat.caption_text])
+        if profile.join_mode == "cjk_smart":
+            tokens = _tokenize_cjk_fallback_text(beat.caption_text)
+        else:
+            tokens = [t for t in beat.caption_text.split() if t]
         if not tokens:
             return []
         step = max(0.01, (sp_end - sp_start) / len(tokens))
@@ -1903,10 +2190,10 @@ def _beat_caption_word_stream(
             (tok, sp_start + i * step, sp_start + (i + 1) * step) for i, tok in enumerate(tokens)
         ]
 
-    # Guard against any pathological single token > 42 chars
+    # Guard against any pathological single token > profile.max_line_len
     normalized: list[tuple[str, float, float]] = []
     for tok, s, e in raw_items:
-        pieces = _break_oversize_token(tok, CAPTION_MAX_LINE_LEN)
+        pieces = _break_oversize_token(tok, profile.max_line_len, profile=profile)
         if len(pieces) == 1:
             normalized.append((tok, s, max(s, e)))
         else:
@@ -1916,17 +2203,27 @@ def _beat_caption_word_stream(
     return normalized
 
 
-def build_caption_cues(timeline: ReconciledTimeline) -> list[CaptionCue]:
+def build_caption_cues(
+    timeline: ReconciledTimeline,
+    *,
+    locale: str | None = None,
+) -> list[CaptionCue]:
     """Segment synchronized captions strictly within each beat's active speech window."""
     cues: list[CaptionCue] = []
 
     for rs in timeline.scenes:
         g_scene_start = rs.global_start_s
         for beat in rs.beats:
-            tokens = _beat_caption_word_stream(beat, g_scene_start)
+            tokens = _beat_caption_word_stream(beat, g_scene_start, locale=locale)
             if not tokens:
                 continue
 
+            profile = resolve_caption_locale_profile(locale, [t[0] for t in tokens])
+            eff_locale = (
+                locale
+                if locale is not None
+                else (profile.locale if profile.display_width_mode != "chars" else None)
+            )
             beat_sp_start = g_scene_start + beat.effective_speech_start_s
             beat_sp_end = g_scene_start + beat.effective_speech_end_s
             cur_words: list[tuple[str, float, float]] = []
@@ -1935,16 +2232,27 @@ def build_caption_cues(timeline: ReconciledTimeline) -> list[CaptionCue]:
                 buf: list[tuple[str, float, float]],
                 cap_start_s: float,
                 cap_end_s: float,
+                _profile: CaptionLocaleProfile = profile,
+                _eff_locale: str | None = eff_locale,
             ) -> None:
                 if not buf:
                     return
                 texts = [t[0] for t in buf]
-                lines = wrap_caption_lines(texts)
+                lines = wrap_caption_lines(texts, locale=_eff_locale)
                 if lines is None:
-                    # Fallback greedy split guarantees <=42 chars/line, <=2 lines
+                    # Fallback greedy split guarantees <=max_line_len, <=2 lines, respecting kinsoku
                     mid = max(1, len(texts) // 2)
-                    _flush(buf[:mid], cap_start_s, cap_end_s)
-                    _flush(buf[mid:], cap_start_s, cap_end_s)
+                    if (
+                        _profile.kinsoku_line_start
+                        and mid < len(texts)
+                        and texts[mid][0] in _profile.kinsoku_line_start
+                    ):
+                        if mid + 1 < len(texts):
+                            mid += 1
+                        elif mid > 1:
+                            mid -= 1
+                    _flush(buf[:mid], cap_start_s, cap_end_s, _profile, _eff_locale)
+                    _flush(buf[mid:], cap_start_s, cap_end_s, _profile, _eff_locale)
                     return
                 s = max(cap_start_s, min(cap_end_s, buf[0][1]))
                 e = min(cap_end_s, max(s + 0.05, buf[-1][2]))
@@ -1962,22 +2270,48 @@ def build_caption_cues(timeline: ReconciledTimeline) -> list[CaptionCue]:
                 cand_words = [w[0] for w in cur_words] + [tok]
                 cand_dur = e - cur_words[0][1]
                 cur_dur = prev_e - cur_words[0][1]
-                cur_chars = len(" ".join(w[0] for w in cur_words))
+                if profile.display_width_mode == "chars":
+                    cur_chars = len(" ".join(w[0] for w in cur_words))
+                    punct_break = (
+                        prev_tok[-1] in ".?!;" and (cur_dur >= 1.5 or cur_chars >= 36)
+                    ) or (prev_tok[-1] in ",:—" and (cur_dur >= 2.6 or cur_chars >= 52))
+                else:
+                    cur_width = caption_display_width(
+                        join_caption_tokens([w[0] for w in cur_words], profile),
+                        profile,
+                    )
+                    sent_thresh = 16.0 if profile.join_mode == "cjk_smart" else 20.0
+                    clause_thresh = 24.0 if profile.join_mode == "cjk_smart" else 30.0
+                    punct_break = (
+                        prev_tok[-1] in "。？！.?!；;"
+                        and (cur_dur >= 1.5 or cur_width >= sent_thresh)
+                    ) or (
+                        prev_tok[-1] in "、,:—…" and (cur_dur >= 2.6 or cur_width >= clause_thresh)
+                    )
 
-                # Must break on natural pause, max duration, or 2x42 line fit failure
+                # Must break on natural pause, max duration, or 2-line fit failure
+                fit_lines = wrap_caption_lines(cand_words, locale=eff_locale)
                 must_break = (
                     gap >= CAPTION_GAP_SPLIT_S
                     or cand_dur > CAPTION_MAX_DURATION_S
-                    or wrap_caption_lines(cand_words) is None
-                )
-                # Prefer clean break at sentence/clause punctuation once cue is mature
-                punct_break = (prev_tok[-1] in ".?!;" and (cur_dur >= 1.5 or cur_chars >= 36)) or (
-                    prev_tok[-1] in ",:—" and (cur_dur >= 2.6 or cur_chars >= 52)
+                    or fit_lines is None
                 )
 
                 if must_break or punct_break:
-                    _flush(cur_words, beat_sp_start, beat_sp_end)
-                    cur_words = [(tok, s, e)]
+                    # Kinsoku guard across cue boundaries: never strand trailing punctuation at cue start
+                    if (
+                        profile.kinsoku_line_start
+                        and tok
+                        and tok[0] in profile.kinsoku_line_start
+                        and len(cur_words) >= 2
+                        and cur_words[-1][0]
+                        and cur_words[-1][0][0] not in profile.kinsoku_line_start
+                    ):
+                        _flush(cur_words[:-1], beat_sp_start, beat_sp_end)
+                        cur_words = [cur_words[-1], (tok, s, e)]
+                    else:
+                        _flush(cur_words, beat_sp_start, beat_sp_end)
+                        cur_words = [(tok, s, e)]
                 else:
                     cur_words.append((tok, s, e))
 
@@ -2724,6 +3058,600 @@ def write_youtube_publish_pack(
 
 
 # ---------------------------------------------------------------------------
+# Stage 4c: Opt-In `--youtube-endscreen` Lossless Visual & Standalone Music Coda
+# ---------------------------------------------------------------------------
+
+
+def clamp_endscreen_duration_s(duration_s: float) -> float:
+    """Clamp requested YouTube end-screen coda duration strictly into ``[10.0, 20.0]`` s."""
+    return max(ENDSCREEN_MIN_DURATION_S, min(ENDSCREEN_MAX_DURATION_S, float(duration_s)))
+
+
+def _discover_vertical_music_dir(workspace: Path) -> Path | None:
+    """Locate ``<BOOK_DIR>/music_vertical`` (or local ``03_audio/music_vertical``) if present."""
+    ws = workspace.resolve()
+    candidates: list[Path] = []
+    proj_path = ws / "project.json"
+    if proj_path.is_file():
+        try:
+            proj = schemas.load_project_manifest(proj_path)
+            bm_p = Path(proj.book_memory_path)
+            if not bm_p.is_absolute():
+                bm_p = (ws / bm_p).resolve()
+            candidates.append(bm_p.parent / "music_vertical")
+        except (OSError, ValueError, ValidationError):
+            pass
+    for fallback in (ws.parent / "music_vertical", ws / "03_audio" / "music_vertical"):
+        if fallback not in candidates:
+            candidates.append(fallback)
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def _read_wav_stereo_float32(wav_path: Path) -> tuple[Any, int]:
+    """Load a PCM WAV (16/24-bit mono or stereo) into float32 ``(N, 2)`` in ``[-1, 1]``."""
+    import numpy as np
+
+    with wave.open(str(wav_path), "rb") as wf:
+        sr = wf.getframerate()
+        nch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        nframes = wf.getnframes()
+        raw = wf.readframes(nframes)
+
+    if nframes == 0:
+        return np.zeros((0, 2), dtype=np.float32), sr
+
+    if sw == 2:
+        data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    elif sw == 3:
+        raw_u8 = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+        vals = (
+            raw_u8[:, 0].astype(np.int32)
+            | (raw_u8[:, 1].astype(np.int32) << 8)
+            | (raw_u8[:, 2].astype(np.int32) << 16)
+        )
+        vals = np.where(vals >= 0x800000, vals - 0x1000000, vals)
+        data = vals.astype(np.float32) / 8388608.0
+    elif sw == 4:
+        data = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
+    else:
+        raise ValueError(f"Unsupported WAV sample width {sw} in {wav_path}")
+
+    if nch == 1:
+        stereo = np.stack([data, data], axis=1)
+    else:
+        stereo = data.reshape(-1, nch)[:, :2]
+    return stereo, sr
+
+
+def _write_wav_stereo_pcm16(
+    wav_path: Path, samples: Any, sample_rate: int = MASTER_SAMPLE_RATE
+) -> None:
+    """Atomically write stereo float32 ``(N, 2)`` samples to 16-bit PCM WAV."""
+    import numpy as np
+
+    wav_path.parent.mkdir(parents=True, exist_ok=True)
+    clipped = np.clip(samples, -1.0, 1.0)
+    pcm = np.round(clipped * 32767.0).astype(np.int16)
+    tmp_path = wav_path.with_name(f"{wav_path.stem}.tmp.{os.getpid()}.wav")
+    try:
+        with wave.open(str(tmp_path), "wb") as wf:
+            wf.setnchannels(MASTER_CHANNELS)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(pcm.tobytes())
+        os.replace(tmp_path, wav_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def build_endscreen_music_bed(
+    workspace: Path,
+    lecture_music_bed_path: Path,
+    *,
+    lecture_samples: int,
+    coda_samples: int,
+    out_wav_path: Path,
+) -> tuple[Path, dict[str, Any]]:
+    """Extend ambient music bed across the opt-in YouTube end-screen coda (Gate 2 Hook 7.7).
+
+    Inspects ``vertical_manifest.json["phase_locked"]`` when a book vertical stem kit exists:
+      - ``phase_locked == True``: phase-aligned vertical stem splice (``stem_pause_bed.wav`` /
+        ``full_arrangement.wav``) into the coda window.
+      - ``phase_locked == False`` (or legacy crossfade): ``2.5s`` equal-power ``acrossfade``
+        joining the lecture bed and coda stem.
+    Applies a gentle ``+2.0 dB`` swell after narration ends and a ``2.5s`` exponential fade-out
+    to silence, leaving ``03_audio/music_bed_48k.wav`` untouched.
+    """
+    import numpy as np
+
+    total_samples = lecture_samples + coda_samples
+    lecture_s = lecture_samples / float(MASTER_SAMPLE_RATE)
+    coda_s = coda_samples / float(MASTER_SAMPLE_RATE)
+
+    vertical_dir = _discover_vertical_music_dir(workspace)
+    vertical_manifest: dict[str, Any] | None = None
+    phase_locked = False
+    coda_source: Path = lecture_music_bed_path
+    coda_source_kind = "lecture_music_bed_loop"
+
+    if vertical_dir is not None:
+        manifest_path = vertical_dir / "vertical_manifest.json"
+        if manifest_path.is_file():
+            try:
+                loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    vertical_manifest = loaded
+                    phase_locked = bool(loaded.get("phase_locked", False))
+            except (OSError, json.JSONDecodeError):
+                vertical_manifest = None
+        for stem_name in ("stem_pause_bed.wav", "full_arrangement.wav", "stem_derivation.wav"):
+            cand = vertical_dir / stem_name
+            if cand.is_file():
+                coda_source = cand
+                coda_source_kind = f"vertical:{stem_name}"
+                break
+
+    if coda_source_kind == "lecture_music_bed_loop":
+        res_cand = lecture_music_bed_path.parent / "resolution.wav"
+        if res_cand.is_file():
+            coda_source = res_cand
+            coda_source_kind = "legacy:resolution.wav"
+
+    out_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_ext_path = out_wav_path.with_name(f"{out_wav_path.stem}.raw.{os.getpid()}.wav")
+
+    try:
+        if phase_locked and coda_source_kind.startswith("vertical:"):
+            strategy = "phase_locked_vertical"
+            crossfade_s = min(0.25, max(0.05, lecture_s * 0.2), max(0.05, coda_s * 0.2))
+            # Normalize stem to 48kHz stereo and phase-align to exact lecture_samples bar offset
+            stem_48k_path = out_wav_path.with_name(f"{out_wav_path.stem}.stem.{os.getpid()}.wav")
+            try:
+                _run_cmd(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-i",
+                        str(coda_source),
+                        "-ar",
+                        str(MASTER_SAMPLE_RATE),
+                        "-ac",
+                        str(MASTER_CHANNELS),
+                        "-c:a",
+                        "pcm_s16le",
+                        str(stem_48k_path),
+                    ]
+                )
+                base_arr, base_sr = _read_wav_stereo_float32(lecture_music_bed_path)
+                if base_sr != MASTER_SAMPLE_RATE:
+                    base_48k = out_wav_path.with_name(f"{out_wav_path.stem}.base.{os.getpid()}.wav")
+                    try:
+                        _run_cmd(
+                            [
+                                "ffmpeg",
+                                "-y",
+                                "-hide_banner",
+                                "-loglevel",
+                                "error",
+                                "-i",
+                                str(lecture_music_bed_path),
+                                "-ar",
+                                str(MASTER_SAMPLE_RATE),
+                                "-ac",
+                                str(MASTER_CHANNELS),
+                                "-c:a",
+                                "pcm_s16le",
+                                str(base_48k),
+                            ]
+                        )
+                        base_arr, _ = _read_wav_stereo_float32(base_48k)
+                    finally:
+                        base_48k.unlink(missing_ok=True)
+                stem_arr, _ = _read_wav_stereo_float32(stem_48k_path)
+            finally:
+                stem_48k_path.unlink(missing_ok=True)
+
+            if len(base_arr) < lecture_samples:
+                pad_n = lecture_samples - len(base_arr)
+                base_arr = np.vstack([base_arr, np.zeros((pad_n, 2), dtype=np.float32)])
+            else:
+                base_arr = base_arr[:lecture_samples]
+
+            if len(stem_arr) == 0:
+                coda_arr = np.zeros((coda_samples, 2), dtype=np.float32)
+            else:
+                offset = lecture_samples % len(stem_arr)
+                rolled = np.concatenate([stem_arr[offset:], stem_arr[:offset]], axis=0)
+                reps = (coda_samples // len(rolled)) + 2
+                coda_arr = np.tile(rolled, (reps, 1))[:coda_samples]
+
+            xfade_n = min(round(crossfade_s * MASTER_SAMPLE_RATE), lecture_samples, coda_samples)
+            combined = np.zeros((total_samples, 2), dtype=np.float32)
+            combined[:lecture_samples] = base_arr
+            combined[lecture_samples:] = coda_arr
+            if xfade_n > 1 and len(stem_arr) > 0:
+                pre_off = (lecture_samples - xfade_n) % len(stem_arr)
+                pre_rolled = np.concatenate([stem_arr[pre_off:], stem_arr[:pre_off]], axis=0)
+                pre_reps = (xfade_n // len(pre_rolled)) + 2
+                pre_stem = np.tile(pre_rolled, (pre_reps, 1))[:xfade_n]
+                theta = np.linspace(0.0, math.pi / 2.0, xfade_n, dtype=np.float32)[:, None]
+                combined[lecture_samples - xfade_n : lecture_samples] = base_arr[
+                    lecture_samples - xfade_n : lecture_samples
+                ] * np.cos(theta) + pre_stem * np.sin(theta)
+        else:
+            strategy = "acrossfade_2_5s"
+            crossfade_s = min(
+                ENDSCREEN_CROSSFADE_S,
+                max(0.10, lecture_s * 0.40),
+                max(0.10, coda_s * 0.40),
+            )
+            coda_in_dur = coda_s + crossfade_s + 0.5
+            filter_expr = (
+                f"[0:a]aformat=sample_fmts=fltp:sample_rates={MASTER_SAMPLE_RATE}:"
+                f"channel_layouts=stereo,apad,atrim=end_sample={lecture_samples},"
+                f"asetpts=PTS-STARTPTS[m0];"
+                f"[1:a]aformat=sample_fmts=fltp:sample_rates={MASTER_SAMPLE_RATE}:"
+                f"channel_layouts=stereo,atrim=duration={coda_in_dur:.6f},"
+                f"asetpts=PTS-STARTPTS[m1];"
+                f"[m0][m1]acrossfade=d={crossfade_s:.4f}:c1=qsin:c2=qsin,"
+                f"apad,atrim=end_sample={total_samples}[mout]"
+            )
+            _run_cmd(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(lecture_music_bed_path),
+                    "-stream_loop",
+                    "-1",
+                    "-i",
+                    str(coda_source),
+                    "-filter_complex",
+                    filter_expr,
+                    "-map",
+                    "[mout]",
+                    "-ar",
+                    str(MASTER_SAMPLE_RATE),
+                    "-ac",
+                    str(MASTER_CHANNELS),
+                    "-c:a",
+                    "pcm_s16le",
+                    str(raw_ext_path),
+                ]
+            )
+            combined, _ = _read_wav_stereo_float32(raw_ext_path)
+            if len(combined) < total_samples:
+                pad_n = total_samples - len(combined)
+                combined = np.vstack([combined, np.zeros((pad_n, 2), dtype=np.float32)])
+            else:
+                combined = combined[:total_samples]
+    finally:
+        raw_ext_path.unlink(missing_ok=True)
+
+    # Apply +2.0 dB gentle swell after narration ends and 2.5s exponential fade-out to silence
+    if coda_samples > 0:
+        env = np.ones(coda_samples, dtype=np.float32)
+        swell_gain = float(10.0 ** (ENDSCREEN_MUSIC_SWELL_DB / 20.0))
+        swell_n = min(round(1.5 * MASTER_SAMPLE_RATE), max(1, coda_samples // 4))
+        if swell_n > 1:
+            ramp = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, swell_n, dtype=np.float32)))
+            env[:swell_n] = 1.0 + (swell_gain - 1.0) * ramp
+            env[swell_n:] = swell_gain
+        else:
+            env[:] = swell_gain
+
+        fade_out_s = min(ENDSCREEN_MUSIC_FADE_OUT_S, max(0.25, coda_s * 0.5))
+        fade_n = min(coda_samples, max(2, round(fade_out_s * MASTER_SAMPLE_RATE)))
+        u = np.linspace(0.0, 1.0, fade_n, dtype=np.float32)
+        # Exponential decay (-60 dB across fade_n) with 50ms cosine floor to exact 0.0
+        exp_curve = np.exp(-6.907755 * u).astype(np.float32)
+        tail_n = min(fade_n, round(0.05 * MASTER_SAMPLE_RATE))
+        if tail_n > 1:
+            taper = 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, tail_n, dtype=np.float32)))
+            exp_curve[-tail_n:] *= taper
+        exp_curve[-1] = 0.0
+        env[-fade_n:] *= exp_curve
+
+        combined[lecture_samples:total_samples] *= env[:, None]
+
+    _write_wav_stereo_pcm16(out_wav_path, combined, MASTER_SAMPLE_RATE)
+    return out_wav_path, {
+        "phase_locked": phase_locked,
+        "vertical_manifest_found": vertical_manifest is not None,
+        "strategy": strategy,
+        "crossfade_s": round(crossfade_s, 4),
+        "coda_stem_source": coda_source_kind,
+        "swell_db": ENDSCREEN_MUSIC_SWELL_DB,
+        "fade_out_s": ENDSCREEN_MUSIC_FADE_OUT_S,
+        "total_samples": total_samples,
+    }
+
+
+def _normalize_coda_mp4_to_quality_profile(
+    src_mp4: Path,
+    out_mp4: Path,
+    *,
+    quality: Literal["final", "draft"],
+    coda_frames: int,
+) -> None:
+    """Normalize a raw coda MP4 to exact ``QUALITY_PROFILES[quality]`` stream parity."""
+    prof = _ENDSCREEN_QUALITY_PROFILES[quality]
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_mp4 = out_mp4.with_name(f"{out_mp4.stem}.norm.{os.getpid()}.mp4")
+    vf = (
+        f"scale={prof['width']}:{prof['height']}:flags=bicubic,"
+        f"fps={prof['fps']},setsar=1,format=yuv420p,"
+        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,"
+        "setpts=PTS-STARTPTS"
+    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(src_mp4),
+        "-vf",
+        vf,
+        "-frames:v",
+        str(coda_frames),
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-level:v",
+        str(prof["level"]),
+        "-pix_fmt",
+        "yuv420p",
+        "-r",
+        str(prof["fps"]),
+        "-fps_mode",
+        "cfr",
+        "-crf",
+        str(prof["ffmpeg_crf"]),
+        "-preset",
+        str(prof["ffmpeg_preset"]),
+        "-g",
+        str(prof["gop"]),
+        "-keyint_min",
+        str(prof["gop"]),
+        "-sc_threshold",
+        "0",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
+        "-video_track_timescale",
+        str(prof["timescale"]),
+        "-an",
+        "-movflags",
+        "+faststart",
+        str(tmp_mp4),
+    ]
+    try:
+        _run_cmd(cmd)
+        os.replace(tmp_mp4, out_mp4)
+    except BaseException:
+        tmp_mp4.unlink(missing_ok=True)
+        raise
+
+
+def _generate_pure_ffmpeg_obsidian_coda(
+    out_mp4: Path,
+    *,
+    quality: Literal["final", "draft"],
+    coda_frames: int,
+) -> None:
+    """Deterministic pure-FFmpeg obsidian backdrop coda matching ``QUALITY_PROFILES[quality]``."""
+    prof = _ENDSCREEN_QUALITY_PROFILES[quality]
+    fps = int(prof["fps"])
+    dur_s = coda_frames / float(fps)
+    fade_d = min(2.0, max(0.5, dur_s * 0.2))
+    fade_st = max(0.0, dur_s - fade_d)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_mp4 = out_mp4.with_name(f"{out_mp4.stem}.ff.{os.getpid()}.mp4")
+    vf = (
+        f"fade=t=in:st=0:d=0.6:color=0x030509,"
+        f"fade=t=out:st={fade_st:.4f}:d={fade_d:.4f}:color=0x030509,"
+        "setsar=1,format=yuv420p,"
+        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"color=c=0x06090F:s={prof['width']}x{prof['height']}:r={fps}:d={dur_s + 0.5:.4f}",
+        "-vf",
+        vf,
+        "-frames:v",
+        str(coda_frames),
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-level:v",
+        str(prof["level"]),
+        "-pix_fmt",
+        "yuv420p",
+        "-r",
+        str(fps),
+        "-fps_mode",
+        "cfr",
+        "-crf",
+        str(prof["ffmpeg_crf"]),
+        "-preset",
+        str(prof["ffmpeg_preset"]),
+        "-g",
+        str(prof["gop"]),
+        "-keyint_min",
+        str(prof["gop"]),
+        "-sc_threshold",
+        "0",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
+        "-video_track_timescale",
+        str(prof["timescale"]),
+        "-an",
+        "-movflags",
+        "+faststart",
+        str(tmp_mp4),
+    ]
+    try:
+        _run_cmd(cmd)
+        os.replace(tmp_mp4, out_mp4)
+    except BaseException:
+        tmp_mp4.unlink(missing_ok=True)
+        raise
+
+
+def build_youtube_endscreen_coda(
+    workspace: Path,
+    storyboard: schemas.DirectorStoryboard,
+    *,
+    quality: Literal["final", "draft"],
+    duration_s: float = ENDSCREEN_DEFAULT_DURATION_S,
+    out_mp4: Path,
+    prefer_playwright: bool = True,
+) -> tuple[VideoStreamProbe, dict[str, Any]]:
+    """Build a stream-parity YouTube end-screen visual coda via lazy Playwright or pure FFmpeg.
+
+    Strictly defers any ``render_assets`` / Jinja2 / Playwright imports to this function body so
+    ``assemble.py`` remains 100% offline with zero top-level browser dependencies.
+    """
+    prof = _ENDSCREEN_QUALITY_PROFILES[quality]
+    fps = int(prof["fps"])
+    clamped_s = clamp_endscreen_duration_s(duration_s)
+    coda_frames = max(1, round(clamped_s * fps))
+    actual_dur_s = coda_frames / float(fps)
+
+    # Sanitize quiet domain-level header (zero "Chapter N" / "Ch. N" leaks!)
+    coda_title = _sanitize_standalone_text(storyboard.title) or "Visual Concept Explainer"
+    key_concepts = _extract_youtube_key_concepts(storyboard)
+    domain_kicker = (key_concepts[0] if key_concepts else "VISUAL LECTURE")[:40].upper()
+
+    renderer_used = "ffmpeg_obsidian_fallback"
+    playwright_error: str | None = None
+
+    if prefer_playwright:
+        raw_mp4 = out_mp4.with_name(f"{out_mp4.stem}.pw_raw.{os.getpid()}.mp4")
+        try:
+            # Strictly lazy/deferred imports — NEVER at module top level!
+            import jinja2
+            import render_assets
+
+            tpl_dir = Path(__file__).resolve().parent.parent / "templates" / "motion"
+            tpl_path = tpl_dir / "youtube_endscreen_coda.html"
+            if not tpl_path.is_file():
+                raise FileNotFoundError(f"Missing end-screen template: {tpl_path}")
+
+            plugin_root = Path(__file__).resolve().parents[3]
+            fonts_dir = plugin_root / "assets" / "fonts"
+            font_uris: dict[str, str] = {}
+            if fonts_dir.is_dir():
+                for ttf in fonts_dir.glob("*.ttf"):
+                    font_uris[ttf.name] = ttf.resolve().as_uri()
+
+            env = jinja2.Environment(
+                loader=jinja2.FileSystemLoader(str(tpl_dir)),
+                autoescape=True,
+            )
+            tpl = env.get_template("youtube_endscreen_coda.html")
+            html = tpl.render(
+                width_px=int(prof["width"]),
+                height_px=int(prof["height"]),
+                font_uris=font_uris,
+                spec={
+                    "title": coda_title,
+                    "domain_kicker": domain_kicker,
+                    "duration_s": actual_dur_s,
+                    "accent_hex": "#58C4DD",
+                },
+            )
+            with render_assets.PlaywrightCardRenderer() as renderer:
+                renderer.render_motion(
+                    html,
+                    width_px=int(prof["width"]),
+                    height_px=int(prof["height"]),
+                    fps=fps,
+                    duration_s=actual_dur_s,
+                    keyframe_t_s=min(2.0, actual_dur_s * 0.25),
+                    out_mp4=raw_mp4,
+                    out_keyframe_png=None,
+                    expected_anchors=[],
+                    workspace_dir=workspace,
+                    fonts_dir=fonts_dir if fonts_dir.is_dir() else None,
+                    ffmpeg_crf=int(prof["ffmpeg_crf"]),
+                    ffmpeg_preset=str(prof["ffmpeg_preset"]),
+                    ffmpeg_gop=int(prof["gop"]),
+                )
+            _normalize_coda_mp4_to_quality_profile(
+                raw_mp4,
+                out_mp4,
+                quality=quality,
+                coda_frames=coda_frames,
+            )
+            renderer_used = "playwright_motion_normalized"
+        except Exception as exc:  # noqa: BLE001
+            playwright_error = str(exc)
+            logger.info(
+                "Falling back to deterministic pure-FFmpeg obsidian end-screen coda: %s",
+                playwright_error,
+            )
+        finally:
+            raw_mp4.unlink(missing_ok=True)
+
+    if renderer_used != "playwright_motion_normalized":
+        _generate_pure_ffmpeg_obsidian_coda(
+            out_mp4,
+            quality=quality,
+            coda_frames=coda_frames,
+        )
+
+    coda_probe = probe_video_clip(out_mp4, expected_fps=fps)
+    meta: dict[str, Any] = {
+        "enabled": True,
+        "duration_s": round(actual_dur_s, 6),
+        "frames": coda_probe.nb_frames,
+        "fps": fps,
+        "quality": quality,
+        "renderer": renderer_used,
+        "header_title": coda_title,
+        "safe_docks_1080p": ENDSCREEN_SAFE_DOCKS_1080P,
+        "narration_silent_during_coda": True,
+    }
+    if playwright_error:
+        meta["playwright_fallback_reason"] = playwright_error
+    return coda_probe, meta
+
+
+# ---------------------------------------------------------------------------
 # Stage 5: Stream Parity Gate, Lossless `-c:v copy` Concat & Post-Mux Verify
 # ---------------------------------------------------------------------------
 
@@ -2734,34 +3662,42 @@ def _escape_concat_path(path: Path) -> str:
 
 def check_stream_parity(
     timeline: ReconciledTimeline,
+    *,
+    extra_clips: Sequence[VideoStreamProbe] = (),
 ) -> tuple[bool, list[str]]:
-    """Verify all scene MP4s are color-graded and share identical stream parameters."""
+    """Verify all scene MP4s (and any optional coda clips) share identical stream parameters."""
     reasons: list[str] = []
     if not timeline.scenes:
         return False, ["No scenes in timeline."]
 
     ref = timeline.scenes[0].video_probe
-    for rs in timeline.scenes:
-        sid = rs.scene.scene_id
-        p = rs.video_probe
-        if rs.render_meta is not None and not rs.render_meta.color_graded:
-            reasons.append(f"{sid}: render_meta.color_graded is False")
+
+    def _check_probe(label: str, p: VideoStreamProbe) -> None:
         if p.codec_name != "h264":
-            reasons.append(f"{sid}: codec={p.codec_name!r} (expected 'h264')")
+            reasons.append(f"{label}: codec={p.codec_name!r} (expected 'h264')")
         if p.pix_fmt != "yuv420p":
-            reasons.append(f"{sid}: pix_fmt={p.pix_fmt!r} (expected 'yuv420p')")
+            reasons.append(f"{label}: pix_fmt={p.pix_fmt!r} (expected 'yuv420p')")
         if (p.width, p.height) != (ref.width, ref.height):
-            reasons.append(f"{sid}: resolution {p.width}x{p.height} != {ref.width}x{ref.height}")
+            reasons.append(f"{label}: resolution {p.width}x{p.height} != {ref.width}x{ref.height}")
         if p.profile != ref.profile:
-            reasons.append(f"{sid}: profile={p.profile!r} != {ref.profile!r}")
+            reasons.append(f"{label}: profile={p.profile!r} != {ref.profile!r}")
         if p.r_frame_rate != ref.r_frame_rate:
-            reasons.append(f"{sid}: r_frame_rate={p.r_frame_rate!r} != {ref.r_frame_rate!r}")
+            reasons.append(f"{label}: r_frame_rate={p.r_frame_rate!r} != {ref.r_frame_rate!r}")
         if p.time_base != ref.time_base:
-            reasons.append(f"{sid}: time_base={p.time_base!r} != {ref.time_base!r}")
+            reasons.append(f"{label}: time_base={p.time_base!r} != {ref.time_base!r}")
         if p.color_primaries != ref.color_primaries:
             reasons.append(
-                f"{sid}: color_primaries={p.color_primaries!r} != {ref.color_primaries!r}"
+                f"{label}: color_primaries={p.color_primaries!r} != {ref.color_primaries!r}"
             )
+
+    for rs in timeline.scenes:
+        sid = rs.scene.scene_id
+        if rs.render_meta is not None and not rs.render_meta.color_graded:
+            reasons.append(f"{sid}: render_meta.color_graded is False")
+        _check_probe(sid, rs.video_probe)
+
+    for idx, extra_p in enumerate(extra_clips):
+        _check_probe(f"extra_clip_{idx}({extra_p.path.name})", extra_p)
 
     return len(reasons) == 0, reasons
 
@@ -2771,14 +3707,19 @@ def _scene_needs_color_grade(rs: ReconciledScene) -> bool:
     return rs.render_meta is not None and not rs.render_meta.color_graded
 
 
-def build_fallback_video_filtergraph(timeline: ReconciledTimeline) -> str:
+def build_fallback_video_filtergraph(
+    timeline: ReconciledTimeline,
+    *,
+    extra_clip_count: int = 0,
+) -> str:
     """Build per-input FFmpeg filtergraph normalizing streams and grading ONLY ungraded clips."""
     target_w, target_h = (1920, 1080) if timeline.quality == "final" else (854, 480)
     n_scenes = len(timeline.scenes)
+    total_clips = n_scenes + max(0, int(extra_clip_count))
     parts: list[str] = []
     for idx, rs in enumerate(timeline.scenes):
         grade_prefix = "eq=saturation=1.30," if _scene_needs_color_grade(rs) else ""
-        out_pad = "vout" if n_scenes == 1 else f"v{idx}"
+        out_pad = "vout" if total_clips == 1 else f"v{idx}"
         parts.append(
             f"[{idx}:v]{grade_prefix}"
             f"scale={target_w}:{target_h}:flags=bicubic,"
@@ -2786,9 +3727,19 @@ def build_fallback_video_filtergraph(timeline: ReconciledTimeline) -> str:
             f"setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,"
             f"setpts=PTS-STARTPTS[{out_pad}]"
         )
-    if n_scenes > 1:
-        v_inputs = "".join(f"[v{idx}]" for idx in range(n_scenes))
-        parts.append(f"{v_inputs}concat=n={n_scenes}:v=1:a=0[vout]")
+    for extra_idx in range(max(0, int(extra_clip_count))):
+        idx = n_scenes + extra_idx
+        out_pad = "vout" if total_clips == 1 else f"v{idx}"
+        parts.append(
+            f"[{idx}:v]"
+            f"scale={target_w}:{target_h}:flags=bicubic,"
+            f"fps={timeline.fps},setsar=1,format=yuv420p,"
+            f"setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,"
+            f"setpts=PTS-STARTPTS[{out_pad}]"
+        )
+    if total_clips > 1:
+        v_inputs = "".join(f"[v{idx}]" for idx in range(total_clips))
+        parts.append(f"{v_inputs}concat=n={total_clips}:v=1:a=0[vout]")
     return ";".join(parts)
 
 
@@ -2801,22 +3752,23 @@ def mux_final_mp4(
     output_mp4_path: Path,
     *,
     has_captions: bool,
+    extra_video_clips: Sequence[VideoStreamProbe] = (),
 ) -> tuple[bool, list[str]]:
     """Run lossless ``-c:v copy`` concat & mux (or per-clip normalizing fallback)."""
     output_mp4_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = workspace / "05_output" / ".tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    parity_ok, fallback_reasons = check_stream_parity(timeline)
+    parity_ok, fallback_reasons = check_stream_parity(timeline, extra_clips=extra_video_clips)
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    all_video_paths = [rs.video_probe.path for rs in timeline.scenes] + [
+        p.path for p in extra_video_clips
+    ]
 
     if parity_ok:
         concat_list = tmp_dir / "concat_list.txt"
         concat_list.write_text(
-            "\n".join(
-                f"file '{_escape_concat_path(rs.video_probe.path)}'" for rs in timeline.scenes
-            )
-            + "\n",
+            "\n".join(f"file '{_escape_concat_path(vp)}'" for vp in all_video_paths) + "\n",
             encoding="utf-8",
         )
         cmd.extend(
@@ -2845,18 +3797,21 @@ def mux_final_mp4(
             "Stream parity check failed (%s); using defensive per-clip normalizing transcode.",
             "; ".join(fallback_reasons),
         )
-        for rs in timeline.scenes:
-            cmd.extend(["-i", str(rs.video_probe.path)])
-        n_scenes = len(timeline.scenes)
-        audio_idx = n_scenes
-        meta_idx = n_scenes + 1
-        sub_idx = n_scenes + 2
+        for vp in all_video_paths:
+            cmd.extend(["-i", str(vp)])
+        n_clips = len(all_video_paths)
+        audio_idx = n_clips
+        meta_idx = n_clips + 1
+        sub_idx = n_clips + 2
 
         cmd.extend(["-i", str(master_audio_path), "-i", str(ffmetadata_path)])
         if has_captions:
             cmd.extend(["-i", str(captions_srt_path)])
 
-        video_fg = build_fallback_video_filtergraph(timeline)
+        video_fg = build_fallback_video_filtergraph(
+            timeline,
+            extra_clip_count=len(extra_video_clips),
+        )
         timescale = 30000 if timeline.quality == "final" else 15000
         level = "4.1" if timeline.quality == "final" else "3.1"
 
@@ -3051,6 +4006,7 @@ def _update_project_manifest_after_assembly(
     music_bed_path: Path | None,
     target_lufs: float,
     enable_sfx: bool = True,
+    youtube_endscreen_s: float | None = None,
 ) -> None:
     proj_path = workspace / "project.json"
     if not proj_path.is_file():
@@ -3105,10 +4061,12 @@ def _update_project_manifest_after_assembly(
                 pass
         sfx_hashes.append((sid, sfx_sha))
 
-    sfx_hash_kwargs: dict[str, Any] = {}
+    extra_hash_kwargs: dict[str, Any] = {}
     if any(h is not None for _, h in sfx_hashes):
-        sfx_hash_kwargs["sfx_events_hashes"] = sfx_hashes
-        sfx_hash_kwargs["enable_sfx"] = enable_sfx
+        extra_hash_kwargs["sfx_events_hashes"] = sfx_hashes
+        extra_hash_kwargs["enable_sfx"] = enable_sfx
+    if youtube_endscreen_s is not None and youtube_endscreen_s > 0.0:
+        extra_hash_kwargs["youtube_endscreen_s"] = youtube_endscreen_s
 
     input_hash = schemas.compute_assembly_input_hash(
         scene_mp4_hashes=[
@@ -3141,7 +4099,7 @@ def _update_project_manifest_after_assembly(
         music_cfg_hash=music_cfg_hash,
         target_lufs=target_lufs,
         quality=quality,
-        **sfx_hash_kwargs,
+        **extra_hash_kwargs,
     )
     rel_out = output_mp4_path.resolve().relative_to(workspace.resolve()).as_posix()
     stage_rec = schemas.StageRecord(
@@ -3179,6 +4137,10 @@ def assemble_lecture(
     strict_timing: bool = False,
     fast_draft: bool = False,
     dry_run: bool = False,
+    caption_locale: str | None = None,
+    youtube_endscreen: bool = False,
+    endscreen_duration_s: float = ENDSCREEN_DEFAULT_DURATION_S,
+    endscreen_prefer_playwright: bool = True,
 ) -> dict[str, Any]:
     """Execute Stages 0-5 of FFmpeg mastering and lossless MP4 assembly."""
     t0 = time.monotonic()
@@ -3206,18 +4168,27 @@ def assemble_lecture(
     publish_pack_path = out_dir / "youtube_publish_pack.md"
     report_path = out_dir / "assembly_report.json"
 
-    cues = build_caption_cues(timeline)
+    cues = build_caption_cues(timeline, locale=caption_locale)
     chapters = build_chapters(timeline)
+
+    clamped_endscreen_s = (
+        clamp_endscreen_duration_s(endscreen_duration_s) if youtube_endscreen else None
+    )
+    planned_coda_frames = (
+        round(clamped_endscreen_s * timeline.fps) if clamped_endscreen_s is not None else 0
+    )
 
     if dry_run:
         parity_ok, fallback_reasons = check_stream_parity(timeline)
-        return {
+        dry_report: dict[str, Any] = {
             "schema_version": "1.0",
             "dry_run": True,
             "quality": quality,
             "fps": timeline.fps,
-            "total_frames": timeline.total_frames,
-            "total_duration_s": round(timeline.total_duration_s, 6),
+            "total_frames": timeline.total_frames + planned_coda_frames,
+            "total_duration_s": round(
+                (timeline.total_frames + planned_coda_frames) / float(timeline.fps), 6
+            ),
             "use_soxr": use_soxr,
             "music_enabled": music_bed_path is not None,
             "sfx_enabled": enable_sfx,
@@ -3228,6 +4199,14 @@ def assemble_lecture(
             "warnings": timeline.warnings,
             "overrun_audit": timeline.overrun_audit,
         }
+        if youtube_endscreen and clamped_endscreen_s is not None:
+            dry_report["youtube_endscreen"] = {
+                "enabled": True,
+                "duration_s": round(planned_coda_frames / float(timeline.fps), 6),
+                "frames": planned_coda_frames,
+                "safe_docks_1080p": ENDSCREEN_SAFE_DOCKS_1080P,
+            }
+        return dry_report
 
     # Stage 1: Frame-locked per-scene voice stems & voice master concat
     voice_master_path, voice_placements = render_scene_voice_stems_and_concat(
@@ -3262,13 +4241,53 @@ def assemble_lecture(
             "sfx_bus_path": None,
         }
 
+    # Optional Stage 4c: YouTube End-Screen lossless visual coda + standalone music coda
+    extra_video_clips: list[VideoStreamProbe] = []
+    endscreen_meta: dict[str, Any] | None = None
+    effective_music_bed_path = music_bed_path
+    total_master_samples = timeline.total_samples
+    effective_endscreen_s: float | None = None
+    coda_frames = 0
+
+    if youtube_endscreen and clamped_endscreen_s is not None:
+        tmp_dir = out_dir / ".tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        coda_mp4_path = tmp_dir / f"youtube_endscreen_coda_{quality}.mp4"
+        coda_probe, endscreen_meta = build_youtube_endscreen_coda(
+            workspace,
+            storyboard,
+            quality=quality,
+            duration_s=clamped_endscreen_s,
+            out_mp4=coda_mp4_path,
+            prefer_playwright=endscreen_prefer_playwright,
+        )
+        coda_frames = coda_probe.nb_frames
+        coda_samples = coda_frames * timeline.samples_per_frame
+        effective_endscreen_s = coda_frames / float(timeline.fps)
+        total_master_samples = timeline.total_samples + coda_samples
+        extra_video_clips.append(coda_probe)
+
+        if music_bed_path is not None and music_bed_path.is_file():
+            ext_music_path = tmp_dir / f"music_bed_endscreen_{quality}_48k.wav"
+            effective_music_bed_path, music_coda_meta = build_endscreen_music_bed(
+                workspace,
+                music_bed_path,
+                lecture_samples=timeline.total_samples,
+                coda_samples=coda_samples,
+                out_wav_path=ext_music_path,
+            )
+            endscreen_meta["music_coda"] = music_coda_meta
+        else:
+            endscreen_meta["music_coda"] = {"enabled": False, "strategy": "silent"}
+
     pre_master_path = mix_pre_master(
         workspace,
         timeline,
         voice_master_path,
-        music_bed_path=music_bed_path,
+        music_bed_path=effective_music_bed_path,
         enable_ponder_chime=enable_ponder_chime,
         sfx_bus_path=sfx_bus_path,
+        total_samples_override=total_master_samples if youtube_endscreen else None,
     )
 
     # Stage 3: Two-pass linear loudnorm -> master_audio.m4a
@@ -3307,6 +4326,7 @@ def assemble_lecture(
             srt_path,
             tmp_mp4,
             has_captions=len(cues) > 0,
+            extra_video_clips=extra_video_clips,
         )
 
         probe_summary = verify_muxed_output(
@@ -3319,6 +4339,8 @@ def assemble_lecture(
         tmp_mp4.unlink(missing_ok=True)
         raise
 
+    total_frames_out = timeline.total_frames + coda_frames
+    total_duration_out = total_frames_out / float(timeline.fps)
     elapsed = round(time.monotonic() - t0, 3)
     report: dict[str, Any] = {
         "schema_version": "1.0",
@@ -3341,8 +4363,8 @@ def assemble_lecture(
         "sfx_telemetry": sfx_stats,
         "fps": timeline.fps,
         "samples_per_frame": timeline.samples_per_frame,
-        "total_frames": timeline.total_frames,
-        "total_duration_s": round(timeline.total_duration_s, 6),
+        "total_frames": total_frames_out,
+        "total_duration_s": round(total_duration_out, 6),
         "probe": probe_summary,
         "loudness": loudness_info,
         "pacing_summary": _compute_global_pacing_summary(timeline),
@@ -3363,6 +4385,10 @@ def assemble_lecture(
         "elapsed_wall_s": elapsed,
         "updated_at": datetime.now(UTC).isoformat(),
     }
+    if caption_locale is not None:
+        report["caption_locale"] = caption_locale
+    if endscreen_meta is not None:
+        report["youtube_endscreen"] = endscreen_meta
     schemas.save_json_atomic(report_path, report)
     _update_project_manifest_after_assembly(
         workspace,
@@ -3372,6 +4398,7 @@ def assemble_lecture(
         music_bed_path=music_bed_path,
         target_lufs=target_lufs,
         enable_sfx=enable_sfx,
+        youtube_endscreen_s=effective_endscreen_s,
     )
     return report
 
@@ -3420,6 +4447,29 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="In draft mode, skip two-pass loudnorm and encode pre-master directly to AAC 128k.",
     )
     parser.add_argument(
+        "--caption-locale",
+        default=None,
+        help=(
+            "Optional BCP-47 caption wrapping locale (e.g. en-US, es-419, ja-JP, zh-CN, ko-KR). "
+            "Omit for legacy English/auto-CJK behavior."
+        ),
+    )
+    parser.add_argument(
+        "--youtube-endscreen",
+        action="store_true",
+        default=False,
+        help=(
+            "Opt-in: append a stream-parity ambient obsidian visual coda (default 15.0s, "
+            "zero narration, smooth music swell & exponential fade-out) for YouTube End-Screen cards."
+        ),
+    )
+    parser.add_argument(
+        "--endscreen-duration-s",
+        type=float,
+        default=ENDSCREEN_DEFAULT_DURATION_S,
+        help="YouTube end-screen coda duration in seconds, clamped to [10.0, 20.0] (default: 15.0).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Validate timeline, parity, captions & chapters without invoking FFmpeg muxing.",
@@ -3456,6 +4506,9 @@ def main(argv: list[str] | None = None) -> int:
             strict_timing=args.strict_timing,
             fast_draft=args.fast_draft,
             dry_run=args.dry_run,
+            caption_locale=args.caption_locale,
+            youtube_endscreen=args.youtube_endscreen,
+            endscreen_duration_s=args.endscreen_duration_s,
         )
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return EXIT_OK

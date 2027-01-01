@@ -2246,6 +2246,7 @@ def compute_assembly_input_hash(
     quality: Literal["draft", "final"] = "final",
     sfx_events_hashes: Sequence[tuple[str, str | None]] | None = None,
     enable_sfx: bool | None = None,
+    youtube_endscreen_s: float | None = None,
 ) -> str:
     """Node N5 (`assemble_final`/`assemble_draft`): canonical hash over scene MP4s, audio & music."""
     payload: dict[str, Any] = {
@@ -2260,6 +2261,8 @@ def compute_assembly_input_hash(
         payload["sfx_events"] = [[sid, h] for sid, h in sfx_events_hashes]
     if enable_sfx is not None:
         payload["enable_sfx"] = bool(enable_sfx)
+    if youtube_endscreen_s is not None and float(youtube_endscreen_s) > 0.0:
+        payload["youtube_endscreen_s"] = round(float(youtube_endscreen_s), 3)
     return canonical_sha256(payload)
 
 

@@ -961,8 +961,8 @@ def test_bundled_v5_webscene_assets_detects_missing_template_and_missing_hook(
 def test_v5_postprod_filters_advisory_warn_and_preflight_skip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """OPTIONAL_V5_FFMPEG_FILTERS=('lut3d',) is advisory --full-only and never weakens V4 locks."""
-    assert doctor.OPTIONAL_V5_FFMPEG_FILTERS == ("lut3d",)
+    """OPTIONAL_V5_FFMPEG_FILTERS=('lut3d', 'atempo') is advisory --full-only and never weakens V4 locks."""
+    assert doctor.OPTIONAL_V5_FFMPEG_FILTERS == ("lut3d", "atempo")
     assert doctor.REQUIRED_FFMPEG_FILTERS == (
         "loudnorm",
         "sidechaincompress",
@@ -988,7 +988,7 @@ def test_v5_postprod_filters_advisory_warn_and_preflight_skip(
 
     monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/usr/bin/{name}")
 
-    # Missing lut3d -> WARN (never FAIL), mentioning lutrgb fallback
+    # Missing both lut3d and atempo -> WARN (never FAIL), mentioning lutrgb fallback + atempo
     monkeypatch.setattr(
         doctor,
         "_run_cmd",
@@ -1001,17 +1001,33 @@ def test_v5_postprod_filters_advisory_warn_and_preflight_skip(
     assert v5_warn.status == "warn"
     assert "lut3d" in v5_warn.detail
     assert "lutrgb" in v5_warn.detail
+    assert "atempo" in v5_warn.detail
 
-    # Present lut3d -> PASS
+    # Present lut3d ONLY (missing atempo) -> WARN mentioning atempo
     monkeypatch.setattr(
         doctor,
         "_run_cmd",
         lambda args, **kw: subprocess.CompletedProcess(args, 0, " TSC lut3d V->V\n", ""),
     )
+    v5_warn_atempo = doctor.check_v5_postprod_filters(system="Linux")
+    assert v5_warn_atempo.id == "v5_postprod_filters"
+    assert v5_warn_atempo.status == "warn"
+    assert "atempo" in v5_warn_atempo.detail
+    assert "lut3d" not in v5_warn_atempo.detail
+
+    # Present both lut3d and atempo -> PASS
+    monkeypatch.setattr(
+        doctor,
+        "_run_cmd",
+        lambda args, **kw: subprocess.CompletedProcess(
+            args, 0, " TSC lut3d V->V\n ... atempo A->A\n", ""
+        ),
+    )
     v5_pass = doctor.check_v5_postprod_filters(system="Linux")
     assert v5_pass.id == "v5_postprod_filters"
     assert v5_pass.status == "pass"
     assert "lut3d" in v5_pass.detail
+    assert "atempo" in v5_pass.detail
 
 
 def test_bundled_v5_webscene_assets_verifies_phase2_templates(tmp_path: Path) -> None:
