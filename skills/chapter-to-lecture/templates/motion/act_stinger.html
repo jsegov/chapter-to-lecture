@@ -1,49 +1,54 @@
 <!DOCTYPE html>
-<html lang="en">
+<html
+  lang="en"
+  data-theme="{{ theme.theme_id if theme is defined and theme and theme.theme_id is defined else 'warm_chalkboard' }}"
+  data-polarity="{{ theme.polarity if theme is defined and theme and theme.polarity is defined else 'dark_matte' }}"
+  data-chrome="{{ theme.sub_engines.card_chrome if theme is defined and theme and theme.sub_engines is defined and theme.sub_engines.card_chrome is defined else 'chalk_outline' }}"
+>
 <head>
 <meta charset="utf-8" />
 {% set w_px = width_px | default(1920) %}
 {% set h_px = height_px | default(1080) %}
-{% set accent = spec.accent_hex | default(spec.accent_color | default('#58C4DD')) %}
+{% set accent = spec.accent_hex | default(spec.accent_color | default('var(--ctl-accent-primary)')) %}
 {% set dur_s = spec.duration_s | default(1.8) %}
 {% set icon_name = spec.icon | default('sparkles') %}
+<link rel="stylesheet" href="https://ctl.local/tokens.css" />
+{% if tokens_css is defined and tokens_css %}
+<style id="ctl-tokens-css">
+{{ tokens_css | safe }}
+</style>
+{% endif %}
 <style>
-  {% if font_uris is defined %}
-  {% if "cmunrm.ttf" in font_uris %}
-  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunrm.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
-  {% endif %}
-  {% if "cmunbx.ttf" in font_uris %}
-  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunbx.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
-  {% endif %}
-  {% if "Inter-Regular.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Regular.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
-  {% endif %}
-  {% if "Inter-Medium.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Medium.ttf"] }}') format('truetype'); font-weight: 500; font-style: normal; }
-  {% endif %}
-  {% if "Inter-SemiBold.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-SemiBold.ttf"] }}') format('truetype'); font-weight: 600; font-style: normal; }
-  {% endif %}
-  {% if "Inter-Bold.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Bold.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
-  {% endif %}
-  {% if "JetBrainsMonoNL-Medium.ttf" in font_uris %}
-  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_uris["JetBrainsMonoNL-Medium.ttf"] }}') format('truetype'); font-weight: 500; font-style: normal; }
-  {% endif %}
-  {% endif %}
+  /* Bundled offline SIL-OFL static .ttf fonts (exact 25-file bundle; zero remote requests) */
+  {% macro font_src(fname) %}{{ font_uris[fname] if font_uris is defined and fname in font_uris else ('https://ctl.local/fonts/' ~ fname) }}{% endmacro %}
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunrm.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunbx.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunti.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunbi.ttf") }}') format('truetype'); font-weight: 700; font-style: italic; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-SemiBold.ttf") }}') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-Italic.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-SemiBold.ttf") }}') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_src("IBMPlexMono-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_src("IBMPlexMono-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_src("IBMPlexMono-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-SemiBold.ttf") }}') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Black.ttf") }}') format('truetype'); font-weight: 900; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Italic.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Italic.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
 
   :root {
-    --obsidian-center: #0B111C;
-    --obsidian-edge: #030509;
-    --card-top: #131924;
-    --card-bottom: #0B0F17;
-    --border: #30363D;
-    --text: #F0F6FC;
-    --muted: #9BA3B0;
     --accent: {{ accent }};
-    --font-sans: 'Inter', sans-serif;
-    --font-serif: 'CMU Serif', serif;
-    --font-mono: 'JetBrainsMonoNL', monospace;
   }
 
   * {
@@ -56,9 +61,9 @@
     width: {{ w_px }}px;
     height: {{ h_px }}px;
     overflow: hidden;
-    background: var(--obsidian-edge);
-    color: var(--text);
-    font-family: var(--font-sans);
+    background: var(--ctl-bg-canvas);
+    color: var(--ctl-text-primary);
+    font-family: var(--ctl-font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: geometricPrecision;
   }
@@ -72,43 +77,33 @@
     align-items: center;
     justify-content: center;
     background:
-      radial-gradient(ellipse 68% 62% at 50% 45%, var(--obsidian-center) 0%, var(--obsidian-edge) 100%);
+      radial-gradient(ellipse 68% 62% at 46% 42%, var(--ctl-bg-center) 0%, var(--ctl-bg-canvas) 62%, var(--ctl-bg-edge) 100%);
   }
 
-  .stage-dots {
+  .stage-texture {
     position: absolute;
     inset: 0;
-    background-image: radial-gradient(rgba(165, 195, 225, 0.14) 1.25px, transparent 1.25px);
-    background-size: 48px 48px;
-    background-position: 24px 24px;
-    -webkit-mask-image: radial-gradient(ellipse 62% 54% at 50% 46%, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.0) 82%);
-    mask-image: radial-gradient(ellipse 62% 54% at 50% 46%, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.0) 82%);
     pointer-events: none;
+    background-image:
+      radial-gradient(ellipse 52% 40% at 32% 30%, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 0%, transparent 72%);
   }
 
-  .ambient-glow {
-    position: absolute;
-    width: 980px;
-    height: 540px;
-    border-radius: 50%;
-    background: radial-gradient(ellipse at center, var(--accent) 0%, transparent 72%);
-    opacity: 0;
-    filter: blur(72px);
-    pointer-events: none;
-    transform: translateY(-20px) scale(0.9);
+  [data-theme="engineering_vellum"] .stage-texture {
+    background-image:
+      linear-gradient(to right, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 1px, transparent 1px),
+      linear-gradient(to right, color-mix(in srgb, var(--ctl-text-primary) 5.0%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--ctl-text-primary) 5.0%, transparent) 1px, transparent 1px);
+    background-size: 24px 24px, 24px 24px, 120px 120px, 120px 120px;
   }
 
   .stinger-card {
     position: relative;
     width: min(1320px, 78%);
     padding: 64px 76px 68px 76px;
-    border-radius: 24px;
-    background: linear-gradient(180deg, rgba(19, 25, 36, 0.94) 0%, rgba(11, 15, 23, 0.96) 100%);
-    border: 1.5px solid rgba(48, 54, 61, 0.92);
-    box-shadow:
-      0 32px 84px rgba(0, 0, 0, 0.55),
-      inset 0 1px 0 rgba(255, 255, 255, 0.12),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.5);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface);
+    border: 1.5px solid var(--ctl-border);
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -118,38 +113,25 @@
     transform: translateY(20px) scale(0.975);
   }
 
+  [data-polarity="light_paper"] .stinger-card {
+    background: var(--ctl-surface-elevated);
+  }
+
   .accent-bar-track {
     position: absolute;
     top: 0;
     left: 0;
     right: 0;
     height: 4px;
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--ctl-border-soft);
   }
 
   .accent-bar-fill {
     width: 100%;
     height: 100%;
-    background: linear-gradient(90deg, var(--accent) 0%, rgba(255, 255, 255, 0.85) 55%, var(--accent) 100%);
+    background: var(--accent);
     transform-origin: left center;
     transform: scaleX(0);
-    box-shadow: 0 0 24px var(--accent);
-  }
-
-  .shimmer-band {
-    position: absolute;
-    top: -20%;
-    left: 0;
-    width: 34%;
-    height: 140%;
-    background: linear-gradient(
-      105deg,
-      rgba(255, 255, 255, 0) 0%,
-      rgba(255, 255, 255, 0.075) 50%,
-      rgba(255, 255, 255, 0) 100%
-    );
-    transform: translateX(-140%);
-    pointer-events: none;
   }
 
   .top-row {
@@ -162,28 +144,16 @@
   .icon-badge {
     width: 68px;
     height: 68px;
-    border-radius: 18px;
-    background: linear-gradient(145deg, rgba(22, 27, 34, 0.96) 0%, rgba(11, 15, 23, 0.98) 100%);
-    border: 1.5px solid rgba(255, 255, 255, 0.14);
-    box-shadow:
-      0 0 32px rgba(0, 0, 0, 0.45),
-      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface-elevated);
+    border: 1.5px solid var(--accent);
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
     opacity: 0;
-    transform: scale(0.82);
+    transform: scale(0.86);
     position: relative;
-  }
-
-  .icon-badge::after {
-    content: "";
-    position: absolute;
-    inset: -2px;
-    border-radius: 19px;
-    border: 1.5px solid var(--accent);
-    opacity: 0.45;
   }
 
   .ctl-icon {
@@ -199,7 +169,7 @@
     display: inline-flex;
     align-items: center;
     gap: 12px;
-    font-family: var(--font-sans);
+    font-family: var(--ctl-font-sans);
     font-size: 20px;
     font-weight: 600;
     letter-spacing: 0.18em;
@@ -214,27 +184,26 @@
     height: 9px;
     border-radius: 50%;
     background: var(--accent);
-    box-shadow: 0 0 14px var(--accent);
     flex-shrink: 0;
   }
 
   .stinger-title {
-    font-family: var(--font-serif);
+    font-family: var(--ctl-font-display);
     font-size: 68px;
     font-weight: 700;
     line-height: 1.12;
     letter-spacing: -0.015em;
-    color: var(--text);
+    color: var(--ctl-text-primary);
     opacity: 0;
     transform: translateY(42px);
   }
 
   .stinger-subtitle {
-    font-family: var(--font-sans);
+    font-family: var(--ctl-font-sans);
     font-size: 28px;
     font-weight: 400;
     line-height: 1.42;
-    color: var(--muted);
+    color: var(--ctl-text-muted);
     max-width: 1020px;
     opacity: 0;
     transform: translateY(24px);
@@ -242,17 +211,17 @@
 
   .divider-line {
     width: 100%;
-    height: 1px;
-    background: linear-gradient(90deg, var(--accent) 0%, rgba(48, 54, 61, 0.5) 45%, transparent 100%);
+    height: 1.5px;
+    background: linear-gradient(90deg, var(--accent) 0%, var(--ctl-border) 48%, transparent 100%);
     transform-origin: left center;
     transform: scaleX(0);
-    opacity: 0.65;
+    opacity: 0.78;
   }
 
   .exit-curtain {
     position: absolute;
     inset: 0;
-    background: var(--obsidian-edge);
+    background: var(--ctl-bg-edge);
     opacity: 0;
     pointer-events: none;
   }
@@ -260,23 +229,21 @@
 </head>
 <body>
   <div id="motion-root">
-    <div class="stage-dots"></div>
-    <div class="ambient-glow" id="ambient-glow"></div>
+    <div class="stage-texture" aria-hidden="true"></div>
 
     <div class="stinger-card" id="stinger-card" data-anchor="stinger_card">
       <div class="accent-bar-track">
         <div class="accent-bar-fill" id="accent-bar-fill"></div>
       </div>
-      <div class="shimmer-band" id="shimmer-band"></div>
 
       <div class="top-row">
         <div class="icon-badge" id="icon-badge" data-anchor="icon_badge">
           {% if spec.icon_svg %}
             {{ spec.icon_svg | safe }}
           {% elif icon is defined and icon is callable %}
-            {{ icon(icon_name, color=accent, size=34, stroke_width=2.0) }}
+            {{ icon(icon_name, color=spec.accent_hex | default(spec.accent_color | default('currentColor')), size=34, stroke_width=2.0) }}
           {% else %}
-            <svg class="ctl-icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="{{ accent }}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg class="ctl-icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
               <path d="M20 3v4" />
               <path d="M22 5h-4" />
@@ -310,18 +277,25 @@
 
   <script>
     (function () {
+      var tok = window.__ctlTokens && typeof window.__ctlTokens === 'object' ? window.__ctlTokens : null;
+      if (tok) {
+        if (tok.theme_id) document.documentElement.setAttribute('data-theme', String(tok.theme_id));
+        if (tok.polarity) document.documentElement.setAttribute('data-polarity', String(tok.polarity));
+        if (tok.sub_engines && tok.sub_engines.card_chrome) {
+          document.documentElement.setAttribute('data-chrome', String(tok.sub_engines.card_chrome));
+        }
+      }
+
       const DURATION = Math.max(0.5, Number({{ dur_s | tojson }}) || 1.8);
       const scale = DURATION / 1.8;
 
       const card = document.getElementById('stinger-card');
-      const glow = document.getElementById('ambient-glow');
       const accentBar = document.getElementById('accent-bar-fill');
       const iconBadge = document.getElementById('icon-badge');
       const actKicker = document.getElementById('act-kicker');
       const divider = document.getElementById('divider-line');
       const titleEl = document.getElementById('stinger-title');
       const subtitleEl = document.getElementById('stinger-subtitle');
-      const shimmer = document.getElementById('shimmer-band');
       const exitCurtain = document.getElementById('exit-curtain');
 
       function clamp(x, lo, hi) {
@@ -347,14 +321,9 @@
         return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
       }
 
-      function easeInOutCubic(x) {
-        return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
-      }
-
       window.__ctlSetTime = function (tSeconds) {
         const t = clamp(Number(tSeconds) || 0, 0, DURATION);
 
-        // Card entrance (0.00 -> 0.42s scaled)
         const pCard = easeOutCubic(progress(t, 0.0, 0.42 * scale));
         const pExit = easeInCubic(progress(t, Math.max(0.0, DURATION - 0.30 * Math.min(scale, 1.0)), DURATION));
 
@@ -363,50 +332,32 @@
         card.style.opacity = String(pCard);
         card.style.transform = `translateY(${cardY.toFixed(2)}px) scale(${cardScale.toFixed(4)})`;
 
-        // Ambient glow bloom
-        const pGlow = easeOutCubic(progress(t, 0.05 * scale, 0.65 * scale));
-        glow.style.opacity = String((0.16 * pGlow * (1 - pExit)).toFixed(4));
-        glow.style.transform = `translateY(-20px) scale(${(0.9 + 0.14 * pGlow).toFixed(4)})`;
-
-        // Accent bar horizontal sweep (0.00 -> 0.45s scaled)
         const pBar = easeOutCubic(progress(t, 0.0, 0.45 * scale));
         accentBar.style.transform = `scaleX(${pBar.toFixed(4)})`;
 
-        // Icon badge pop (0.06 -> 0.46s scaled)
         const pIconRaw = progress(t, 0.06 * scale, 0.46 * scale);
         const pIcon = pIconRaw > 0 ? easeOutBack(pIconRaw) : 0;
         iconBadge.style.opacity = String(clamp(pIconRaw * 1.4, 0, 1).toFixed(4));
-        iconBadge.style.transform = `scale(${(0.82 + 0.18 * pIcon).toFixed(4)})`;
+        iconBadge.style.transform = `scale(${(0.86 + 0.14 * pIcon).toFixed(4)})`;
 
-        // Act kicker slide-up (0.12 -> 0.52s scaled)
         const pKicker = easeOutCubic(progress(t, 0.12 * scale, 0.52 * scale));
         actKicker.style.opacity = String(pKicker.toFixed(4));
         actKicker.style.transform = `translateY(${((1 - pKicker) * 28).toFixed(2)}px)`;
 
-        // Hairline divider sweep (0.16 -> 0.56s scaled)
         const pDiv = easeOutCubic(progress(t, 0.16 * scale, 0.56 * scale));
         divider.style.transform = `scaleX(${pDiv.toFixed(4)})`;
 
-        // Title slide-up (0.20 -> 0.66s scaled)
         const pTitle = easeOutCubic(progress(t, 0.20 * scale, 0.66 * scale));
         titleEl.style.opacity = String(pTitle.toFixed(4));
         titleEl.style.transform = `translateY(${((1 - pTitle) * 42).toFixed(2)}px)`;
 
-        // Optional subtitle slide-up (0.32 -> 0.76s scaled)
         if (subtitleEl) {
           const pSub = easeOutCubic(progress(t, 0.32 * scale, 0.76 * scale));
           subtitleEl.style.opacity = String(pSub.toFixed(4));
           subtitleEl.style.transform = `translateY(${((1 - pSub) * 24).toFixed(2)}px)`;
         }
 
-        // Specular shimmer sweep (0.55 -> 1.20s scaled)
-        const pShim = easeInOutCubic(progress(t, 0.55 * scale, 1.20 * scale));
-        const shimX = -140 + pShim * 480;
-        shimmer.style.transform = `translateX(${shimX.toFixed(2)}%)`;
-
-        // Clean dip-to-obsidian exit envelope
         exitCurtain.style.opacity = String(pExit.toFixed(4));
-
         return true;
       };
 

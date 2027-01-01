@@ -1,7 +1,8 @@
-"""Native ``gemini-nano-banana-3`` GenMedia producer, 5-stage unification baker & Gate B.5 QA.
+"""Native ``gemini-nano-banana-3`` GenMedia producer, dual-polarity baker & Gate B.5 QA.
 
-Imported by ``render_assets.py`` for V4/V5 ``editorial_standard`` assets
-(``producer in ("editorial_plate", "icon_emblem")``).
+Imported by ``render_assets.py`` for V6 3-Theme ``editorial_standard`` assets
+(``producer in ("editorial_plate", "icon_emblem", "omni_video")``) across
+``warm_chalkboard`` (primary default), ``engineering_vellum``, and ``editorial_broadsheet``.
 
 Key responsibilities:
   1. Verified ``google-genai>=3.0`` (``3.12.0``) ``v1beta`` NB3 client (``timeout=300_000``):
@@ -14,17 +15,20 @@ Key responsibilities:
        clause, default ``thinking_level="medium"``, hard ban on ``service_tier="flex"`` for NB3,
        and stateless ``generateContent`` JSONL Batch API helpers (50% off).
      - Real post-call modality-split billing via ``gemini_qa.extract_usage_telemetry()``.
-  2. 5-stage deterministic unification baker (``postprocess_genmedia_plate``, pure Pillow + NumPy):
-     - Stage 1: Opaque dark-floor toe (``RGB < 14 -> #06090F``) + 44px feathered edge vignette
-       (``#080C14``), OR RGBA micro-alpha fringe cleanup (``alpha < 8 -> 0``) + matte de-fringing.
-     - Stage 2: Soft luminance ceiling (``peak <= 0.86``, ``mean <= 0.34``).
-     - Stage 3: Gentle chromatic pull (``strength=0.25``) toward canonical ``_C`` accents while
-       leaving dark neutral obsidian untouched.
-     - Stage 4: Dynamic saturation pre-compensation (``1.0 / saturation_boost``).
-     - Stage 5: Tight non-empty alpha bounding box (``alpha >= 16``) as ``NormalizedBox``.
+  2. Dual-polarity 5-stage deterministic unification baker (``postprocess_genmedia_plate``,
+     pure Pillow + NumPy, zero ``scipy``):
+     - ``dark_matte`` (``warm_chalkboard``): matte slate toe toward ``#19231F`` + 36px feather,
+       soft peak ceiling (``<= 0.90``), mean guard (``<= 0.45``), ``black_floor_p05 in [0.05, 0.18]``.
+     - ``light_paper`` (``engineering_vellum``, ``editorial_broadsheet``): white-point normalization
+       + near-white paper shoulder + 44px ``#FFFFFF`` multiply fade (``0.00 ΔE`` seam, zero dark
+       vignette!), velvety ink-floor lift (``p05 >= 0.04``), and ``mean_luma in [0.62, 0.96]``.
+     - Neutral-chroma-protected hue pull toward active theme ``accent_hues_deg``, dynamic
+       saturation pre-compensation (``1.0 / theme.postprod.saturation_boost``), and tight bounds.
   3. Gate B.5 automated cohesion QA & clean fallback (``run_gate_b5_qa``):
-     - Stage 1: Free deterministic NumPy telemetry short-circuit (``$0.00``).
-     - Stage 2: Fast zero-output ``gemini-decision-2`` 7-question typed triage auto-accept path.
+     - Stage 1: Free deterministic NumPy telemetry short-circuit (``$0.00``) driven by
+       ``ThemeBakerProfile``.
+     - Stage 2: Fast zero-output ``gemini-decision-2`` 7-question typed triage auto-accept path
+       driven by ``ThemeQARubric`` (``bas_theme_palette_match``).
      - Stage 3: Selective ``gemini-helium`` (``thinking_level="low"``) OCR token extraction &
        side-by-side VLM cohesion rubric escalation only on failure / low confidence.
      - Up to 2 targeted retries; clean ``fallback_used=True`` sentinel on exhaustion, missing
@@ -60,6 +64,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import ctl_tokens
 import gemini_qa
 import schemas
 import visual_bible as visual_bible_mod
@@ -67,7 +72,7 @@ import visual_bible as visual_bible_mod
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Constants, Pricing & Locked Aesthetic Parameters
+# Constants, Pricing & V6 3-Theme Manifest Resolution
 # ---------------------------------------------------------------------------
 
 GENMEDIA_MODEL = gemini_qa.GEMINI_NB3_MODEL
@@ -92,6 +97,56 @@ NB3_THINKING_OVERHEAD_USD = 0.018
 DECISION_QA_CALL_COST_USD = gemini_qa.DECISION_FALLBACK_COST_USD
 VLM_QA_CALL_COST_USD = gemini_qa.CRITIC_FALLBACK_COST_USD
 
+_DEFAULT_THEME: schemas.ThemeManifest = schemas.load_theme_manifest(schemas.DEFAULT_THEME_ID)
+
+
+def _resolve_theme(
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
+    *,
+    visual_bible: schemas.BookVisualBible | None = None,
+    workspace_dir: str | Path | None = None,
+    book_dir: str | Path | None = None,
+) -> schemas.ThemeManifest:
+    """Resolve the active V6 ``ThemeManifest`` from explicit theme, visual bible, or workspace."""
+    if isinstance(theme, schemas.ThemeManifest):
+        return theme
+    if isinstance(theme, Mapping):
+        ctl_tokens.check_not_removed_obsidian_theme(
+            theme.get("theme_id"),
+            source="genmedia_assets.theme",
+            book_dir=book_dir,
+        )
+        manifest = schemas.ThemeManifest.model_validate(theme)
+        if manifest.theme_sha256 is None:
+            manifest = manifest.model_copy(
+                update={"theme_sha256": schemas.compute_theme_sha256(manifest)}
+            )
+        return manifest
+    if isinstance(theme, str) and theme.strip():
+        ctl_tokens.check_not_removed_obsidian_theme(
+            theme,
+            source="genmedia_assets.theme",
+            book_dir=book_dir,
+        )
+        return schemas.load_theme_manifest(theme.strip())
+    if visual_bible is not None:
+        return schemas.load_theme_manifest(visual_bible.aesthetic_preset)
+    if workspace_dir is not None or book_dir is not None:
+        return schemas.resolve_theme_manifest(workspace_dir or book_dir)
+    return _DEFAULT_THEME
+
+
+def build_omni_continuity_clause(
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
+) -> str:
+    """Return theme-native continuity clause for ``gemini-omni-1.2-flash`` clips."""
+    resolved = _resolve_theme(theme)
+    return (
+        "Single unbroken continuous camera shot, zero scene cuts, zero text, zero letters, "
+        f"zero logos. {resolved.prompt_dna.omni_continuity_clause}"
+    )
+
+
 # Milestone 2C `omni_video` (`gemini-omni-1.2-flash`) locked contracts
 VALID_OMNI_MODES: frozenset[str] = frozenset(
     {"first_last_interp", "image_to_video", "ambient_loop"}
@@ -114,32 +169,48 @@ OMNI_FRAME0_MAE_MAX = 0.05
 OMNI_LASTFRAME_MAE_MAX = 0.05
 OMNI_DECISION_NOUL_MIN = 0.75
 OMNI_DECISION_CONF_MIN = 0.70
-OMNI_CONTINUITY_CLAUSE = (
-    "Single unbroken continuous camera shot, zero scene cuts, zero text, zero letters, "
-    "zero logos, preserve exact obsidian architecture and dark #06090F void background."
-)
+OMNI_CONTINUITY_CLAUSE = build_omni_continuity_clause(_DEFAULT_THEME)
 OMNI_DECISION_CHECKS: tuple[str, ...] = (
     "single_continuous_shot_no_cuts",
     "zero_hallucinated_text",
     "architectural_continuity",
-    "obsidian_palette_cohesion",
+    "theme_palette_cohesion",
     "smooth_artifact_free_motion",
 )
 
-# Milestone 2C 3D surface normals & isometric warp guardrails
-NORMAL_RELIGHT_MIN_AMBIENT = 0.78
+# Milestone 2C 3D surface normals & isometric warp guardrails (matte studio calibration)
+NORMAL_RELIGHT_MIN_AMBIENT: float = float(_DEFAULT_THEME.sub_engines.relight_ambient_floor)
+NORMAL_RELIGHT_DEFAULTS: dict[schemas.ThemePolarity, dict[str, Any]] = {
+    "dark_matte": {
+        "ambient": 0.84,
+        "diffuse_strength": 0.24,
+        "specular_strength": 0.08,
+        "shininess": 14.0,
+        "light_color": "#F2EDE2",
+        "peak_luma_cap": 0.90,
+    },
+    "light_paper": {
+        "ambient": 0.90,
+        "diffuse_strength": 0.16,
+        "specular_strength": 0.04,
+        "shininess": 10.0,
+        "light_color": "#FFF8EC",
+        "peak_luma_cap": 0.99,
+    },
+}
 MAX_ISOMETRIC_DEPTH_PARALLAX_PX = 6
 DEFAULT_LUT_SIZE = 33
-DEFAULT_LUT_BLACK_FLOOR_RGB: tuple[int, int, int] = (6, 9, 15)
+DEFAULT_LUT_FLOOR_RGB: tuple[int, int, int] = tuple(_DEFAULT_THEME.baker.lut_floor_rgb)  # type: ignore[assignment]
+DEFAULT_LUT_CEIL_RGB: tuple[int, int, int] = tuple(_DEFAULT_THEME.baker.lut_ceil_rgb)  # type: ignore[assignment]
+DEFAULT_LUT_BLACK_FLOOR_RGB: tuple[int, int, int] = DEFAULT_LUT_FLOOR_RGB
 
-# Canonical 6 _C accent target hues in degrees [0, 360):
-# coral #FC6255, amber #FFFF00, emerald #83C167, teal #5CD0B3, cyan #58C4DD, purple #9A72AC
-CANONICAL_ACCENT_HUES_DEG: tuple[float, ...] = (4.7, 60.0, 101.3, 165.0, 191.3, 281.4)
+# Default accent hues loaded from active default theme manifest (`warm_chalkboard`)
+CANONICAL_ACCENT_HUES_DEG: tuple[float, ...] = tuple(_DEFAULT_THEME.baker.accent_hues_deg)
 
 DEFAULT_BIBLE_REFERENCE_ORDER: tuple[schemas.VisualBiblePlateId, ...] = (
-    "ref_world_isometric",
+    "ref_world_campus",
     "ref_metaphor_object",
-    "ref_human_silhouette",
+    "ref_human_cast",
 )
 
 STRICT_ZERO_TEXT_CLAUSE = (
@@ -151,19 +222,20 @@ SURFACE_NORMALS_PROMPT = (
     "Generate an exact pixel-aligned camera-space 3D surface normal map for the attached "
     "illustration at identical framing, geometry, and camera angle. Encode unit surface "
     "normals (nx, ny, nz) into RGB channels strictly as R = (1 - nx) / 2, G = (1 + ny) / 2, "
-    "B = (1 + nz) / 2 (flat camera-facing surfaces = neutral lavender-blue RGB 128,128,255; "
-    "dark void background encoded as flat camera-facing normal RGB 128,128,255). "
-    "Smooth anti-aliased geometry. Output ONLY the image, zero text commentary. "
-    f"{STRICT_ZERO_TEXT_CLAUSE}"
+    "B = (1 + nz) / 2 (flat camera-facing surfaces and flat substrate background areas = "
+    "neutral lavender-blue RGB 128,128,255). Smooth anti-aliased geometry. Output ONLY the "
+    f"image, zero text commentary. {STRICT_ZERO_TEXT_CLAUSE}"
 )
 
-# Gate B.5 thresholds (locked to V4/V5 Tier 2 spec + Gate 1 H6 calibration)
-GATE_B5_POST_GAMUT_MIN = 0.82
-GATE_B5_PRE_GAMUT_MIN = 0.65
-GATE_B5_PRE_LUMA_MAX = 0.62
-GATE_B5_POST_LUMA_MAX = 0.34
-GATE_B5_POST_PEAK_MAX = 0.86
-GATE_B5_BLACK_FLOOR_MAX = 0.045
+# Gate B.5 default thresholds (loaded from warm_chalkboard ThemeBakerProfile + Gate 1 H6 calibration)
+GATE_B5_POST_GAMUT_MIN: float = float(_DEFAULT_THEME.baker.post_gamut_min)
+GATE_B5_PRE_GAMUT_MIN: float = float(_DEFAULT_THEME.baker.pre_gamut_min)
+GATE_B5_PRE_LUMA_MAX: float = float(_DEFAULT_THEME.baker.pre_mean_luma_bounds[1])
+GATE_B5_POST_LUMA_MAX: float = float(_DEFAULT_THEME.baker.mean_luma_bounds[1])
+GATE_B5_POST_PEAK_MAX: float = float(_DEFAULT_THEME.baker.post_peak_luma_cap)
+GATE_B5_BLACK_FLOOR_BOUNDS: tuple[float, float] = tuple(
+    _DEFAULT_THEME.baker.black_floor_p05_bounds or (0.05, 0.18)
+)  # type: ignore[assignment]
 GATE_B5_RGBA_OPAQUE_MIN = 0.02
 GATE_B5_RGBA_OPAQUE_MAX = 0.92
 GATE_B5_COHESION_MIN = 4.0
@@ -178,7 +250,7 @@ DECISION_BINARY_CONF_MIN = 0.70
 DECISION_COHESION_SCORE_MIN = GATE_B5_COHESION_MIN
 
 _COHESION_BINARY_FLAGS: tuple[str, ...] = (
-    "bas_obsidian_palette_match",
+    "bas_theme_palette_match",
     "bas_accent_restraint",
     "bas_no_uncanny_faces",
     "dsg_subject_matches_prompt",
@@ -186,7 +258,7 @@ _COHESION_BINARY_FLAGS: tuple[str, ...] = (
 )
 
 DECISION_BINARY_NOUL_THRESHOLDS: dict[str, float] = {
-    "bas_obsidian_palette_match": DECISION_BINARY_NOUL_MIN,
+    "bas_theme_palette_match": DECISION_BINARY_NOUL_MIN,
     "bas_accent_restraint": DECISION_BINARY_NOUL_MIN,
     "bas_no_uncanny_faces": DECISION_BINARY_NOUL_MIN,
     "dsg_subject_matches_prompt": DECISION_DSG_NOUL_MIN,
@@ -238,7 +310,7 @@ class CohesionAuditResult(BaseModel):
     """Strict structured response for Gate B.5 side-by-side VLM cohesion audit."""
 
     cohesion_score: float = Field(..., ge=0.0, le=5.0)
-    bas_obsidian_palette_match: bool = True
+    bas_theme_palette_match: bool = True
     bas_accent_restraint: bool = True
     bas_no_uncanny_faces: bool = True
     dsg_subject_matches_prompt: bool = True
@@ -412,11 +484,17 @@ def _is_safety_filter_error(exc: BaseException) -> bool:
     )
 
 
-def _clinical_geometric_rewrite(prompt: str) -> str:
-    """Reframe a prompt into strictly abstract geometric obsidian architecture after safety block."""
+def _clinical_geometric_rewrite(
+    prompt: str,
+    *,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
+) -> str:
+    """Reframe a prompt into strictly abstract theme-native technical geometry after safety block."""
+    resolved = _resolve_theme(theme)
     return (
-        "Strictly abstract minimalist technical geometry only: matte dark-obsidian architectural "
-        "prisms, calibration rings, and luminous optical glass conduits on deep void #06090F. "
+        f"Strictly abstract minimalist technical geometry only in {resolved.display_name} style: "
+        f"{resolved.prompt_dna.immutable_prefix} "
+        "Abstract calibration scales, geometric drafting blocks, and diagram connectors only. "
         "NO human bodies, NO faces, NO organic anatomy, NO weapons, NO sensitive imagery. "
         f"{STRICT_ZERO_TEXT_CLAUSE} "
         f"Abstract visual metaphor derived from: {prompt}"
@@ -665,15 +743,24 @@ def build_genmedia_prompt(
     spec: Mapping[str, Any],
     producer: str,
     visual_bible: schemas.BookVisualBible | None,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
     layers: int = 1,
     transparent_rgba: bool = False,
     ref_roles: Sequence[tuple[str, str]] = (),
     retry_critique: str | None = None,
 ) -> str:
-    """Assemble the locked style-prefix + negative-ban + subject prompt for NB3."""
-    style_lock = (
-        visual_bible.style_lock if visual_bible is not None else schemas.VisualBibleStyleLock()
-    )
+    """Assemble the theme-locked style-prefix + negative-ban + subject prompt for NB3."""
+    resolved = _resolve_theme(theme, visual_bible=visual_bible)
+    if visual_bible is not None and (
+        theme is None or resolved.theme_id == visual_bible.aesthetic_preset
+    ):
+        style_lock = visual_bible.style_lock
+    else:
+        style_lock = schemas.VisualBibleStyleLock(
+            immutable_prefix=resolved.prompt_dna.immutable_prefix,
+            negative_constraints=list(resolved.prompt_dna.negative_constraints),
+            human_rule=resolved.prompt_dna.human_rule,
+        )
     sections: list[str] = [style_lock.immutable_prefix]
 
     if ref_roles:
@@ -683,7 +770,7 @@ def build_genmedia_prompt(
         sections.append("ATTACHED MASTER STYLE REFERENCES: " + "; ".join(ref_lines) + ".")
 
     subject = str(spec.get("prompt", "")).strip()
-    if any(rid == "ref_human_silhouette" for rid, _ in ref_roles) or any(
+    if any(rid == "ref_human_cast" for rid, _ in ref_roles) or any(
         kw in subject.lower()
         for kw in ("human", "person", "team", "reviewer", "engineer", "people")
     ):
@@ -699,7 +786,7 @@ def build_genmedia_prompt(
     accent_hexes = spec.get("accent_hexes") or []
     if accent_hexes:
         accents_str = ", ".join(str(hx) for hx in accent_hexes)
-        sections.append(f"ALLOWED ACCENTS: strictly restrict luminous highlights to {accents_str}.")
+        sections.append(f"ALLOWED ACCENTS: strictly restrict palette highlights to {accents_str}.")
 
     if producer == "icon_emblem" or (layers == 1 and transparent_rgba):
         sections.append(
@@ -708,17 +795,22 @@ def build_genmedia_prompt(
         )
     elif 2 <= layers <= MAX_NB3_LAYERS:
         layer_descs = spec.get("layer_descriptions") or []
+        substrate_desc = (
+            f"clean matte {resolved.display_name} substrate ({resolved.surfaces.canvas_bg})"
+            if resolved.polarity == "dark_matte"
+            else f"pure flat uniform white paper (#FFFFFF for multiply onto {resolved.surfaces.canvas_bg})"
+        )
         if layer_descs:
             desc_str = " | ".join(str(d) for d in layer_descs)
         else:
             desc_str = (
-                "Layer 0: matte dark-obsidian environment backdrop; "
+                f"Layer 0: {substrate_desc} environment backdrop; "
                 f"Layer 1..Layer {layers - 1}: isolated foreground subject layers on transparent alpha"
             )
         sections.append(
             f"MULTI-LAYER DECOMPOSITION: Decompose this illustration into exactly {layers} "
             f"pixel-registered layers at identical canvas dimensions (Layer 0 .. Layer {layers - 1}): "
-            f"Layer 0 = clean matte dark-obsidian environment/backdrop with foreground subjects removed; "
+            f"Layer 0 = {substrate_desc} environment/backdrop with foreground subjects removed; "
             f"Layer 1..Layer {layers - 1} = isolated foreground subject layers on transparent alpha "
             f"matching the exact layer descriptions below: {desc_str}."
         )
@@ -756,7 +848,7 @@ def build_nb3_request_kwargs(
     Enforces verified 2027 API contracts:
       - ``layers in range(1, 7)`` (``MAX_NB3_LAYERS = 6``).
       - ``layers == 1``: sets ``response_format["background"]`` to ``"transparent"`` or ``"opaque"``.
-      - ``2 <= layers <= 6``: OMITS ``background`` so Layer 0 stays opaque obsidian while
+      - ``2 <= layers <= 6``: OMITS ``background`` so Layer 0 stays opaque substrate while
         Layers ``1..N-1`` return full-canvas transparent RGBA cutouts.
       - Custom ``WIDTHxHEIGHT``: places ``image_size`` inside ``generation_config["image_config"]``
         and OMITS both ``aspect_ratio`` and ``image_size`` from ``response_format``.
@@ -1325,24 +1417,33 @@ def _compute_gamut_share(
     rgb: np.ndarray,
     active_mask: np.ndarray,
     *,
-    hue_tolerance_deg: float = 26.0,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
+    hue_tolerance_deg: float = 28.0,
 ) -> float:
-    """Compute fraction of active pixels in dark obsidian slate OR within ±26° of ``_C`` accents."""
+    """Compute fraction of active pixels within the active theme's substrate + accent gamut."""
     if not bool(active_mask.any()):
         return 0.0
+    resolved = _resolve_theme(theme)
     active_rgb = rgb[active_mask]
     h_deg, s, v = _rgb_to_hsv(active_rgb)
-
-    # Dark obsidian slate includes low-sat dark tones (S < 0.28, V < 0.32) as well as
-    # deep obsidian void pixels like #06090F / #080C14 where max-min chroma < 0.065.
     chroma = s * v
-    is_dark_slate = (v < 0.32) & ((s < 0.28) | (chroma < 0.065))
 
-    targets = np.array(CANONICAL_ACCENT_HUES_DEG, dtype=np.float32)
+    targets = np.array(resolved.baker.accent_hues_deg, dtype=np.float32)
     diffs = np.abs(((targets[None, :] - h_deg[:, None] + 180.0) % 360.0) - 180.0)
-    near_accent = (diffs.min(axis=-1) <= hue_tolerance_deg) & (s >= 0.10)
+    near_accent = (diffs.min(axis=-1) <= float(hue_tolerance_deg)) & (s >= 0.10)
 
-    in_gamut = is_dark_slate | near_accent
+    if resolved.polarity == "light_paper":
+        # Warm paper neutrals (white/vellum/cotton), dark ink neutrals, and graphite hatching
+        is_paper_neutral = (v > 0.72) & (s < 0.16)
+        is_ink_neutral = (v < 0.46) & ((s < 0.28) | (chroma < 0.11))
+        is_graphite_neutral = s < 0.12
+        in_gamut = is_paper_neutral | is_ink_neutral | is_graphite_neutral | near_accent
+    else:
+        # Matte green-slate substrate neutrals + warm chalk ivory neutrals
+        is_slate_neutral = (v < 0.38) & ((s < 0.36) | (chroma < 0.09))
+        is_chalk_ivory = (v > 0.65) & (s < 0.16)
+        in_gamut = is_slate_neutral | is_chalk_ivory | near_accent
+
     return float(in_gamut.mean())
 
 
@@ -1354,6 +1455,32 @@ def compute_tight_alpha_bounds(
     """Compute tight normalized bounding box over pixels with ``alpha >= threshold``."""
     h, w = alpha.shape[:2]
     mask = alpha >= threshold
+    if not bool(mask.any()):
+        return {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+    ys, xs = np.nonzero(mask)
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    return {
+        "x": round(x0 / float(w), 6),
+        "y": round(y0 / float(h), 6),
+        "w": round((x1 - x0) / float(w), 6),
+        "h": round((y1 - y0) / float(h), 6),
+    }
+
+
+def _compute_non_background_bounds(
+    rgb_u8: np.ndarray,
+    *,
+    theme: schemas.ThemeManifest,
+) -> dict[str, float]:
+    """Compute tight subject bounding box for opaque plates (ink-on-paper or chalk-on-slate)."""
+    h, w = rgb_u8.shape[:2]
+    if theme.polarity == "light_paper":
+        mask = rgb_u8.min(axis=-1) <= 240
+    else:
+        bg_rgb = np.array(visual_bible_mod._hex_to_rgb(theme.surfaces.canvas_bg), dtype=np.float32)
+        dist = np.linalg.norm(rgb_u8.astype(np.float32) - bg_rgb[None, None, :], axis=-1)
+        mask = dist >= 16.0
     if not bool(mask.any()):
         return {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
     ys, xs = np.nonzero(mask)
@@ -1386,58 +1513,100 @@ def postprocess_genmedia_plate(
     src_img: Image.Image,
     *,
     transparent_rgba: bool,
-    saturation_boost: float = 1.30,
-    vignette_feather_px: int = 44,
-    black_floor_threshold: int = 14,
-    peak_luma_cap: float = 0.86,
-    mean_luma_max: float = 0.34,
-    hue_pull_strength: float = 0.25,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
+    saturation_boost: float | None = None,
+    vignette_feather_px: int | None = None,
+    black_floor_threshold: int | None = None,
+    peak_luma_cap: float | None = None,
+    mean_luma_max: float | None = None,
+    hue_pull_strength: float | None = None,
     alpha_fringe_cutoff: int = 8,
     bbox_alpha_threshold: int = 16,
     apply_saturation_precomp: bool = True,
+    chalk_key_opaque: bool = False,
 ) -> tuple[Image.Image, BakerTelemetry]:
-    """Run the 5-stage deterministic unification baker (pure Pillow + NumPy)."""
+    """Run the dual-polarity 5-stage deterministic unification baker (pure Pillow + NumPy)."""
+    resolved_theme = _resolve_theme(theme)
+    baker = resolved_theme.baker
+    is_light = resolved_theme.polarity == "light_paper"
+
+    eff_sat_boost = float(
+        saturation_boost
+        if saturation_boost is not None
+        else resolved_theme.postprod.saturation_boost
+    )
+    eff_vignette = int(
+        vignette_feather_px if vignette_feather_px is not None else baker.vignette_feather_px
+    )
+    eff_black_thresh = int(
+        black_floor_threshold if black_floor_threshold is not None else (22 if is_light else 20)
+    )
+    eff_peak_cap = float(peak_luma_cap if peak_luma_cap is not None else baker.post_peak_luma_cap)
+    eff_mean_max = float(mean_luma_max if mean_luma_max is not None else baker.mean_luma_bounds[1])
+    eff_hue_pull = float(
+        hue_pull_strength if hue_pull_strength is not None else baker.hue_pull_strength
+    )
+
     rgba = np.asarray(src_img.convert("RGBA"))
     h, w = rgba.shape[:2]
     rgb = rgba[..., :3].astype(np.float32) / 255.0
     alpha = rgba[..., 3].astype(np.uint8).copy()
 
-    # Pre-bake telemetry (for Gate B.5 severe-drift guard before LUT)
+    # Pre-bake telemetry (for Gate B.5 severe-drift guard before baking)
     pre_active = (
         (alpha >= bbox_alpha_threshold) if transparent_rgba else np.ones((h, w), dtype=bool)
     )
     if bool(pre_active.any()):
         pre_y = _rec709_luma(rgb)
         pre_mean_luma = float(pre_y[pre_active].mean())
-        pre_gamut_share = _compute_gamut_share(rgb, pre_active)
+        pre_gamut_share = _compute_gamut_share(rgb, pre_active, theme=resolved_theme)
     else:
         pre_mean_luma = 0.0
         pre_gamut_share = 0.0
 
-    edge_rgb = np.array([8.0, 12.0, 20.0], dtype=np.float32) / 255.0
+    edge_rgb = (
+        np.array(visual_bible_mod._hex_to_rgb(baker.edge_matte_hex), dtype=np.float32) / 255.0
+    )
+    floor_rgb = np.array(baker.lut_floor_rgb, dtype=np.float32) / 255.0
 
-    # --- Stage 1: Opaque dark-floor toe + 44px vignette OR RGBA fringe cleanup ---
+    # --- Stage 1: Dual-Polarity Substrate / Edge Normalization OR RGBA Fringe Cleanup ---
     if not transparent_rgba:
-        toe_rgb = np.array([6.0, 9.0, 15.0], dtype=np.float32) / 255.0
-        mx = rgb.max(axis=-1, keepdims=True)
-        t_cut = max(int(black_floor_threshold), 1) / 255.0
-        toe_w = np.clip(mx / t_cut, 0.0, 1.0)
-        toe_w = toe_w * toe_w * (3.0 - 2.0 * toe_w)
-        rgb = toe_rgb * (1.0 - toe_w) + rgb * toe_w
-
-        if vignette_feather_px > 0:
-            y_idx = np.arange(h, dtype=np.float32)[:, None]
-            x_idx = np.arange(w, dtype=np.float32)[None, :]
-            d_edge = np.minimum(
-                np.minimum(y_idx, float(h - 1) - y_idx),
-                np.minimum(x_idx, float(w - 1) - x_idx),
+        if is_light:
+            # Light-paper multiply path: white-point normalize + paper shoulder + #FFFFFF fade
+            norm_im = visual_bible_mod.normalize_light_paper_multiply(
+                src_img,
+                theme=resolved_theme,
+                feather_px=eff_vignette,
             )
-            v_mask = np.clip(d_edge / float(vignette_feather_px), 0.0, 1.0)
-            v_mask = v_mask * v_mask * (3.0 - 2.0 * v_mask)
-            rgb = edge_rgb * (1.0 - v_mask[..., None]) + rgb * v_mask[..., None]
+            rgb = np.asarray(norm_im, dtype=np.float32) / 255.0
+            alpha[:] = 255
+        else:
+            # Dark-matte chalkboard path: lift crushed digital blacks toward #19231F slate
+            mx = rgb.max(axis=-1, keepdims=True)
+            t_cut = max(eff_black_thresh, 1) / 255.0
+            toe_w = np.clip(mx / t_cut, 0.0, 1.0)
+            toe_w = toe_w * toe_w * (3.0 - 2.0 * toe_w)
+            rgb = floor_rgb * (1.0 - toe_w) + rgb * toe_w
 
-        alpha[:] = 255
+            if eff_vignette > 0:
+                y_idx = np.arange(h, dtype=np.float32)[:, None]
+                x_idx = np.arange(w, dtype=np.float32)[None, :]
+                d_edge = np.minimum(
+                    np.minimum(y_idx, float(h - 1) - y_idx),
+                    np.minimum(x_idx, float(w - 1) - x_idx),
+                )
+                v_mask = np.clip(d_edge / float(eff_vignette), 0.0, 1.0)
+                v_mask = v_mask * v_mask * (3.0 - 2.0 * v_mask)
+                rgb = edge_rgb * (1.0 - v_mask[..., None]) + rgb * v_mask[..., None]
+
+            alpha[:] = 255
     else:
+        if chalk_key_opaque and not is_light and int(alpha.min()) >= bbox_alpha_threshold:
+            extracted_im = visual_bible_mod.extract_chalk_rgba(src_img, theme=resolved_theme)
+            ex_arr = np.asarray(extracted_im, dtype=np.uint8)
+            rgb = ex_arr[..., :3].astype(np.float32) / 255.0
+            alpha = ex_arr[..., 3].copy()
+
         alpha[alpha < alpha_fringe_cutoff] = 0
         rgb[alpha == 0] = 0.0
         fringe = (alpha >= alpha_fringe_cutoff) & (alpha < 32)
@@ -1448,63 +1617,92 @@ def postprocess_genmedia_plate(
             ]
             rgb[fringe] = edge_rgb * (1.0 - frac) + rgb[fringe] * frac
 
-    # --- Stage 2: Soft luminance ceiling (peak <= 0.86, mean <= 0.34) ---
-    y_luma = _rec709_luma(rgb)
-    knee = min(0.72, float(peak_luma_cap) * 0.84)
-    hi = y_luma > knee
-    if bool(hi.any()):
-        span = max(float(peak_luma_cap) - knee, 1e-4)
-        y_target = knee + span * np.tanh((y_luma[hi] - knee) / (2.0 * span))
-        scale = (y_target / np.maximum(y_luma[hi], 1e-6))[..., None]
-        rgb[hi] = np.clip(rgb[hi] * scale, 0.0, 1.0)
-
-    active = alpha >= bbox_alpha_threshold
-    if bool(active.any()):
-        y_luma = _rec709_luma(rgb)
-        cur_mean = float(y_luma[active].mean())
-        # Account for 8-bit quantization rounding (+0.5 LSB) so quantized PNG strictly obeys cap
-        mean_target = max(1e-4, float(mean_luma_max) - (0.5 / 255.0))
-        if cur_mean > mean_target:
-            gamma = min(
-                1.85,
-                max(1.0, math.log(mean_target) / math.log(max(cur_mean, 1e-4))),
+    # --- Stage 2: Polarity-Aware Luminance Envelope ---
+    if is_light:
+        # Velvety ink-floor lift (keeps dark ink rich charcoal >= 0.04, ZERO darkening crush!)
+        mx_ink = rgb.max(axis=-1, keepdims=True)
+        t_ink = max(eff_black_thresh, 1) / 255.0
+        ink_w = np.clip(mx_ink / t_ink, 0.0, 1.0)
+        ink_w = ink_w * ink_w * (3.0 - 2.0 * ink_w)
+        if transparent_rgba:
+            active_ink = alpha >= alpha_fringe_cutoff
+            rgb[active_ink] = (
+                floor_rgb * (1.0 - ink_w[active_ink]) + rgb[active_ink] * ink_w[active_ink]
             )
-            rgb[active] = np.power(np.clip(rgb[active], 0.0, 1.0), gamma)
-            y_after = _rec709_luma(rgb)
-            after_mean = float(y_after[active].mean())
-            if after_mean > mean_target:
-                rgb[active] = np.clip(rgb[active] * (mean_target / after_mean), 0.0, 1.0)
+        else:
+            rgb = floor_rgb * (1.0 - ink_w) + rgb * ink_w
 
-    # --- Stage 3: Gentle chromatic pull toward _C palette hues (strength=0.25) ---
-    if hue_pull_strength > 0.0:
+        # Cap transparent cutout highlights cleanly; preserve exact #FFFFFF on opaque multiply plates
+        if transparent_rgba and eff_peak_cap < 1.0:
+            y_luma = _rec709_luma(rgb)
+            knee = min(0.88, eff_peak_cap * 0.90)
+            hi = y_luma > knee
+            if bool(hi.any()):
+                span = max(eff_peak_cap - knee, 1e-4)
+                y_target = knee + span * np.tanh((y_luma[hi] - knee) / (2.0 * span))
+                scale = (y_target / np.maximum(y_luma[hi], 1e-6))[..., None]
+                rgb[hi] = np.clip(rgb[hi] * scale, 0.0, 1.0)
+    else:
+        # Dark-matte chalkboard soft highlight knee (<= 0.90) + gentle mean guard (<= 0.45)
+        y_luma = _rec709_luma(rgb)
+        knee = min(0.78, eff_peak_cap * 0.867)
+        hi = y_luma > knee
+        if bool(hi.any()):
+            span = max(eff_peak_cap - knee, 1e-4)
+            y_target = knee + span * np.tanh((y_luma[hi] - knee) / (2.0 * span))
+            scale = (y_target / np.maximum(y_luma[hi], 1e-6))[..., None]
+            rgb[hi] = np.clip(rgb[hi] * scale, 0.0, 1.0)
+
+        active = alpha >= bbox_alpha_threshold
+        if bool(active.any()):
+            y_luma = _rec709_luma(rgb)
+            cur_mean = float(y_luma[active].mean())
+            mean_target = max(1e-4, eff_mean_max - (0.5 / 255.0))
+            if cur_mean > mean_target:
+                gamma = min(
+                    1.45,
+                    max(1.0, math.log(mean_target) / math.log(max(cur_mean, 1e-4))),
+                )
+                rgb[active] = np.power(np.clip(rgb[active], 0.0, 1.0), gamma)
+                y_after = _rec709_luma(rgb)
+                after_mean = float(y_after[active].mean())
+                if after_mean > mean_target:
+                    rgb[active] = np.clip(rgb[active] * (mean_target / after_mean), 0.0, 1.0)
+
+    # --- Stage 3: Gentle Chromatic Pull Toward Active Theme Accents (Neutral-Protected) ---
+    if eff_hue_pull > 0.0 and baker.accent_hues_deg:
         h_deg, s, v = _rgb_to_hsv(rgb)
-        targets = np.array(CANONICAL_ACCENT_HUES_DEG, dtype=np.float32)
+        chroma = s * v
+        targets = np.array(baker.accent_hues_deg, dtype=np.float32)
         diffs = ((targets[None, None, :] - h_deg[..., None] + 180.0) % 360.0) - 180.0
         nearest_idx = np.argmin(np.abs(diffs), axis=-1)
         dh = np.take_along_axis(diffs, nearest_idx[..., None], axis=-1)[..., 0]
-        cw = _smoothstep(s, 0.12, 0.35) * _smoothstep(v, 0.08, 0.22)
-        h_new = np.mod(h_deg + float(hue_pull_strength) * cw * dh, 360.0)
+        # Gate by both saturation and chroma so slate (#19231F), ink (#1A222D), and paper stay pure
+        cw = _smoothstep(s, 0.14, 0.35) * _smoothstep(chroma, 0.08, 0.18)
+        h_new = np.mod(h_deg + eff_hue_pull * cw * dh, 360.0)
         rgb = _hsv_to_rgb(h_new, s, v)
         if transparent_rgba:
             rgb[alpha == 0] = 0.0
 
-    # --- Stage 4: Dynamic saturation pre-compensation (1.0 / saturation_boost) ---
-    precomp = (1.0 / max(1.0, float(saturation_boost))) if apply_saturation_precomp else 1.0
+    # --- Stage 4: Dynamic Saturation Pre-Compensation (1.0 / saturation_boost) ---
+    precomp = (1.0 / max(1.0, eff_sat_boost)) if apply_saturation_precomp else 1.0
     if abs(precomp - 1.0) > 1e-6:
         y_cur = _rec709_luma(rgb)
         rgb = np.clip(y_cur[..., None] + precomp * (rgb - y_cur[..., None]), 0.0, 1.0)
         if transparent_rgba:
             rgb[alpha == 0] = 0.0
 
-    # Re-enforce peak ceiling cleanly (with 0.5 LSB quantization margin)
-    peak_target = max(1e-4, float(peak_luma_cap) - (0.5 / 255.0))
-    y_guard = _rec709_luma(rgb)
-    over_peak = y_guard > peak_target
-    if bool(over_peak.any()):
-        scale_guard = (peak_target / np.maximum(y_guard[over_peak], 1e-6))[..., None]
-        rgb[over_peak] = np.clip(rgb[over_peak] * scale_guard, 0.0, 1.0)
+    # Re-enforce peak ceiling cleanly (preserving pure #FFFFFF margins on opaque multiply plates)
+    enforce_peak = (not is_light) or transparent_rgba
+    if enforce_peak and eff_peak_cap < 1.0:
+        peak_target = max(1e-4, eff_peak_cap - (0.5 / 255.0))
+        y_guard = _rec709_luma(rgb)
+        over_peak = y_guard > peak_target
+        if bool(over_peak.any()):
+            scale_guard = (peak_target / np.maximum(y_guard[over_peak], 1e-6))[..., None]
+            rgb[over_peak] = np.clip(rgb[over_peak] * scale_guard, 0.0, 1.0)
 
-    # --- Stage 5: Tight alpha bbox (alpha >= 16) + post-bake telemetry ---
+    # --- Stage 5: Tight Subject BBox + Post-Bake Telemetry ---
     rgb_u8 = np.clip(np.rint(rgb * 255.0), 0.0, 255.0).astype(np.uint8)
     out_rgba = np.dstack([rgb_u8, alpha])
     out_img = Image.fromarray(out_rgba, mode="RGBA")
@@ -1512,13 +1710,16 @@ def postprocess_genmedia_plate(
     rgb_final = rgb_u8.astype(np.float32) / 255.0
     y_final = _rec709_luma(rgb_final)
     final_active = alpha >= bbox_alpha_threshold
-    subject_bounds = compute_tight_alpha_bounds(alpha, threshold=bbox_alpha_threshold)
+    if transparent_rgba:
+        subject_bounds = compute_tight_alpha_bounds(alpha, threshold=bbox_alpha_threshold)
+    else:
+        subject_bounds = _compute_non_background_bounds(rgb_u8, theme=resolved_theme)
 
     if bool(final_active.any()):
         post_mean_luma = float(y_final[final_active].mean())
         post_peak_luma = float(y_final[final_active].max())
         black_floor_p05 = float(np.percentile(y_final[final_active], 5))
-        post_gamut_share = _compute_gamut_share(rgb_final, final_active)
+        post_gamut_share = _compute_gamut_share(rgb_final, final_active, theme=resolved_theme)
     else:
         post_mean_luma = 0.0
         post_peak_luma = 0.0
@@ -1549,11 +1750,18 @@ def evaluate_baker_telemetry(
     telemetry: BakerTelemetry,
     *,
     transparent_rgba: bool,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
     layers_expected: int = 1,
     layers_actual: int = 1,
     enforce_layer_count: bool = True,
 ) -> tuple[bool, list[str], str]:
-    """Run Gate B.5 Check 2 (free deterministic NumPy telemetry) at $0."""
+    """Run Gate B.5 Stage 1 (free deterministic NumPy telemetry driven by ``ThemeBakerProfile``)."""
+    resolved = _resolve_theme(theme)
+    baker = resolved.baker
+    is_light = resolved.polarity == "light_paper"
+    pre_min, pre_max = baker.pre_mean_luma_bounds
+    post_min, post_max = baker.mean_luma_bounds
+
     failed: list[str] = []
     fixes: list[str] = []
 
@@ -1564,44 +1772,99 @@ def evaluate_baker_telemetry(
             f"exactly {layers_expected} distinct pixel-registered layers."
         )
 
-    if (
-        telemetry.pre_mean_luma > GATE_B5_PRE_LUMA_MAX
-        or telemetry.pre_gamut_share < GATE_B5_PRE_GAMUT_MIN
-    ):
+    pre_luma_bad = False
+    if is_light:
+        # Opaque light-paper plates must stay in paper brightness range; transparent cutouts contain ink only
+        if not transparent_rgba and not (pre_min <= telemetry.pre_mean_luma <= pre_max):
+            pre_luma_bad = True
+    else:
+        if telemetry.pre_mean_luma > pre_max or (
+            not transparent_rgba and telemetry.pre_mean_luma < pre_min
+        ):
+            pre_luma_bad = True
+
+    if pre_luma_bad or telemetry.pre_gamut_share < baker.pre_gamut_min:
         failed.append("pre_bake_severe_drift")
         fixes.append(
-            f"Image was too bright/off-palette before baking "
+            f"Image drifted off-palette/luma before baking "
             f"(pre_mean_luma={telemetry.pre_mean_luma:.2f}, pre_gamut={telemetry.pre_gamut_share:.2f}); "
-            "render on deep matte obsidian #06090F using only cyan/emerald/amber/coral/teal/purple accents."
+            f"match {resolved.display_name} ({resolved.surfaces.canvas_bg}) using only "
+            f"{resolved.qa_rubric.accent_names_desc}."
         )
 
-    if telemetry.post_gamut_share < GATE_B5_POST_GAMUT_MIN:
+    if telemetry.post_gamut_share < baker.post_gamut_min:
         failed.append("post_gamut_low")
         fixes.append(
-            f"Palette drift detected (post_gamut_share={telemetry.post_gamut_share:.2f} < {GATE_B5_POST_GAMUT_MIN}); "
-            "lock colors strictly to dark obsidian slate and _C accents."
+            f"Palette drift detected (post_gamut_share={telemetry.post_gamut_share:.2f} < "
+            f"{baker.post_gamut_min}); lock colors strictly to {resolved.display_name} "
+            f"({resolved.qa_rubric.accent_names_desc})."
         )
 
-    if telemetry.post_mean_luma > GATE_B5_POST_LUMA_MAX:
-        failed.append("post_mean_luma_high")
-        fixes.append(
-            f"Overall luminance too bright (post_mean_luma={telemetry.post_mean_luma:.2f} > {GATE_B5_POST_LUMA_MAX}); "
-            "keep background dark obsidian so Manim white typography dominates contrast."
-        )
+    if is_light:
+        if not transparent_rgba:
+            if telemetry.post_mean_luma < post_min:
+                failed.append("post_mean_luma_low")
+                fixes.append(
+                    f"Light-paper illustration is too dark (post_mean_luma={telemetry.post_mean_luma:.2f} "
+                    f"< {post_min:.2f}); keep clean white/paper background ({resolved.surfaces.canvas_bg})."
+                )
+            elif telemetry.post_mean_luma > post_max:
+                failed.append("post_mean_luma_high")
+                fixes.append(
+                    f"Light-paper plate is nearly blank (post_mean_luma={telemetry.post_mean_luma:.2f} "
+                    f"> {post_max:.2f}); add clearer ink linework and color washes."
+                )
+    else:
+        if telemetry.post_mean_luma > post_max:
+            failed.append("post_mean_luma_high")
+            fixes.append(
+                f"Overall luminance too bright (post_mean_luma={telemetry.post_mean_luma:.2f} > "
+                f"{post_max:.2f}); preserve matte {resolved.display_name} ({resolved.surfaces.canvas_bg}) "
+                "negative space so lecture typography dominates contrast."
+            )
+        elif not transparent_rgba and telemetry.post_mean_luma < post_min:
+            failed.append("post_mean_luma_low")
+            fixes.append(
+                f"Chalkboard plate is crushed too dark (post_mean_luma={telemetry.post_mean_luma:.2f} "
+                f"< {post_min:.2f}); anchor ground to matte green-slate {resolved.surfaces.canvas_bg}."
+            )
 
-    if telemetry.post_peak_luma > GATE_B5_POST_PEAK_MAX + 1e-3:
+    eff_peak_limit = (
+        1.00
+        if (is_light and not transparent_rgba and baker.compositing_mode == "multiply")
+        else float(baker.post_peak_luma_cap)
+    )
+    if telemetry.post_peak_luma > eff_peak_limit + 2e-3:
         failed.append("post_peak_luma_high")
         fixes.append(
-            f"Peak highlights too bright (post_peak_luma={telemetry.post_peak_luma:.2f} > {GATE_B5_POST_PEAK_MAX}); "
-            "avoid pure white specular glare."
+            f"Peak highlights too bright (post_peak_luma={telemetry.post_peak_luma:.2f} > "
+            f"{eff_peak_limit:.2f}); avoid harsh glossy glare."
         )
 
     if not transparent_rgba:
-        if telemetry.black_floor_p05 > GATE_B5_BLACK_FLOOR_MAX:
-            failed.append("black_floor_elevated")
+        if not is_light and baker.black_floor_p05_bounds is not None:
+            p05_lo, p05_hi = baker.black_floor_p05_bounds
+            if telemetry.black_floor_p05 < p05_lo:
+                failed.append("black_floor_crushed")
+                fixes.append(
+                    f"Shadow floor crushed below matte slate (black_floor_p05={telemetry.black_floor_p05:.3f} "
+                    f"< {p05_lo:.3f}); anchor background cleanly to {resolved.surfaces.canvas_bg}."
+                )
+            elif telemetry.black_floor_p05 > p05_hi:
+                failed.append("black_floor_elevated")
+                fixes.append(
+                    f"Background floor elevated above matte slate (black_floor_p05={telemetry.black_floor_p05:.3f} "
+                    f"> {p05_hi:.3f}); anchor ground cleanly to {resolved.surfaces.canvas_bg}."
+                )
+        elif (
+            is_light
+            and baker.ink_floor_p05_min is not None
+            and telemetry.black_floor_p05 < baker.ink_floor_p05_min
+        ):
+            failed.append("ink_floor_crushed")
             fixes.append(
-                f"Shadow black floor too high (black_floor_p05={telemetry.black_floor_p05:.3f} > {GATE_B5_BLACK_FLOOR_MAX}); "
-                "anchor dark void areas to deep obsidian #06090F."
+                f"Crushed pure-black ink blotch detected (black_floor_p05={telemetry.black_floor_p05:.3f} "
+                f"< {baker.ink_floor_p05_min:.3f}); keep ink strokes velvety charcoal/iron-gall."
             )
     else:
         if telemetry.min_alpha >= 16:
@@ -1647,8 +1910,14 @@ def _make_vlm_image_part(png_bytes: bytes) -> Any:
         }
 
 
-def build_gate_b5_decision_questions(subject_prompt: str) -> dict[str, dict[str, Any]]:
+def build_gate_b5_decision_questions(
+    subject_prompt: str,
+    *,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
+) -> dict[str, dict[str, Any]]:
     """Construct the 7 parallel typed questions for Gate B.5 Stage 2 (``gemini-decision-2``)."""
+    resolved = _resolve_theme(theme)
+    rubric = resolved.qa_rubric
     return {
         "has_visible_text": {
             "type": "noul",
@@ -1666,45 +1935,40 @@ def build_gate_b5_decision_questions(subject_prompt: str) -> dict[str, dict[str,
                 ),
             },
         },
-        "bas_obsidian_palette_match": {
+        "bas_theme_palette_match": {
             "type": "noul",
             "instructions": (
-                "Does the candidate illustration match the matte dark-obsidian "
-                "(#06090F / #0D1117 / #161B22) visual world of the Book Visual Bible contact sheet?"
+                f"Does the candidate illustration match the {resolved.display_name} visual world "
+                f"({rubric.palette_description}) of the Book Visual Bible contact sheet?"
             ),
             "criteria": {
-                "true_description": (
-                    "Matte dark-obsidian palette and controlled dark ambient lighting matching "
-                    "the style contact sheet."
-                ),
-                "false_description": (
-                    "Bright, glossy, white-background, washed-out, or off-palette color world."
-                ),
+                "true_description": rubric.palette_true_desc,
+                "false_description": rubric.palette_false_desc,
             },
         },
         "bas_accent_restraint": {
             "type": "noul",
             "instructions": (
-                "Are luminous highlights in the candidate illustration restrained and restricted "
-                "to canonical cyan, emerald, amber, coral, teal, or purple accents?"
+                f"Are color accents in the candidate illustration restrained and restricted to "
+                f"{rubric.accent_names_desc} with zero neon glow?"
             ),
             "criteria": {
-                "true_description": "Restrained canonical palette accents with clean negative space.",
-                "false_description": "Garish neon overload or off-brand highlight hues.",
+                "true_description": (
+                    f"Restrained {resolved.display_name} palette accents with generous clean negative space."
+                ),
+                "false_description": "Garish neon overload, glowing lasers, or off-theme clashing hues.",
             },
         },
         "bas_no_uncanny_faces": {
             "type": "noul",
             "instructions": (
-                "Is the candidate illustration completely free of photorealistic human faces, "
-                "uncanny eyes, or realistic human skin?"
+                f"Does the candidate illustration satisfy the human-figure rule: {rubric.human_check_desc}"
             ),
             "criteria": {
-                "true_description": (
-                    "Zero photorealistic human faces or uncanny anatomy (only abstract silhouettes "
-                    "or non-human geometry)."
+                "true_description": rubric.human_check_desc,
+                "false_description": (
+                    "Contains photorealistic stock photos, uncanny 3D CGI skin, or armored cyborgs."
                 ),
-                "false_description": "Contains photorealistic human faces, eyes, or uncanny skin.",
             },
         },
         "dsg_subject_matches_prompt": {
@@ -1721,26 +1985,26 @@ def build_gate_b5_decision_questions(subject_prompt: str) -> dict[str, dict[str,
         "gqm_clean_edges_no_artifacts": {
             "type": "noul",
             "instructions": (
-                "Does the candidate illustration have crisp geometry, clean edges/alpha, and "
-                "zero visual glitches or generative artifacts?"
+                "Does the candidate illustration have crisp editorial craft, clean edges/alpha, and "
+                "zero visual glitches, rectangular border frames, or generative artifacts?"
             ),
             "criteria": {
-                "true_description": "Crisp geometry, clean edges, and zero glitches or smearing.",
-                "false_description": "Blurry edges, ragged cutouts, clipping, or visual artifacts.",
+                "true_description": "Crisp hand-crafted linework, clean edges, and zero glitches or frames.",
+                "false_description": "Blurry edges, ragged cutouts, rectangular box frame, or visual artifacts.",
             },
         },
         "cohesion_score": {
             "type": "score",
             "instructions": (
-                "Rate overall visual cohesion of the candidate illustration against the Book "
-                "Visual Bible style contact sheet from 1 (lowest) to 5 (highest)."
+                f"Rate overall visual cohesion of the candidate illustration against the "
+                f"{resolved.display_name} Book Visual Bible style contact sheet from 1 (lowest) to 5 (highest)."
             ),
             "criteria": [
-                "1 - Severe mismatch: wrong palette, broken geometry, or completely off-style.",
-                "2 - Weak match: noticeable palette drift, glossy artifacts, or poor fidelity.",
-                "3 - Borderline: partially matches dark obsidian style but fails cohesion or crispness.",
-                "4 - Strong cohesive match: passes all 5 BAS/DSG/GQM checks cleanly on dark obsidian.",
-                "5 - Museum-grade match: seamless Book Visual Bible unity and crisp editorial craft.",
+                "1 - Severe mismatch: wrong polarity/palette, broken geometry, or completely off-style.",
+                "2 - Weak match: noticeable palette drift, glossy/neon artifacts, or poor fidelity.",
+                f"3 - Borderline: partially matches {resolved.display_name} style but lacks cohesion or crispness.",
+                f"4 - Strong cohesive match: passes all 5 BAS/DSG/GQM checks cleanly in {resolved.display_name}.",
+                f"5 - Museum-grade match: seamless {resolved.display_name} Book Visual Bible unity and craft.",
             ],
         },
     }
@@ -1847,22 +2111,25 @@ def _run_vlm_cohesion_check_with_telemetry(
     contact_sheet_bytes: bytes | None,
     *,
     subject_prompt: str,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
     model_id: str = VLM_QA_MODEL,
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> tuple[CohesionAuditResult, gemini_qa.CallTelemetry]:
     """Gate B.5 Stage 3: Side-by-side ``gemini-helium`` VLM cohesion audit + telemetry."""
+    resolved = _resolve_theme(theme)
+    rubric = resolved.qa_rubric
     contents: list[Any] = [
         (
             "You are a strict visual art director auditing a newly generated technical lecture "
-            "illustration against the Book Visual Bible style contact sheet.\n"
-            "Score cohesion_score from 1.0 to 5.0 (require >= 4.0 to pass; rubric: 4.5-5.0 = museum-grade "
-            "match, 4.0-4.4 = strong cohesive match passing all 5 checks, <=3.5 = noticeable style/subject "
-            "mismatch or artifact) and evaluate all 5 binary checks strictly:\n"
-            "- bas_obsidian_palette_match: matches matte dark-obsidian #06090F/#0D1117/#161B22 world\n"
-            "- bas_accent_restraint: restrained highlights strictly in cyan/emerald/amber/coral/teal/purple\n"
-            "- bas_no_uncanny_faces: zero photorealistic human faces or uncanny skin/eyes\n"
+            f"illustration against the {resolved.display_name} Book Visual Bible style contact sheet.\n"
+            "Score cohesion_score from 1.0 to 5.0 (require >= 4.0 to pass, or >= 3.4 with 5/5 binary checks; "
+            "rubric: 4.5-5.0 = museum-grade match, 4.0-4.4 = strong cohesive match passing all 5 checks, "
+            "<=3.5 = noticeable style/subject mismatch or artifact) and evaluate all 5 binary checks strictly:\n"
+            f"- bas_theme_palette_match: {rubric.palette_description}\n"
+            f"- bas_accent_restraint: restrained accents strictly in {rubric.accent_names_desc} with zero neon glow\n"
+            f"- bas_no_uncanny_faces: {rubric.human_check_desc}\n"
             "- dsg_subject_matches_prompt: faithfully depicts the requested subject\n"
-            "- gqm_clean_edges_no_artifacts: crisp geometry, clean alpha/edges, zero glitches\n"
+            "- gqm_clean_edges_no_artifacts: crisp hand-crafted linework, clean alpha/edges, zero border boxes or glitches\n"
             f"Requested subject: {subject_prompt}\n"
             "Provide concise actionable critique if any check fails or cohesion_score < 4.0."
         )
@@ -1895,6 +2162,7 @@ def run_vlm_cohesion_check(
     contact_sheet_bytes: bytes | None,
     *,
     subject_prompt: str,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
     model_id: str = VLM_QA_MODEL,
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> CohesionAuditResult:
@@ -1904,6 +2172,7 @@ def run_vlm_cohesion_check(
         baked_png_bytes,
         contact_sheet_bytes,
         subject_prompt=subject_prompt,
+        theme=theme,
         model_id=model_id,
         sleep_fn=sleep_fn,
     )
@@ -1916,6 +2185,7 @@ def run_gate_b5_qa(
     telemetry: BakerTelemetry,
     transparent_rgba: bool,
     subject_prompt: str,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
     contact_sheet_path: Path | None = None,
     layers_expected: int = 1,
     layers_actual: int = 1,
@@ -1928,15 +2198,19 @@ def run_gate_b5_qa(
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> GateB5Result:
     """Execute Gate B.5 3-stage QA (free NumPy -> ``gemini-decision-2`` -> ``gemini-helium``)."""
+    resolved_theme = _resolve_theme(theme)
     tel_ok, tel_failed, tel_critique = evaluate_baker_telemetry(
         telemetry,
         transparent_rgba=transparent_rgba,
+        theme=resolved_theme,
         layers_expected=layers_expected,
         layers_actual=layers_actual,
         enforce_layer_count=enforce_layer_count,
     )
     base_metrics: dict[str, Any] = {
         **asdict(telemetry),
+        "theme_id": resolved_theme.theme_id,
+        "polarity": resolved_theme.polarity,
         "layers_expected": layers_expected,
         "layers_actual": layers_actual,
         "telemetry_passed": tel_ok,
@@ -2031,7 +2305,7 @@ def run_gate_b5_qa(
             shared_input = _build_decision_shared_input(
                 baked_bytes, sheet_bytes, subject_prompt=subject_prompt
             )
-            questions = build_gate_b5_decision_questions(subject_prompt)
+            questions = build_gate_b5_decision_questions(subject_prompt, theme=resolved_theme)
             decision_answers, decision_tel = gemini_qa.run_decision_triage(
                 client,
                 shared_input,
@@ -2115,6 +2389,7 @@ def run_gate_b5_qa(
                     baked_bytes,
                     sheet_bytes,
                     subject_prompt=subject_prompt,
+                    theme=resolved_theme,
                     model_id=vlm_model,
                     sleep_fn=sleep_fn,
                 )
@@ -2135,6 +2410,7 @@ def run_gate_b5_qa(
                 baked_bytes,
                 sheet_bytes,
                 subject_prompt=subject_prompt,
+                theme=resolved_theme,
                 model_id=vlm_model,
                 sleep_fn=sleep_fn,
             )
@@ -2296,13 +2572,16 @@ def _bake_single_or_multilayer(
     *,
     layers_requested: int,
     transparent_rgba: bool,
-    saturation_boost: float,
+    saturation_boost: float | None = None,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
 ) -> tuple[Image.Image, BakerTelemetry, list[tuple[Image.Image, BakerTelemetry]]]:
     """Bake 1 single plate or N pixel-registered layers + flattened composite."""
+    resolved_theme = _resolve_theme(theme)
     if layers_requested == 1:
         baked, tel = postprocess_genmedia_plate(
             raw_imgs[0],
             transparent_rgba=transparent_rgba,
+            theme=resolved_theme,
             saturation_boost=saturation_boost,
         )
         return baked, tel, []
@@ -2327,6 +2606,7 @@ def _bake_single_or_multilayer(
         baked_layer, layer_tel = postprocess_genmedia_plate(
             aligned_rgba,
             transparent_rgba=layer_transparent,
+            theme=resolved_theme,
             saturation_boost=saturation_boost,
         )
         baked_layers.append((baked_layer, layer_tel))
@@ -2340,7 +2620,7 @@ def _bake_single_or_multilayer(
     pre_arr = np.asarray(pre_composite, dtype=np.float32)[..., :3] / 255.0
     pre_all = np.ones(pre_arr.shape[:2], dtype=bool)
     pre_mean_luma = float(_rec709_luma(pre_arr)[pre_all].mean())
-    pre_gamut_share = _compute_gamut_share(pre_arr, pre_all)
+    pre_gamut_share = _compute_gamut_share(pre_arr, pre_all, theme=resolved_theme)
 
     comp_arr = np.asarray(composite.convert("RGBA"))
     comp_rgb = comp_arr[..., :3].astype(np.float32) / 255.0
@@ -2355,7 +2635,9 @@ def _bake_single_or_multilayer(
 
     comp_telemetry = BakerTelemetry(
         pre_gamut_share=round(pre_gamut_share, 6),
-        post_gamut_share=round(_compute_gamut_share(comp_rgb, comp_active), 6),
+        post_gamut_share=round(
+            _compute_gamut_share(comp_rgb, comp_active, theme=resolved_theme), 6
+        ),
         pre_mean_luma=round(pre_mean_luma, 6),
         post_mean_luma=round(float(comp_y[comp_active].mean()), 6),
         post_peak_luma=round(float(comp_y[comp_active].max()), 6),
@@ -2417,7 +2699,8 @@ def render_genmedia_asset(
     spec: Mapping[str, Any],
     out_dir: Path,
     visual_bible: schemas.BookVisualBible | None,
-    saturation_boost: float = 1.30,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
+    saturation_boost: float | None = None,
     batch: bool = False,
     no_genmedia: bool = False,
     skip_vlm_qa: bool = False,
@@ -2434,7 +2717,7 @@ def render_genmedia_asset(
     qa_fn: Callable[..., Any] | None = None,
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> dict[str, Any]:
-    """Compile an ``editorial_plate`` or ``icon_emblem`` asset with NB3 + 5-stage baker + Gate B.5.
+    """Compile an ``editorial_plate`` or ``icon_emblem`` asset with NB3 + dual-polarity baker + Gate B.5.
 
     Supports Milestone 2B ``world_prop_id`` continuity evolution (``reference_lock``,
     ``hard_mask``, ``stateful_chain``), Milestone 2C ``store=True`` + ``previous_interaction_id``
@@ -2454,6 +2737,18 @@ def render_genmedia_asset(
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    resolved_theme = _resolve_theme(
+        theme,
+        visual_bible=visual_bible,
+        workspace_dir=workspace_dir,
+        book_dir=book_dir,
+    )
+    eff_saturation_boost = float(
+        saturation_boost
+        if saturation_boost is not None
+        else resolved_theme.postprod.saturation_boost
+    )
 
     is_emblem = producer == "icon_emblem"
     raw_layers = spec.get("layers", 1)
@@ -2608,8 +2903,8 @@ def render_genmedia_asset(
             tok_list = ", ".join(surgical_ocr_tokens)
             prompt_text = (
                 f"Remove ONLY the stray text/numbers ({tok_list}). "
-                "Keep layout, obsidian shading, framing, and all other elements identical. "
-                f"{STRICT_ZERO_TEXT_CLAUSE}"
+                f"Keep layout, {resolved_theme.display_name} shading, framing, and all other "
+                f"elements identical. {STRICT_ZERO_TEXT_CLAUSE}"
             )
             req_refs: Sequence[bytes] = ()
             req_base_bytes: bytes | None = None
@@ -2619,6 +2914,7 @@ def render_genmedia_asset(
                 spec=spec,
                 producer=producer,
                 visual_bible=visual_bible,
+                theme=resolved_theme,
                 layers=layers_requested,
                 transparent_rgba=transparent_rgba,
                 ref_roles=ref_roles,
@@ -2658,7 +2954,7 @@ def render_genmedia_asset(
                 if not _is_safety_filter_error(exc):
                     raise
                 safety_rewritten = True
-                rewritten_prompt = _clinical_geometric_rewrite(prompt_text)
+                rewritten_prompt = _clinical_geometric_rewrite(prompt_text, theme=resolved_theme)
                 rewritten_kwargs = build_nb3_request_kwargs(
                     prompt=rewritten_prompt,
                     ref_images_bytes=ref_bytes,
@@ -2686,7 +2982,7 @@ def render_genmedia_asset(
                     "error": err_msg,
                 }
             )
-            retry_critique = "Previous call failed; generate clean minimal dark-obsidian geometry."
+            retry_critique = f"Previous call failed; generate clean minimal {resolved_theme.display_name} geometry."
             chain_prev_ix_id = None
             surgical_ocr_tokens = []
             continue
@@ -2732,12 +3028,13 @@ def render_genmedia_asset(
             else "estimate"
         )
 
-        # 5-stage deterministic unification baker
+        # Dual-polarity 5-stage deterministic unification baker
         composite_img, comp_telemetry, baked_layers = _bake_single_or_multilayer(
             raw_imgs,
             layers_requested=layers_requested,
             transparent_rgba=transparent_rgba,
-            saturation_boost=saturation_boost,
+            saturation_boost=eff_saturation_boost,
+            theme=resolved_theme,
         )
 
         # For multi-layer plates, also check foreground layer alpha integrity before VLM
@@ -2777,6 +3074,7 @@ def render_genmedia_asset(
                 telemetry=comp_telemetry,
                 transparent_rgba=qa_transparent,
                 subject_prompt=subject_prompt,
+                theme=resolved_theme,
                 contact_sheet_path=contact_sheet_path,
                 layers_expected=layers_requested,
                 layers_actual=len(raw_imgs),
@@ -2789,7 +3087,9 @@ def render_genmedia_asset(
         except Exception as exc:  # noqa: BLE001
             err_msg = _redact_secrets(f"{type(exc).__name__}: {exc}")
             attempt_logs.append({"attempt": attempt, "status": "qa_error", "error": err_msg})
-            retry_critique = "Regenerate crisp dark-obsidian illustration with zero text."
+            retry_critique = (
+                f"Regenerate crisp {resolved_theme.display_name} illustration with zero text."
+            )
             chain_prev_ix_id = None
             surgical_ocr_tokens = []
             continue
@@ -2924,6 +3224,7 @@ def render_genmedia_asset(
             qa_payload = {
                 "asset_id": asset_id,
                 "producer": producer,
+                "theme_id": resolved_theme.theme_id,
                 "passed": True,
                 "fallback_used": False,
                 "interaction_id": prev_ix_id,
@@ -2982,91 +3283,133 @@ def render_genmedia_asset(
 def compile_book_unifier_cube(
     out_path: str | Path,
     *,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
     lut_size: int = DEFAULT_LUT_SIZE,
-    black_floor_rgb: tuple[int, int, int] = DEFAULT_LUT_BLACK_FLOOR_RGB,
-    black_floor_threshold: int = 14,
-    peak_luma_cap: float = GATE_B5_POST_PEAK_MAX,
-    hue_pull_strength: float = 0.25,
-    title: str = "CTL Book Visual Bible Obsidian Unifier",
+    black_floor_rgb: tuple[int, int, int] | None = None,
+    ceil_rgb: tuple[int, int, int] | None = None,
+    black_floor_threshold: int | None = None,
+    peak_luma_cap: float | None = None,
+    hue_pull_strength: float | None = None,
+    title: str | None = None,
 ) -> dict[str, Any]:
-    """Compile the 5-stage obsidian baker's pointwise transforms into a ``33x33x33`` ``.cube`` LUT.
+    """Compile a theme-calibrated dual-polarity ``33x33x33`` Adobe ``.cube`` 3D LUT (zero scipy).
 
     Strictly pure NumPy (zero ``scipy``):
       - Evaluates a uniform ``lut_size^3`` RGB lattice in ``[0.0, 1.0]`` with **R fastest,
         G middle, B slowest** per the Adobe/IRIDAS ``.cube`` specification (FFmpeg ``lut3d``).
-      - Stage 1 (Black-Floor Lift): smoothly lifts near-black pixels (e.g., Omni ``[4, 10, 13]``)
-        into the obsidian floor (``#06090F`` = ``[6, 9, 15]`` or calibrated ``#090C13`` =
-        ``[9, 12, 19]``) without disturbing mid-tones or saturated accents.
-      - Stage 2 (Soft Peak Luma Ceiling): applies the exact ``tanh`` highlight knee clamping peak
-        Rec.709 luminance strictly ``<= peak_luma_cap`` (``0.86``).
-      - Stage 3 (Canonical ``_C`` Hue Pull): gently shifts off-brand saturated hues toward the
-        6 canonical ``_C`` accent angles while leaving dark neutral obsidian slate untouched.
+      - ``warm_chalkboard`` (``dark_matte``): lifts crushed near-blacks smoothly to matte
+        heritage green-slate ``#19231F`` ``(25, 35, 31)``, enforces soft ``tanh`` highlight
+        ceiling ``<= 0.90``, and pulls saturated off-brand hues toward pastel chalk accents
+        while leaving slate and ivory untouched.
+      - ``engineering_vellum`` / ``editorial_broadsheet`` (``light_paper``): lifts crushed
+        digital black ink to velvety iron-gall ``#1A222D`` / archival charcoal ``#1B1917``,
+        pulls harsh pure-white ``#FFFFFF`` highlights into warm drafting vellum ``#F3EFE6``
+        / archival cotton ``#F6F3EC``, and pulls saturated hues toward mineral pigment accents.
       - Deterministic bytes & SHA-256 across invocations (zero timestamps or RNG).
     """
+    resolved = _resolve_theme(theme)
+    baker = resolved.baker
+    is_light = resolved.polarity == "light_paper"
+
+    eff_floor = (
+        tuple(int(c) for c in black_floor_rgb)
+        if black_floor_rgb is not None
+        else tuple(int(c) for c in baker.lut_floor_rgb)
+    )
+    eff_ceil = (
+        tuple(int(c) for c in ceil_rgb)
+        if ceil_rgb is not None
+        else tuple(int(c) for c in baker.lut_ceil_rgb)
+    )
+    eff_peak = float(peak_luma_cap if peak_luma_cap is not None else baker.post_peak_luma_cap)
+    eff_hue_pull = float(
+        hue_pull_strength if hue_pull_strength is not None else baker.hue_pull_strength
+    )
+    eff_thresh = int(black_floor_threshold if black_floor_threshold is not None else 20)
+    eff_title = title or f"CTL Book Unifier — {resolved.display_name}"
+
     if isinstance(lut_size, bool) or not isinstance(lut_size, int) or lut_size < 2 or lut_size > 65:
         raise ValueError(f"lut_size must be an integer in [2, 65]; got {lut_size!r}")
-    if len(black_floor_rgb) != 3 or any(not (0 <= int(c) <= 255) for c in black_floor_rgb):
-        raise ValueError(f"black_floor_rgb must be 3 ints in [0, 255]; got {black_floor_rgb!r}")
-    if not (0.10 <= float(peak_luma_cap) <= 1.0):
-        raise ValueError(f"peak_luma_cap must be in [0.10, 1.0]; got {peak_luma_cap!r}")
+    if len(eff_floor) != 3 or any(not (0 <= int(c) <= 255) for c in eff_floor):
+        raise ValueError(f"black_floor_rgb must be 3 ints in [0, 255]; got {eff_floor!r}")
+    if len(eff_ceil) != 3 or any(not (0 <= int(c) <= 255) for c in eff_ceil):
+        raise ValueError(f"ceil_rgb must be 3 ints in [0, 255]; got {eff_ceil!r}")
+    if not (0.10 <= eff_peak <= 1.0):
+        raise ValueError(f"peak_luma_cap must be in [0.10, 1.0]; got {eff_peak!r}")
 
     # Adobe/IRIDAS `.cube` ordering: R varies fastest, G middle, B slowest
     axis = np.linspace(0.0, 1.0, lut_size, dtype=np.float32)
     b_grid, g_grid, r_grid = np.meshgrid(axis, axis, axis, indexing="ij")
     rgb = np.stack([r_grid, g_grid, b_grid], axis=-1).reshape(-1, 3)
 
-    # --- Stage 1: Gate-1-calibrated obsidian black-floor lift ---
+    # --- Stage 1: Theme-calibrated floor lift (matte slate or velvety ink) ---
     toe_rgb = np.array(
-        [float(black_floor_rgb[0]), float(black_floor_rgb[1]), float(black_floor_rgb[2])],
+        [float(eff_floor[0]), float(eff_floor[1]), float(eff_floor[2])],
         dtype=np.float32,
     ) / np.float32(255.0)
     mx = rgb.max(axis=-1)
-    max_floor_u8 = max(float(c) for c in black_floor_rgb)
-    t_cut = max(float(black_floor_threshold), max_floor_u8 + 4.0, 18.0) / 255.0
+    max_floor_u8 = max(float(c) for c in eff_floor)
+    t_cut = max(float(eff_thresh), max_floor_u8 + 4.0, 24.0) / 255.0
     toe_w = _smoothstep(mx, 0.0, t_cut)[..., None]
     blended = toe_rgb * (1.0 - toe_w) + rgb * toe_w
 
-    # Keep dark obsidian lattice cells strictly at or above toe_rgb so tetrahedral
-    # interpolation lifts Omni [4, 10, 13] cleanly into [6, 9, 15]-[9, 12, 19] without
-    # altering mid-tones (#161B22) or saturated primaries.
-    dark_lo = max(0.08, (max_floor_u8 + 4.0) / 255.0)
-    dark_hi = max(dark_lo + 0.08, 0.16)
+    dark_lo = max(0.10, (max_floor_u8 + 4.0) / 255.0)
+    dark_hi = max(dark_lo + 0.08, 0.22)
     dark_gate = (1.0 - _smoothstep(mx, dark_lo, dark_hi))[..., None]
     floored = np.maximum(blended, toe_rgb)
     rgb = blended * (1.0 - dark_gate) + floored * dark_gate
 
-    # --- Stage 2: Soft peak luminance ceiling (tanh knee <= 0.86) ---
-    y_luma = _rec709_luma(rgb)
-    knee = min(0.72, float(peak_luma_cap) * 0.84)
-    hi = y_luma > knee
-    if bool(hi.any()):
-        span = max(float(peak_luma_cap) - knee, 1e-4)
-        y_target = knee + span * np.tanh((y_luma[hi] - knee) / (2.0 * span))
-        scale = (y_target / np.maximum(y_luma[hi], 1e-6))[..., None]
-        rgb[hi] = np.clip(rgb[hi] * scale, 0.0, 1.0)
+    # --- Stage 1b (light_paper): Pull harsh pure #FFFFFF toward warm paper ceiling ---
+    if is_light:
+        ceil_f = np.array(
+            [float(eff_ceil[0]), float(eff_ceil[1]), float(eff_ceil[2])],
+            dtype=np.float32,
+        ) / np.float32(255.0)
+        mn = rgb.min(axis=-1)
+        white_w = _smoothstep(mn, 232.0 / 255.0, 1.0)[..., None]
+        rgb = rgb * (1.0 - white_w) + ceil_f * white_w
 
-    # --- Stage 3: Gentle chromatic pull toward canonical _C accent hues ---
-    if float(hue_pull_strength) > 0.0:
+    # --- Stage 2: Soft peak luminance ceiling (dark_matte only; light_paper ceiling already set in Stage 1b) ---
+    if not is_light:
+        y_luma = _rec709_luma(rgb)
+        knee = min(0.78, eff_peak * 0.867)
+        hi = y_luma > knee
+        if bool(hi.any()):
+            span = max(eff_peak - knee, 1e-4)
+            y_target = knee + span * np.tanh((y_luma[hi] - knee) / (2.0 * span))
+            scale = (y_target / np.maximum(y_luma[hi], 1e-6))[..., None]
+            rgb[hi] = np.clip(rgb[hi] * scale, 0.0, 1.0)
+
+    # --- Stage 3: Neutral-protected hue pull toward active theme accents + neon chroma tame ---
+    if eff_hue_pull > 0.0 and baker.accent_hues_deg:
         h_deg, s, v = _rgb_to_hsv(rgb)
-        targets = np.array(CANONICAL_ACCENT_HUES_DEG, dtype=np.float32)
+        chroma = s * v
+        targets = np.array(baker.accent_hues_deg, dtype=np.float32)
         diffs = ((targets[None, :] - h_deg[:, None] + 180.0) % 360.0) - 180.0
         nearest_idx = np.argmin(np.abs(diffs), axis=-1)
         dh = diffs[np.arange(len(h_deg)), nearest_idx]
-        cw = _smoothstep(s, 0.12, 0.35) * _smoothstep(v, 0.08, 0.22)
-        h_new = np.mod(h_deg + np.float32(hue_pull_strength) * cw * dh, 360.0)
+        cw = _smoothstep(s, 0.14, 0.35) * _smoothstep(chroma, 0.08, 0.18)
+        h_new = np.mod(h_deg + np.float32(eff_hue_pull) * cw * dh, 360.0)
+        # Soft-tame extreme hyper-neon RGB primaries (chroma > 0.88) while keeping all theme accents pure
+        over_chroma = chroma > 0.88
+        if bool(over_chroma.any()):
+            c_new = 0.88 + 0.06 * np.tanh((chroma[over_chroma] - 0.88) / 0.06)
+            s = s.copy()
+            s[over_chroma] = np.clip(c_new / np.maximum(v[over_chroma], 1e-6), 0.0, 1.0)
         rgb = _hsv_to_rgb(h_new, s, v)
 
     # Final strict peak ceiling guard (with 0.5 LSB 8-bit quantization margin)
-    peak_target = max(1e-4, float(peak_luma_cap) - (0.5 / 255.0))
-    y_guard = _rec709_luma(rgb)
-    over_peak = y_guard > peak_target
-    if bool(over_peak.any()):
-        scale_guard = (peak_target / np.maximum(y_guard[over_peak], 1e-6))[..., None]
-        rgb[over_peak] = np.clip(rgb[over_peak] * scale_guard, 0.0, 1.0)
+    if eff_peak < 1.0:
+        peak_target = max(1e-4, eff_peak - (0.5 / 255.0))
+        y_guard = _rec709_luma(rgb)
+        over_peak = y_guard > peak_target
+        if bool(over_peak.any()):
+            scale_guard = (peak_target / np.maximum(y_guard[over_peak], 1e-6))[..., None]
+            rgb[over_peak] = np.clip(rgb[over_peak] * scale_guard, 0.0, 1.0)
 
     rgb = np.clip(rgb, 0.0, 1.0)
 
-    safe_title = str(title).replace('"', "'").replace("\n", " ").strip()
+    safe_title = str(eff_title).replace('"', "'").replace("\n", " ").strip()
     header = (
         f'TITLE "{safe_title}"\n'
         "DOMAIN_MIN 0.0 0.0 0.0\n"
@@ -3085,11 +3428,15 @@ def compile_book_unifier_cube(
     return {
         "path": str(target_path),
         "sha256": cube_sha,
+        "theme_id": resolved.theme_id,
+        "polarity": resolved.polarity,
         "lut_size": lut_size,
         "entry_count": int(lut_size**3),
-        "black_floor_rgb": [int(c) for c in black_floor_rgb],
-        "peak_luma_cap": float(peak_luma_cap),
-        "hue_pull_strength": float(hue_pull_strength),
+        "black_floor_rgb": [int(c) for c in eff_floor],
+        "lut_floor_rgb": [int(c) for c in eff_floor],
+        "lut_ceil_rgb": [int(c) for c in eff_ceil],
+        "peak_luma_cap": float(eff_peak),
+        "hue_pull_strength": float(eff_hue_pull),
     }
 
 
@@ -3147,23 +3494,48 @@ def render_normal_relight_frame(
     base_source: Image.Image | np.ndarray | str | Path,
     normal_source: Image.Image | np.ndarray | str | Path,
     *,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
     light_dir: tuple[float, float, float] = (0.35, 0.45, 0.82),
-    light_color: tuple[float, float, float] | str = "#58C4DD",
-    ambient: float = 0.82,
-    diffuse_strength: float = 0.42,
-    specular_strength: float = 0.16,
-    shininess: float = 24.0,
-    peak_luma_cap: float = GATE_B5_POST_PEAK_MAX,
+    light_color: tuple[float, float, float] | str | None = None,
+    ambient: float | None = None,
+    diffuse_strength: float | None = None,
+    specular_strength: float | None = None,
+    shininess: float | None = None,
+    peak_luma_cap: float | None = None,
     depth_parallax_px: float | None = None,
 ) -> Image.Image:
-    """Render one deterministic ``$0`` virtual-spotlight relit frame from base + 3D normal map.
+    """Render one deterministic ``$0`` matte-studio relit frame from base + 3D normal map.
 
-    Enforces two locked Spec 2 §5.3 invariants:
-      - Ambient floor strictly clamped ``>= 0.78`` (``NORMAL_RELIGHT_MIN_AMBIENT``) so unlit
-        obsidian surfaces never crush below legibility floors.
+    Calibrated per V6 theme polarity (warm daylight studio lighting, zero cyber specular):
+      - ``dark_matte`` (``warm_chalkboard``): ``ambient >= 0.84``, ``light_color="#F2EDE2"``,
+        ``specular=0.08``, ``peak_luma_cap=0.90``.
+      - ``light_paper`` (``engineering_vellum`` / ``editorial_broadsheet``): ``ambient >= 0.90``,
+        ``light_color="#FFF8EC"``, ``specular=0.04``, ``peak_luma_cap=0.99``.
       - Hard ``ValueError`` guard rejecting ``abs(depth_parallax_px) > 6``.
     """
     validate_depth_parallax_px(depth_parallax_px)
+    resolved = _resolve_theme(theme)
+    sub = resolved.sub_engines
+    pol_defaults = NORMAL_RELIGHT_DEFAULTS[resolved.polarity]
+
+    ambient_floor = float(sub.relight_ambient_floor)
+    eff_ambient = max(
+        float(ambient if ambient is not None else ambient_floor),
+        ambient_floor,
+    )
+    eff_light_color: tuple[float, float, float] | str = (
+        light_color if light_color is not None else sub.relight_light_hex
+    )
+    eff_diffuse = float(
+        diffuse_strength if diffuse_strength is not None else pol_defaults["diffuse_strength"]
+    )
+    eff_specular = float(
+        specular_strength if specular_strength is not None else sub.relight_specular
+    )
+    eff_shininess = float(shininess if shininess is not None else pol_defaults["shininess"])
+    eff_peak_cap = float(
+        peak_luma_cap if peak_luma_cap is not None else resolved.baker.post_peak_luma_cap
+    )
 
     if isinstance(base_source, (str, Path)):
         with Image.open(base_source) as im:
@@ -3203,7 +3575,6 @@ def render_normal_relight_frame(
         else:
             normals = decode_normal_map(norm_arr)
 
-    eff_ambient = max(float(ambient), NORMAL_RELIGHT_MIN_AMBIENT)
     l_vec = np.array(
         [float(light_dir[0]), float(light_dir[1]), float(light_dir[2])], dtype=np.float32
     )
@@ -3220,20 +3591,20 @@ def render_normal_relight_frame(
     ndotl = np.clip(np.sum(normals * l_vec[None, None, :], axis=-1), 0.0, 1.0)
     ndoth = np.clip(np.sum(normals * h_vec[None, None, :], axis=-1), 0.0, 1.0)
 
-    tint = _parse_rgb_color(light_color)
+    tint = _parse_rgb_color(eff_light_color)
     diffuse_rgb = np.float32(0.65) + np.float32(0.35) * tint
-    diffuse_term = np.float32(max(0.0, float(diffuse_strength))) * ndotl[..., None] * diffuse_rgb
+    diffuse_term = np.float32(max(0.0, eff_diffuse)) * ndotl[..., None] * diffuse_rgb
     spec_term = (
-        np.float32(max(0.0, float(specular_strength)))
-        * np.power(ndoth, np.float32(max(1.0, float(shininess))))[..., None]
+        np.float32(max(0.0, eff_specular))
+        * np.power(ndoth, np.float32(max(1.0, eff_shininess)))[..., None]
         * tint[None, None, :]
     )
 
     lit = base_rgb * (np.float32(eff_ambient) + diffuse_term) + spec_term
     lit = np.clip(lit, 0.0, 1.0)
 
-    if float(peak_luma_cap) < 1.0:
-        peak_target = max(1e-4, float(peak_luma_cap) - (0.5 / 255.0))
+    if eff_peak_cap < 1.0:
+        peak_target = max(1e-4, eff_peak_cap - (0.5 / 255.0))
         y_lit = _rec709_luma(lit)
         over = y_lit > peak_target
         if bool(over.any()):
@@ -3400,8 +3771,11 @@ def pad_frame_to_16x9(
     *,
     target_size: tuple[int, int] = (1280, 720),
     pad_rgb: tuple[int, int, int] | None = None,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
 ) -> Image.Image:
-    """Letterbox/pad any aspect ratio cleanly onto 16:9 corner-matched obsidian without stretching."""
+    """Letterbox/pad any aspect ratio cleanly onto 16:9 theme-matched substrate without stretching."""
+    resolved = _resolve_theme(theme)
+    default_bg = visual_bible_mod._hex_to_rgb(resolved.surfaces.canvas_bg)
     tw, th = int(target_size[0]), int(target_size[1])
     has_transparency = False
     if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
@@ -3414,7 +3788,7 @@ def pad_frame_to_16x9(
     if pad_rgb is not None:
         bg = (int(pad_rgb[0]), int(pad_rgb[1]), int(pad_rgb[2]))
     elif has_transparency:
-        bg = DEFAULT_LUT_BLACK_FLOOR_RGB
+        bg = default_bg
     else:
         probe_rgb = img.convert("RGB")
         arr = np.asarray(probe_rgb, dtype=np.uint8)
@@ -3423,10 +3797,16 @@ def pad_frame_to_16x9(
             dtype=np.float32,
         )
         med = np.median(corners, axis=0)
-        if float(med.max()) <= 24.0:
-            bg = (round(float(med[0])), round(float(med[1])), round(float(med[2])))
+        if resolved.polarity == "light_paper":
+            if float(med.min()) >= 200.0:
+                bg = (round(float(med[0])), round(float(med[1])), round(float(med[2])))
+            else:
+                bg = default_bg
         else:
-            bg = DEFAULT_LUT_BLACK_FLOOR_RGB
+            if float(med.max()) <= 55.0:
+                bg = (round(float(med[0])), round(float(med[1])), round(float(med[2])))
+            else:
+                bg = default_bg
 
     if has_transparency and rgba_im is not None:
         bg_layer = Image.new("RGBA", rgba_im.size, (*bg, 255))
@@ -3447,31 +3827,37 @@ def pad_frame_to_16x9(
     return canvas
 
 
-def build_omni_video_prompt(prompt: str, *, mode: str) -> str:
-    """Assemble the continuity-locked zero-text prompt for ``gemini-omni-1.2-flash``."""
+def build_omni_video_prompt(
+    prompt: str,
+    *,
+    mode: str,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
+) -> str:
+    """Assemble the theme-continuity-locked zero-text prompt for ``gemini-omni-1.2-flash``."""
     if mode not in VALID_OMNI_MODES:
         raise ValueError(
             f"Unsupported omni_mode {mode!r}; expected one of {sorted(VALID_OMNI_MODES)}."
         )
+    resolved = _resolve_theme(theme)
     mode_hint = {
         "first_last_interp": (
             "Smoothly morph and interpolate from the first attached frame to the exact final "
-            "attached frame in one unbroken continuous motion."
+            "attached frame in one unbroken continuous editorial motion."
         ),
         "image_to_video": (
-            "Animate the attached starting frame with subtle controlled cinematic camera motion "
-            "and volumetric light flow starting seamlessly from frame 0."
+            "Animate the attached starting frame with subtle controlled studio camera motion "
+            "and tactile hand-crafted movement starting seamlessly from frame 0."
         ),
         "ambient_loop": (
             "Create a seamless ambient loop that begins and ends on the exact attached frame "
-            "with gentle luminous breathing and micro-drift."
+            "with gentle natural studio micro-drift."
         ),
     }[mode]
     body = str(prompt).strip()
     parts = [mode_hint]
     if body:
         parts.append(body)
-    parts.append(OMNI_CONTINUITY_CLAUSE)
+    parts.append(build_omni_continuity_clause(resolved))
     parts.append(STRICT_ZERO_TEXT_CLAUSE)
     return " ".join(parts)
 
@@ -3484,19 +3870,21 @@ def compute_omni_video_cache_key(
     duration_s: float,
     resolution: str,
     omni_mode: str,
+    theme_id: str | None = None,
 ) -> str:
     """Content-addressed SHA-256 cache key preventing non-deterministic Omni re-billing."""
-    return schemas.canonical_sha256(
-        {
-            "schema": "omni_video_v1",
-            "first_frame_sha256": first_frame_sha256,
-            "last_frame_sha256": last_frame_sha256,
-            "prompt": str(prompt).strip(),
-            "duration_s": round(float(duration_s), 3),
-            "resolution": str(resolution).strip().lower(),
-            "omni_mode": str(omni_mode).strip().lower(),
-        }
-    )
+    payload: dict[str, Any] = {
+        "schema": "omni_video_v1",
+        "first_frame_sha256": first_frame_sha256,
+        "last_frame_sha256": last_frame_sha256,
+        "prompt": str(prompt).strip(),
+        "duration_s": round(float(duration_s), 3),
+        "resolution": str(resolution).strip().lower(),
+        "omni_mode": str(omni_mode).strip().lower(),
+    }
+    if theme_id:
+        payload["theme_id"] = str(theme_id)
+    return schemas.canonical_sha256(payload)
 
 
 def build_omni_video_request_kwargs(
@@ -3507,6 +3895,7 @@ def build_omni_video_request_kwargs(
     last_frame_bytes: bytes | None = None,
     duration_s: float = 4.0,
     resolution: Literal["720p", "1080p"] = "720p",
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
     model_id: str = OMNI_VIDEO_MODEL,
 ) -> dict[str, Any]:
     """Construct verified ``v1beta`` ``interactions.create`` kwargs for ``gemini-omni-1.2-flash``."""
@@ -3528,7 +3917,7 @@ def build_omni_video_request_kwargs(
     if mode == "first_last_interp" and not last_frame_bytes:
         raise ValueError("omni_mode='first_last_interp' requires both first_frame and last_frame.")
 
-    full_prompt = build_omni_video_prompt(prompt, mode=mode)
+    full_prompt = build_omni_video_prompt(prompt, mode=mode, theme=theme)
     effective_last = first_frame_bytes if mode == "ambient_loop" else last_frame_bytes
 
     parts: list[dict[str, Any]] = [
@@ -3602,8 +3991,14 @@ def extract_omni_video_bytes(interaction: Any, *, client: Any | None = None) -> 
     raise GenMediaError("gemini-omni-1.2-flash response contained no video payload.")
 
 
-def build_omni_decision_questions(subject_prompt: str) -> dict[str, dict[str, Any]]:
+def build_omni_decision_questions(
+    subject_prompt: str,
+    *,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
+) -> dict[str, dict[str, Any]]:
     """Construct the 5 parallel ``noul`` checks for Omni video Gate B.5 via ``gemini-decision-2``."""
+    resolved = _resolve_theme(theme)
+    rubric = resolved.qa_rubric
     return {
         "single_continuous_shot_no_cuts": {
             "type": "noul",
@@ -3638,29 +4033,30 @@ def build_omni_decision_questions(subject_prompt: str) -> dict[str, dict[str, An
                 "false_description": "Warped walls, rubbery distortion, or collapsed geometry.",
             },
         },
-        "obsidian_palette_cohesion": {
+        "theme_palette_cohesion": {
             "type": "noul",
             "instructions": (
-                "Does the video match the matte dark-obsidian (#06090F / #0D1117 / #161B22) "
-                "visual palette and restrained luminous accents of the Book Visual Bible?"
+                f"Does the video match the {resolved.display_name} visual palette "
+                f"({rubric.palette_description}) and restrained accents ({rubric.accent_names_desc}) "
+                "of the Book Visual Bible?"
             ),
             "criteria": {
-                "true_description": "Consistent dark-obsidian void and restrained canonical accents.",
-                "false_description": "Bright washed-out background, color flicker, or off-brand palette.",
+                "true_description": rubric.palette_true_desc,
+                "false_description": rubric.palette_false_desc,
             },
         },
         "smooth_artifact_free_motion": {
             "type": "noul",
             "instructions": (
-                "Is the motion smooth and artifact-free AND completely free of photorealistic "
-                "or uncanny human faces?"
+                "Is the motion smooth and artifact-free AND compliant with the editorial human-form "
+                f"rule ({rubric.human_check_desc})?"
             ),
             "criteria": {
                 "true_description": (
-                    "Smooth flicker-free motion with zero uncanny human faces or generative artifacts."
+                    "Smooth flicker-free editorial motion with zero uncanny CGI faces or visual artifacts."
                 ),
                 "false_description": (
-                    "Severe flicker, tearing artifacts, or photorealistic/uncanny human faces appear."
+                    "Severe flicker, tearing artifacts, or photorealistic/uncanny CGI faces appear."
                 ),
             },
         },
@@ -3747,15 +4143,17 @@ def compute_video_endpoint_mae(
     mp4_path: str | Path,
     first_frame: Image.Image | str | Path,
     last_frame: Image.Image | str | Path | None = None,
+    *,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
 ) -> tuple[float, float | None]:
     """Compute normalized ``[0, 1]`` L1 MAE between MP4 endpoints and reference frames ($0)."""
     f0_vid, fl_vid = _extract_video_endpoint_frames(Path(mp4_path))
 
     if isinstance(first_frame, (str, Path)):
         with Image.open(first_frame) as im:
-            f0_ref = pad_frame_to_16x9(im, target_size=f0_vid.size)
+            f0_ref = pad_frame_to_16x9(im, target_size=f0_vid.size, theme=theme)
     else:
-        f0_ref = pad_frame_to_16x9(first_frame, target_size=f0_vid.size)
+        f0_ref = pad_frame_to_16x9(first_frame, target_size=f0_vid.size, theme=theme)
 
     a0 = np.asarray(f0_vid, dtype=np.float32)
     b0 = np.asarray(f0_ref, dtype=np.float32)
@@ -3765,9 +4163,9 @@ def compute_video_endpoint_mae(
     if last_frame is not None:
         if isinstance(last_frame, (str, Path)):
             with Image.open(last_frame) as im:
-                fl_ref = pad_frame_to_16x9(im, target_size=fl_vid.size)
+                fl_ref = pad_frame_to_16x9(im, target_size=fl_vid.size, theme=theme)
         else:
-            fl_ref = pad_frame_to_16x9(last_frame, target_size=fl_vid.size)
+            fl_ref = pad_frame_to_16x9(last_frame, target_size=fl_vid.size, theme=theme)
         al = np.asarray(fl_vid, dtype=np.float32)
         bl = np.asarray(fl_ref, dtype=np.float32)
         lastframe_mae = round(float(np.mean(np.abs(al - bl)) / 255.0), 6)
@@ -3913,16 +4311,30 @@ def _render_omni_fallback_mp4(
     duration_s: float,
     resolution: str,
     fps: int = 30,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
+    transition: schemas.OmniFallbackTransition | None = None,
 ) -> tuple[int, Image.Image]:
-    """Deterministically render a ``$0`` cyan scanline-wipe / Ken Burns fallback MP4 via FFmpeg."""
+    """Deterministically render a ``$0`` non-sci-fi theme-native fallback MP4 via FFmpeg.
+
+    Zero sci-fi lasers or cyan glow! Dispatches ``first_last_interp`` cleanly per theme:
+      - ``warm_chalkboard`` -> ``chalk_sweep``: wide feathered chalk-eraser wipe + subtle dust veil
+      - ``engineering_vellum`` -> ``ink_wipe``: crisp architectural drafting-scale reveal + 2px rule
+      - ``editorial_broadsheet`` -> ``paper_dissolve``: pure smooth editorial cross-dissolve
+    Guarantees exact frame 0 == ``first_img`` and final frame == ``last_img`` (``MAE == 0.0``).
+    """
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
         raise GenMediaError("ffmpeg binary not found on PATH; cannot render Omni fallback MP4.")
 
+    resolved = _resolve_theme(theme)
+    eff_transition: schemas.OmniFallbackTransition = (
+        transition or resolved.postprod.omni_fallback_transition
+    )
+
     tw, th = OMNI_RESOLUTION_DIMENSIONS[resolution]
-    first_pad = pad_frame_to_16x9(first_img, target_size=(tw, th))
+    first_pad = pad_frame_to_16x9(first_img, target_size=(tw, th), theme=resolved)
     last_pad = (
-        pad_frame_to_16x9(last_img, target_size=(tw, th))
+        pad_frame_to_16x9(last_img, target_size=(tw, th), theme=resolved)
         if last_img is not None
         else first_pad.copy()
     )
@@ -3970,7 +4382,15 @@ def _render_omni_fallback_mp4(
         str(tmp_mp4),
     ]
 
-    cyan_rgb = np.array([88.0, 196.0, 221.0], dtype=np.float32)
+    canvas_bg_rgb = np.array(
+        visual_bible_mod._hex_to_rgb(resolved.surfaces.canvas_bg), dtype=np.float32
+    )
+    ink_ivory_rgb = np.array(
+        visual_bible_mod._hex_to_rgb(resolved.surfaces.text_primary), dtype=np.float32
+    )
+    rule_accent_rgb = np.array(
+        visual_bible_mod._hex_to_rgb(resolved.accents.primary), dtype=np.float32
+    )
     xs = np.linspace(0.0, 1.0, tw, dtype=np.float32)[None, :, None]
     mid_idx = frame_count // 2
     keyframe_img = first_pad
@@ -3997,25 +4417,55 @@ def _render_omni_fallback_mp4(
                     )
                     frame_u8 = np.asarray(crop, dtype=np.uint8)
             elif mode == "ambient_loop":
-                # Gentle symmetric luminous breathing (frame 0 and frame -1 = exact plate)
-                pulse = 0.04 * math.sin(math.pi * u)
+                # Gentle symmetric studio light breathing (frame 0 and frame -1 = exact plate)
+                amp = 0.012 if resolved.polarity == "light_paper" else 0.025
+                pulse = amp * math.sin(math.pi * u)
                 frame = np.clip(f0_arr * (1.0 + pulse), 0.0, 255.0)
                 frame_u8 = frame.astype(np.uint8)
             else:
-                # first_last_interp: crisp cyan scanner wipe + dissolve (exact endpoints at u=0,1)
+                # first_last_interp: non-sci-fi theme-native transitions (exact endpoints at u=0,1)
                 if idx == 0:
                     frame_u8 = f0_arr.astype(np.uint8)
                 elif idx == frame_count - 1:
                     frame_u8 = fl_arr.astype(np.uint8)
-                else:
-                    wipe_pos = ease
-                    w_mask = np.clip((wipe_pos - xs) / 0.08 + 0.5, 0.0, 1.0)
-                    scan_glow = np.exp(-(((xs - wipe_pos) / 0.015) ** 2)) * (4.0 * u * (1.0 - u))
+                elif eff_transition == "chalk_sweep":
+                    # Wide feathered chalk-eraser wipe across slate + whisper dust veil
+                    wipe_pos = -0.11 + 1.22 * ease
+                    w_mask = _smoothstep(wipe_pos - xs, -0.11, 0.11)
+                    dust_veil = (
+                        np.exp(-(((xs - wipe_pos) / 0.065) ** 2)) * (4.0 * u * (1.0 - u)) * 0.075
+                    )
                     blended = f0_arr * (1.0 - w_mask) + fl_arr * w_mask
                     blended = np.clip(
-                        blended + 0.45 * scan_glow * cyan_rgb[None, None, :], 0.0, 255.0
+                        blended + dust_veil * (ink_ivory_rgb - canvas_bg_rgb)[None, None, :],
+                        0.0,
+                        255.0,
                     )
-                    frame_u8 = blended.astype(np.uint8)
+                    frame_u8 = np.rint(blended).astype(np.uint8)
+                elif eff_transition == "ink_wipe":
+                    # Crisp architectural drafting-scale reveal + 2px matte cobalt rule (zero glow)
+                    wipe_pos = -0.04 + 1.08 * ease
+                    w_mask = _smoothstep(wipe_pos - xs, -0.02, 0.02)
+                    blended = f0_arr * (1.0 - w_mask) + fl_arr * w_mask
+                    hairline = np.exp(-(((xs - wipe_pos) / 0.0018) ** 2)) * (
+                        0.75 * math.sin(math.pi * u)
+                    )
+                    blended = np.clip(
+                        blended * (1.0 - hairline) + rule_accent_rgb[None, None, :] * hairline,
+                        0.0,
+                        255.0,
+                    )
+                    frame_u8 = np.rint(blended).astype(np.uint8)
+                else:
+                    # paper_dissolve: pure smooth editorial cross-dissolve + 1.5% paper midpoint lift
+                    blended = f0_arr * (1.0 - ease) + fl_arr * ease
+                    lift = 0.015 * math.sin(math.pi * u)
+                    blended = np.clip(
+                        blended + lift * (canvas_bg_rgb[None, None, :] - blended),
+                        0.0,
+                        255.0,
+                    )
+                    frame_u8 = np.rint(blended).astype(np.uint8)
 
             if idx == mid_idx:
                 keyframe_img = Image.fromarray(frame_u8, mode="RGB")
@@ -4040,6 +4490,7 @@ def run_omni_video_qa(
     first_frame: Image.Image,
     last_frame: Image.Image | None,
     subject_prompt: str,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
     contact_sheet_path: Path | None = None,
     frame0_mae_max: float = OMNI_FRAME0_MAE_MAX,
     lastframe_mae_max: float = OMNI_LASTFRAME_MAE_MAX,
@@ -4050,7 +4501,10 @@ def run_omni_video_qa(
     sleep_fn: Callable[[float], Any] = time.sleep,
 ) -> dict[str, Any]:
     """Run Omni video Gate B.5: ``$0`` endpoint MAE check + ``gemini_qa.run_decision_triage()``."""
-    frame0_mae, lastframe_mae = compute_video_endpoint_mae(mp4_path, first_frame, last_frame)
+    resolved = _resolve_theme(theme)
+    frame0_mae, lastframe_mae = compute_video_endpoint_mae(
+        mp4_path, first_frame, last_frame, theme=resolved
+    )
 
     failed_checks: list[str] = []
     if frame0_mae > float(frame0_mae_max):
@@ -4132,7 +4586,7 @@ def run_omni_video_qa(
     )
     shared_input.append({"type": "text", "text": f"\nRequested motion: {subject_prompt}"})
 
-    questions = build_omni_decision_questions(subject_prompt)
+    questions = build_omni_decision_questions(subject_prompt, theme=resolved)
     answers, tel = gemini_qa.run_decision_triage(
         client,
         shared_input,
@@ -4192,6 +4646,7 @@ def render_omni_video_asset(
     spec: Mapping[str, Any],
     out_dir: str | Path,
     visual_bible: schemas.BookVisualBible | None = None,
+    theme: schemas.ThemeManifest | Mapping[str, Any] | str | None = None,
     no_genmedia: bool = False,
     skip_vlm_qa: bool = False,
     force: bool = False,
@@ -4212,11 +4667,19 @@ def render_omni_video_asset(
     Supports ``mode in ("first_last_interp", "image_to_video", "ambient_loop")``, ``720p``
     default / ``1080p`` full-bleed (``delivery="uri"``), content-addressed SHA-256 disk cache,
     endpoint MAE + ``gemini_qa.run_decision_triage()`` 5-check QA, native audio stripping
-    (with opt-in ``strip_audio=False`` WAV sidecar extraction), and deterministic keyframe
-    fallback MP4 on missing key / ``--no-genmedia`` / QA exhaustion.
+    (with opt-in ``strip_audio=False`` WAV sidecar extraction), and deterministic non-sci-fi
+    theme-native fallback MP4 (``chalk_sweep`` / ``ink_wipe`` / ``paper_dissolve``) on missing
+    key / ``--no-genmedia`` / QA exhaustion.
     """
     if "depth_parallax_px" in spec and spec.get("depth_parallax_px") is not None:
         validate_depth_parallax_px(spec.get("depth_parallax_px"))
+
+    resolved_theme = _resolve_theme(
+        theme,
+        visual_bible=visual_bible,
+        workspace_dir=workspace_dir,
+        book_dir=book_dir,
+    )
 
     mode_raw = str(spec.get("omni_mode", spec.get("mode", "image_to_video"))).strip().lower()
     if mode_raw not in VALID_OMNI_MODES:
@@ -4245,7 +4708,8 @@ def render_omni_video_asset(
     out_dir_p = Path(out_dir)
     out_dir_p.mkdir(parents=True, exist_ok=True)
     prompt = (
-        str(spec.get("prompt", "")).strip() or f"Smooth volumetric obsidian motion for {asset_id}"
+        str(spec.get("prompt", "")).strip()
+        or f"Smooth tactile {resolved_theme.display_name} editorial motion for {asset_id}"
     )
     strip_audio = bool(spec.get("strip_audio", True))
 
@@ -4279,6 +4743,7 @@ def render_omni_video_asset(
         duration_s=duration_s,
         resolution=resolution,
         omni_mode=mode,
+        theme_id=resolved_theme.theme_id,
     )
     short_key = spec_hash_short or schemas.short_hash(cache_key)
 
@@ -4359,14 +4824,14 @@ def render_omni_video_asset(
 
     tw, th = OMNI_RESOLUTION_DIMENSIONS[resolution]
     with Image.open(first_path) as im0:
-        first_padded = pad_frame_to_16x9(im0, target_size=(tw, th))
+        first_padded = pad_frame_to_16x9(im0, target_size=(tw, th), theme=resolved_theme)
     last_padded: Image.Image | None = None
     if last_path is not None:
         if last_path.resolve() == first_path.resolve():
             last_padded = first_padded.copy()
         else:
             with Image.open(last_path) as iml:
-                last_padded = pad_frame_to_16x9(iml, target_size=(tw, th))
+                last_padded = pad_frame_to_16x9(iml, target_size=(tw, th), theme=resolved_theme)
 
     billing: dict[str, Any] = {
         "genmedia_images_generated": 0,
@@ -4392,6 +4857,7 @@ def render_omni_video_asset(
             mode=mode,
             duration_s=duration_s,
             resolution=resolution,
+            theme=resolved_theme,
         )
         _save_image_atomic(kf_img, target_kf)
         if target_mp4.resolve() != stable_mp4.resolve():
@@ -4401,11 +4867,15 @@ def render_omni_video_asset(
         if target_kf.resolve() != stable_png.resolve():
             _atomic_link_or_copy(target_kf, stable_png)
 
-        fb_f0_mae, fb_fl_mae = compute_video_endpoint_mae(target_mp4, first_padded, last_padded)
+        fb_f0_mae, fb_fl_mae = compute_video_endpoint_mae(
+            target_mp4, first_padded, last_padded, theme=resolved_theme
+        )
         metrics = {
             "passed": False,
             "fallback_used": True,
             "reason": safe_reason,
+            "theme_id": resolved_theme.theme_id,
+            "fallback_transition": resolved_theme.postprod.omni_fallback_transition,
             "omni_mode": mode,
             "resolution": resolution,
             "frame0_mae": fb_f0_mae,
@@ -4415,6 +4885,7 @@ def render_omni_video_asset(
         qa_payload = {
             "asset_id": asset_id,
             "producer": "omni_video",
+            "theme_id": resolved_theme.theme_id,
             "passed": False,
             "fallback_used": True,
             "reason": safe_reason,
@@ -4499,6 +4970,7 @@ def render_omni_video_asset(
             last_frame_bytes=last_bytes,
             duration_s=duration_s,
             resolution=resolution,
+            theme=resolved_theme,
             model_id=model_id,
         )
         t0 = time.monotonic()
@@ -4549,6 +5021,7 @@ def render_omni_video_asset(
                 first_frame=first_padded,
                 last_frame=last_padded,
                 subject_prompt=prompt,
+                theme=resolved_theme,
                 contact_sheet_path=contact_sheet_path,
                 frame0_mae_max=frame0_mae_max,
                 lastframe_mae_max=lastframe_mae_max,
@@ -4602,6 +5075,7 @@ def render_omni_video_asset(
             metrics = {
                 "passed": True,
                 "fallback_used": False,
+                "theme_id": resolved_theme.theme_id,
                 "omni_mode": mode,
                 "resolution": resolution,
                 "frame0_mae": qa_res["frame0_mae"],
@@ -4613,6 +5087,7 @@ def render_omni_video_asset(
             qa_payload = {
                 "asset_id": asset_id,
                 "producer": "omni_video",
+                "theme_id": resolved_theme.theme_id,
                 "passed": True,
                 "fallback_used": False,
                 "cache_key": cache_key,

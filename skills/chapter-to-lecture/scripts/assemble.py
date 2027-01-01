@@ -56,6 +56,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+import ctl_tokens
 import schemas
 
 logger = logging.getLogger("chapter_to_lecture.assemble")
@@ -3452,13 +3453,36 @@ def _normalize_coda_mp4_to_quality_profile(
         raise
 
 
-def _generate_pure_ffmpeg_obsidian_coda(
+def _coerce_assemble_theme(
+    theme: Any | None = None,
+    *,
+    workspace: Path | None = None,
+) -> dict[str, Any]:
+    """Resolve active V6 ``ThemeManifest`` dict for end-screen codas and fallback grading."""
+    plugin_root = Path(__file__).resolve().parents[3]
+    if theme is not None:
+        if isinstance(theme, str):
+            return ctl_tokens.load_theme_dict(theme, plugin_root=plugin_root)
+        if hasattr(theme, "model_dump"):
+            return dict(theme.model_dump(mode="json"))
+        if isinstance(theme, Mapping) and "surfaces" in theme and "postprod" in theme:
+            return dict(theme)
+    return ctl_tokens.resolve_theme_dict(workspace, plugin_root=plugin_root)
+
+
+def _generate_pure_ffmpeg_themed_coda(
     out_mp4: Path,
     *,
     quality: Literal["final", "draft"],
     coda_frames: int,
+    theme: Any | None = None,
+    workspace: Path | None = None,
 ) -> None:
-    """Deterministic pure-FFmpeg obsidian backdrop coda matching ``QUALITY_PROFILES[quality]``."""
+    """Deterministic pure-FFmpeg themed backdrop coda matching ``QUALITY_PROFILES[quality]``."""
+    resolved_theme = _coerce_assemble_theme(theme, workspace=workspace)
+    canvas_hex = "0x" + str(resolved_theme["surfaces"]["canvas_bg"]).strip().lstrip("#").upper()
+    fade_hex = "0x" + str(resolved_theme["postprod"]["edge_dip_hex"]).strip().lstrip("#").upper()
+
     prof = _ENDSCREEN_QUALITY_PROFILES[quality]
     fps = int(prof["fps"])
     dur_s = coda_frames / float(fps)
@@ -3467,8 +3491,8 @@ def _generate_pure_ffmpeg_obsidian_coda(
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     tmp_mp4 = out_mp4.with_name(f"{out_mp4.stem}.ff.{os.getpid()}.mp4")
     vf = (
-        f"fade=t=in:st=0:d=0.6:color=0x030509,"
-        f"fade=t=out:st={fade_st:.4f}:d={fade_d:.4f}:color=0x030509,"
+        f"fade=t=in:st=0:d=0.6:color={fade_hex},"
+        f"fade=t=out:st={fade_st:.4f}:d={fade_d:.4f}:color={fade_hex},"
         "setsar=1,format=yuv420p,"
         "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
     )
@@ -3481,7 +3505,7 @@ def _generate_pure_ffmpeg_obsidian_coda(
         "-f",
         "lavfi",
         "-i",
-        f"color=c=0x06090F:s={prof['width']}x{prof['height']}:r={fps}:d={dur_s + 0.5:.4f}",
+        f"color=c={canvas_hex}:s={prof['width']}x{prof['height']}:r={fps}:d={dur_s + 0.5:.4f}",
         "-vf",
         vf,
         "-frames:v",
@@ -3539,12 +3563,17 @@ def build_youtube_endscreen_coda(
     duration_s: float = ENDSCREEN_DEFAULT_DURATION_S,
     out_mp4: Path,
     prefer_playwright: bool = True,
+    theme: Any | None = None,
 ) -> tuple[VideoStreamProbe, dict[str, Any]]:
     """Build a stream-parity YouTube end-screen visual coda via lazy Playwright or pure FFmpeg.
 
     Strictly defers any ``render_assets`` / Jinja2 / Playwright imports to this function body so
     ``assemble.py`` remains 100% offline with zero top-level browser dependencies.
     """
+    resolved_theme = _coerce_assemble_theme(theme, workspace=workspace)
+    tokens_dict = ctl_tokens.compile_tokens_dict(resolved_theme)
+    tokens_css = ctl_tokens.render_css_variables(tokens_dict)
+
     prof = _ENDSCREEN_QUALITY_PROFILES[quality]
     fps = int(prof["fps"])
     clamped_s = clamp_endscreen_duration_s(duration_s)
@@ -3556,7 +3585,7 @@ def build_youtube_endscreen_coda(
     key_concepts = _extract_youtube_key_concepts(storyboard)
     domain_kicker = (key_concepts[0] if key_concepts else "VISUAL LECTURE")[:40].upper()
 
-    renderer_used = "ffmpeg_obsidian_fallback"
+    renderer_used = "ffmpeg_themed_fallback"
     playwright_error: str | None = None
 
     if prefer_playwright:
@@ -3587,11 +3616,14 @@ def build_youtube_endscreen_coda(
                 width_px=int(prof["width"]),
                 height_px=int(prof["height"]),
                 font_uris=font_uris,
+                theme=resolved_theme,
+                tokens=tokens_dict,
+                tokens_css=tokens_css,
                 spec={
                     "title": coda_title,
                     "domain_kicker": domain_kicker,
                     "duration_s": actual_dur_s,
-                    "accent_hex": "#58C4DD",
+                    "accent_hex": str(resolved_theme["accents"]["primary"]),
                 },
             )
             with render_assets.PlaywrightCardRenderer() as renderer:
@@ -3605,6 +3637,7 @@ def build_youtube_endscreen_coda(
                     out_mp4=raw_mp4,
                     out_keyframe_png=None,
                     expected_anchors=[],
+                    tokens=tokens_dict,
                     workspace_dir=workspace,
                     fonts_dir=fonts_dir if fonts_dir.is_dir() else None,
                     ffmpeg_crf=int(prof["ffmpeg_crf"]),
@@ -3621,22 +3654,24 @@ def build_youtube_endscreen_coda(
         except Exception as exc:  # noqa: BLE001
             playwright_error = str(exc)
             logger.info(
-                "Falling back to deterministic pure-FFmpeg obsidian end-screen coda: %s",
+                "Falling back to deterministic pure-FFmpeg themed end-screen coda: %s",
                 playwright_error,
             )
         finally:
             raw_mp4.unlink(missing_ok=True)
 
     if renderer_used != "playwright_motion_normalized":
-        _generate_pure_ffmpeg_obsidian_coda(
+        _generate_pure_ffmpeg_themed_coda(
             out_mp4,
             quality=quality,
             coda_frames=coda_frames,
+            theme=resolved_theme,
         )
 
     coda_probe = probe_video_clip(out_mp4, expected_fps=fps)
     meta: dict[str, Any] = {
         "enabled": True,
+        "theme_id": str(resolved_theme["theme_id"]),
         "duration_s": round(actual_dur_s, 6),
         "frames": coda_probe.nb_frames,
         "fps": fps,
@@ -3711,14 +3746,26 @@ def build_fallback_video_filtergraph(
     timeline: ReconciledTimeline,
     *,
     extra_clip_count: int = 0,
+    theme: Any | None = None,
+    workspace: Path | None = None,
+    saturation_boost: float | None = None,
 ) -> str:
     """Build per-input FFmpeg filtergraph normalizing streams and grading ONLY ungraded clips."""
+    resolved_theme = _coerce_assemble_theme(theme, workspace=workspace)
+    sat = (
+        float(saturation_boost)
+        if saturation_boost is not None
+        else float(resolved_theme["postprod"]["saturation_boost"])
+    )
+    apply_sat = abs(sat - 1.0) > 1e-4
     target_w, target_h = (1920, 1080) if timeline.quality == "final" else (854, 480)
     n_scenes = len(timeline.scenes)
     total_clips = n_scenes + max(0, int(extra_clip_count))
     parts: list[str] = []
     for idx, rs in enumerate(timeline.scenes):
-        grade_prefix = "eq=saturation=1.30," if _scene_needs_color_grade(rs) else ""
+        grade_prefix = (
+            f"eq=saturation={sat:.2f}," if (_scene_needs_color_grade(rs) and apply_sat) else ""
+        )
         out_pad = "vout" if total_clips == 1 else f"v{idx}"
         parts.append(
             f"[{idx}:v]{grade_prefix}"
@@ -3811,6 +3858,7 @@ def mux_final_mp4(
         video_fg = build_fallback_video_filtergraph(
             timeline,
             extra_clip_count=len(extra_video_clips),
+            workspace=workspace,
         )
         timescale = 30000 if timeline.quality == "final" else 15000
         level = "4.1" if timeline.quality == "final" else "3.1"
@@ -4459,7 +4507,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help=(
-            "Opt-in: append a stream-parity ambient obsidian visual coda (default 15.0s, "
+            "Opt-in: append a stream-parity themed ambient visual coda (default 15.0s, "
             "zero narration, smooth music swell & exponential fade-out) for YouTube End-Screen cards."
         ),
     )

@@ -17,7 +17,19 @@
     inset: 0;
     z-index: 4;
     pointer-events: none;
-    background: radial-gradient(ellipse 76% 68% at 50% 48%, rgba(6, 9, 15, 0.0) 42%, rgba(3, 5, 9, 0.72) 100%);
+    background: radial-gradient(
+      ellipse 76% 68% at 50% 48%,
+      transparent 48%,
+      color-mix(in srgb, var(--ctl-bg-edge) 52%, transparent) 100%
+    );
+  }
+
+  [data-polarity="light_paper"] .world-vignette {
+    background: radial-gradient(
+      ellipse 80% 72% at 50% 48%,
+      transparent 58%,
+      color-mix(in srgb, var(--ctl-bg-edge) 26%, transparent) 100%
+    );
   }
 
   .world-hud-top {
@@ -31,16 +43,16 @@
   .world-title-card {
     max-width: 980px;
     padding: 16px 24px;
-    border-radius: 14px;
-    background: rgba(11, 15, 23, 0.84);
-    border: 1px solid rgba(48, 54, 61, 0.90);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: color-mix(in srgb, var(--ctl-surface) 92%, transparent);
+    border: 1.5px solid var(--ctl-border);
   }
 
   .world-metric-card {
     padding: 14px 22px;
-    border-radius: 14px;
-    background: rgba(13, 17, 23, 0.88);
-    border: 1px solid rgba(88, 196, 221, 0.45);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: color-mix(in srgb, var(--ctl-surface) 92%, transparent);
+    border: 1.5px solid color-mix(in srgb, var(--ctl-accent-primary) 55%, var(--ctl-border));
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -48,10 +60,16 @@
     min-width: 240px;
   }
 
+  [data-polarity="light_paper"] .world-title-card,
+  [data-polarity="light_paper"] .world-metric-card,
+  [data-polarity="light_paper"] .world-pin {
+    background: color-mix(in srgb, var(--ctl-surface-elevated) 95%, transparent);
+  }
+
   .world-metric-label {
     font-size: 18px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
-    color: var(--ctl-text-muted, #9BA3B0);
+    font-family: var(--ctl-font-mono);
+    color: var(--ctl-text-muted);
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
@@ -59,7 +77,7 @@
   .world-metric-value {
     font-size: 36px;
     font-weight: 700;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     color: var(--ctl-accent);
   }
 
@@ -78,9 +96,9 @@
     align-items: center;
     gap: 10px;
     padding: 10px 18px;
-    border-radius: 10px;
-    background: rgba(13, 17, 23, 0.92);
-    border: 1.5px solid var(--ctl-card-border, #30363D);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: color-mix(in srgb, var(--ctl-surface) 94%, transparent);
+    border: 1.5px solid var(--ctl-border);
     white-space: nowrap;
     opacity: 0;
   }
@@ -93,10 +111,10 @@
   }
 
   .world-pin .callout-label {
-    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-family: var(--ctl-font-sans);
     font-size: 24px;
     font-weight: 600;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
 {% endblock %}
 
@@ -131,12 +149,32 @@
   import * as THREE from 'https://ctl.local/vendor/three/three.module.js';
 
   var ctl = window.ctl || window.WebLectureKit;
+  var T = window.__ctlTheme;
+  var tok = T.tokens();
+  var sub = tok.sub_engines && typeof tok.sub_engines === 'object' ? tok.sub_engines : {};
+  var isLight = T.isLight();
   var cfg = window.__ctlSceneData();
   var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 4.0);
   var sceneMode = String(cfg.scene_mode || cfg.mode_3d || 'district').toLowerCase();
-  var accentHex = String(cfg.accent_hex || ctl.color('BLUE', '#58C4DD'));
 
-  // Populate dynamic titles from Seam B data if overridden
+  var cPrimary = T.color('BLUE', '--ctl-accent-primary');
+  var cSecondary = T.color('TEAL', '--ctl-accent-secondary');
+  var cWarning = T.color('YELLOW', '--ctl-accent-warning');
+  var cPositive = T.color('GREEN', '--ctl-accent-positive');
+  var cNegative = T.color('RED', '--ctl-accent-negative');
+  var cTertiary = T.color('PURPLE', '--ctl-accent-tertiary');
+  var accentHex = String(cfg.accent_hex || cPrimary);
+
+  var bgHex = String(sub.threejs_bg_hex || T.surface('canvas_bg', '--ctl-bg-canvas'));
+  var fogHex = String(sub.threejs_fog_hex || T.surface('canvas_edge', '--ctl-bg-edge'));
+  var baseHex = T.surface('canvas_center', '--ctl-bg-center');
+  var surfaceHex = T.surface('surface', '--ctl-surface');
+  var borderHex = T.surface('border', '--ctl-border');
+  var inkHex = T.surface('text_primary', '--ctl-text-primary');
+  var ambientHex = String(sub.threejs_ambient_hex || inkHex);
+  var keyLightHex = String(sub.threejs_key_light_hex || inkHex);
+  var rimLightHex = String(sub.threejs_rim_light_hex || cWarning);
+
   var titleEl = document.getElementById('world-title');
   var kickerEl = document.getElementById('world-kicker');
   var metricLabelEl = document.getElementById('metric-label');
@@ -145,7 +183,7 @@
   if (cfg.kicker && kickerEl) kickerEl.textContent = String(cfg.kicker);
   if (cfg.metric_label && metricLabelEl) metricLabelEl.textContent = String(cfg.metric_label);
 
-  // Opaque 720p AA WebGL2 canvas (bloom handled in Step-4 FFmpeg)
+  // Opaque 720p AA WebGL2 canvas (zero optical bloom)
   var canvas = document.getElementById('world-canvas');
   var renderer = new THREE.WebGLRenderer({
     canvas: canvas,
@@ -156,31 +194,33 @@
   });
   renderer.setPixelRatio(1);
   renderer.setSize(1280, 720, false);
-  renderer.setClearColor(new THREE.Color('#06090F'), 1);
+  renderer.setClearColor(new THREE.Color(bgHex), 1);
 
   var scene = new THREE.Scene();
-  scene.background = new THREE.Color('#06090F');
-  scene.fog = new THREE.FogExp2('#06090F', 0.032);
+  scene.background = new THREE.Color(bgHex);
+  scene.fog = new THREE.FogExp2(fogHex, isLight ? 0.022 : 0.030);
 
   var camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 120);
 
-  // Studio dark-obsidian lighting rig
-  var ambient = new THREE.AmbientLight(0x88a8c8, 0.65);
+  // Polarity-aware matte studio lighting rig (zero neon cyan spotlight)
+  var ambient = new THREE.AmbientLight(new THREE.Color(ambientHex), isLight ? 1.05 : 0.85);
   scene.add(ambient);
-  var keyLight = new THREE.DirectionalLight(0x58c4dd, 1.4);
+  var keyLight = new THREE.DirectionalLight(new THREE.Color(keyLightHex), isLight ? 1.15 : 1.05);
   keyLight.position.set(10, 16, 12);
   scene.add(keyLight);
-  var rimLight = new THREE.DirectionalLight(0xf0ac5f, 0.75);
+  var rimLight = new THREE.DirectionalLight(new THREE.Color(rimLightHex), 0.45);
   rimLight.position.set(-12, 8, -10);
   scene.add(rimLight);
 
-  // Custom GLSL radial scan-wave ground plane
+  // Polarity-aware GLSL ground shader using uIsLight subtractive/interpolative mix() (zero additive blowout!)
   var groundUniforms = {
     uTime: { value: 0.0 },
     uScanRadius: { value: 0.0 },
+    uIsLight: { value: isLight ? 1.0 : 0.0 },
     uAccent: { value: new THREE.Color(accentHex) },
-    uBase: { value: new THREE.Color('#0B111C') },
-    uVoid: { value: new THREE.Color('#06090F') },
+    uGridInk: { value: new THREE.Color(isLight ? borderHex : accentHex) },
+    uBase: { value: new THREE.Color(baseHex) },
+    uCanvas: { value: new THREE.Color(bgHex) },
   };
   var groundMat = new THREE.ShaderMaterial({
     uniforms: groundUniforms,
@@ -195,9 +235,11 @@
     fragmentShader: [
       'uniform float uTime;',
       'uniform float uScanRadius;',
+      'uniform float uIsLight;',
       'uniform vec3 uAccent;',
+      'uniform vec3 uGridInk;',
       'uniform vec3 uBase;',
-      'uniform vec3 uVoid;',
+      'uniform vec3 uCanvas;',
       'varying vec3 vWorldPos;',
       'void main() {',
       '  float dist = length(vWorldPos.xz);',
@@ -206,8 +248,11 @@
       '  float gridLine = 1.0 - min(min(gx, gz), 1.0);',
       '  float ring = exp(-pow((dist - uScanRadius) * 1.4, 2.0));',
       '  float fade = clamp(1.0 - dist / 18.0, 0.0, 1.0);',
-      '  vec3 col = mix(uVoid, uBase, fade * 0.85);',
-      '  col += uAccent * (gridLine * 0.14 + ring * 0.42) * fade;',
+      '  vec3 col = mix(uCanvas, uBase, fade * 0.85);',
+      '  vec3 slateCol = mix(col, uAccent, clamp((gridLine * 0.20 + ring * 0.34) * fade, 0.0, 0.65));',
+      '  vec3 paperCol = mix(col, uGridInk, clamp(gridLine * 0.36 * fade, 0.0, 0.55));',
+      '  paperCol = mix(paperCol, uAccent, clamp(ring * 0.42 * fade, 0.0, 0.72));',
+      '  col = mix(slateCol, paperCol, uIsLight);',
       '  gl_FragColor = vec4(col, 1.0);',
       '}',
     ].join('\n'),
@@ -221,13 +266,7 @@
   scene.add(worldGroup);
 
   var pinDefinitions = [];
-  var paletteCycle = [
-    ctl.color('BLUE', '#58C4DD'),
-    ctl.color('TEAL', '#5CD0B3'),
-    ctl.color('GOLD', '#F0AC5F'),
-    ctl.color('GREEN', '#83C167'),
-    ctl.color('PURPLE', '#9A72AC'),
-  ];
+  var paletteCycle = [cPrimary, cSecondary, cWarning, cPositive, cTertiary];
 
   if (sceneMode === 'surface') {
     var surfCfg = cfg.surface || {};
@@ -237,9 +276,12 @@
     geom.rotateX(-Math.PI / 2);
     var posAttr = geom.attributes.position;
     var colors = new Float32Array(posAttr.count * 3);
-    var lowC = new THREE.Color('#0D1117');
-    var midC = new THREE.Color(ctl.color('BLUE', '#58C4DD'));
-    var hiC = new THREE.Color(ctl.color('YELLOW', '#FFFF00'));
+    var cmapStops = Array.isArray(sub.mpl_colormap_stops) && sub.mpl_colormap_stops.length >= 5
+      ? sub.mpl_colormap_stops
+      : [surfaceHex, cSecondary, cPrimary, cPositive, cWarning];
+    var lowC = new THREE.Color(cmapStops[0]);
+    var midC = new THREE.Color(cmapStops[2]);
+    var hiC = new THREE.Color(cmapStops[4]);
     var tmpC = new THREE.Color();
     var kind = String(surfCfg.fn || 'cliff').toLowerCase();
 
@@ -271,24 +313,24 @@
 
     var surfMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.42,
-      metalness: 0.18,
+      roughness: 0.74,
+      metalness: 0.06,
       side: THREE.DoubleSide,
     });
     var surfMesh = new THREE.Mesh(geom, surfMat);
     worldGroup.add(surfMesh);
 
     var wireMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#30363D'),
+      color: new THREE.Color(borderHex),
       wireframe: true,
       transparent: true,
-      opacity: 0.35,
+      opacity: isLight ? 0.30 : 0.35,
     });
     worldGroup.add(new THREE.Mesh(geom, wireMat));
 
     pinDefinitions = Array.isArray(cfg.pins) && cfg.pins.length > 0 ? cfg.pins : [
-      { id: 'pin_peak', label: 'Stable Plateau', pos: [-2.2, 2.9, 2.0], color: ctl.color('GREEN', '#83C167') },
-      { id: 'pin_cliff', label: 'Sensitivity Drop', pos: [2.3, 1.1, -1.8], color: ctl.color('RED', '#FC6255') },
+      { id: 'pin_peak', label: 'Stable Plateau', pos: [-2.2, 2.9, 2.0], color: cPositive },
+      { id: 'pin_cliff', label: 'Sensitivity Drop', pos: [2.3, 1.1, -1.8], color: cNegative },
     ];
   } else {
     var rawNodes = Array.isArray(cfg.nodes) && cfg.nodes.length > 0 ? cfg.nodes : [
@@ -299,11 +341,11 @@
       { id: 'node_south', label: 'Output Stage', x: 1.8, z: 2.7, h: 1.5, w: 1.1, color: paletteCycle[4] },
     ];
     var towerMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#131924'),
-      roughness: 0.52,
-      metalness: 0.35,
+      color: new THREE.Color(surfaceHex),
+      roughness: 0.82,
+      metalness: 0.04,
     });
-    var edgeLineMat = new THREE.LineBasicMaterial({ color: new THREE.Color('#30363D') });
+    var edgeLineMat = new THREE.LineBasicMaterial({ color: new THREE.Color(borderHex) });
 
     for (var ni = 0; ni < rawNodes.length; ni++) {
       var nd = rawNodes[ni];
@@ -325,8 +367,8 @@
       var capMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(nCol),
         emissive: new THREE.Color(nCol),
-        emissiveIntensity: 0.65,
-        roughness: 0.25,
+        emissiveIntensity: isLight ? 0.06 : 0.14,
+        roughness: 0.72,
       });
       var cap = new THREE.Mesh(new THREE.BoxGeometry(nw * 0.92, 0.12, nw * 0.92), capMat);
       cap.position.set(nx, nh + 0.08, nz);
@@ -348,7 +390,6 @@
     }
   }
 
-  // Mount projected 1080p DOM HUD pins (strictly tagged [data-no-overlap])
   var pinsLayer = document.getElementById('world-pins-layer');
   var pinNodes = [];
   for (var pi = 0; pi < pinDefinitions.length; pi++) {
@@ -382,7 +423,6 @@
     });
   }
 
-  // Declarative SFX registration
   ctl.sfx('whoosh_in', 0.05, -2.0);
   if (pinNodes.length > 0) {
     ctl.sfx('pop_reveal', Math.min(DURATION * 0.5, pinNodes[0].revealAt), -2.0);
@@ -398,7 +438,6 @@
 
   function _placePinsNoOverlap(t) {
     var placed = [];
-    // Reserve top HUD header and metric card regions
     placed.push({ x: 55, y: 45, w: 1020, h: 175 });
     placed.push({ x: 1560, y: 45, w: 310, h: 150 });
 
@@ -416,7 +455,6 @@
       var left = ctl.clamp(px - pinW * 0.5, 84, 1836 - pinW);
       var top = ctl.clamp(py - pinH - 18, 224, 910 - pinH);
 
-      // Deterministic collision separation against HUD and sibling pins
       for (var iter = 0; iter < 12; iter++) {
         var collided = false;
         for (var j = 0; j < placed.length; j++) {

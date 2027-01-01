@@ -19,24 +19,24 @@
 
   .smw-formula-bar {
     padding: 12px 16px;
-    border-radius: 12px;
-    background: #0D1117;
-    border: 1px solid #30363D;
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-bg-canvas);
+    border: 1px solid var(--ctl-border);
     display: flex;
     align-items: center;
     justify-content: center;
     min-height: 78px;
     font-size: 30px;
-    color: #F0F6FC;
+    color: var(--ctl-text-primary);
     flex-shrink: 0;
   }
 
   .smw-chart-wrap {
     flex: 1;
     min-height: 0;
-    border-radius: 12px;
-    background: #0B0F17;
-    border: 1px solid #30363D;
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-bg-canvas);
+    border: 1px solid var(--ctl-border);
     padding: 10px 12px;
     display: flex;
     align-items: center;
@@ -58,27 +58,31 @@
 
   .smw-kpi {
     padding: 10px 12px;
-    border-radius: 12px;
-    background: #161B22;
-    border: 1.5px solid #30363D;
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface-elevated);
+    border: 1.5px solid var(--ctl-border);
     text-align: center;
   }
 
   .smw-kpi-lbl {
-    font-family: 'JetBrainsMonoNL', monospace;
+    font-family: var(--ctl-font-mono);
     font-size: 16px;
-    font-weight: 600;
-    color: #9BA3B0;
+    font-weight: 500;
+    color: var(--ctl-text-muted);
     letter-spacing: 0.06em;
   }
 
   .smw-kpi-val {
-    font-family: 'JetBrainsMonoNL', monospace;
+    font-family: var(--ctl-font-mono);
     font-size: 34px;
     font-weight: 700;
-    color: #58C4DD;
+    color: var(--ctl-accent-primary);
     margin-top: 2px;
   }
+
+  .smw-tone-positive { color: var(--ctl-accent-positive); }
+  .smw-tone-warning { color: var(--ctl-accent-warning); }
+  .smw-tone-primary { color: var(--ctl-accent-primary); }
 {% endblock %}
 
 {% block vendor_scripts %}
@@ -97,15 +101,15 @@
     <div class="smw-kpi-row">
       <div class="smw-kpi">
         <div class="smw-kpi-lbl" id="smw-lbl-1">OBSERVED P_o</div>
-        <div class="smw-kpi-val" id="smw-val-1" style="color: #83C167;">90.5%</div>
+        <div class="smw-kpi-val smw-tone-positive" id="smw-val-1">90.5%</div>
       </div>
       <div class="smw-kpi">
         <div class="smw-kpi-lbl" id="smw-lbl-2">CHANCE P_e</div>
-        <div class="smw-kpi-val" id="smw-val-2" style="color: #F0AC5F;">50.0%</div>
+        <div class="smw-kpi-val smw-tone-warning" id="smw-val-2">50.0%</div>
       </div>
       <div class="smw-kpi">
         <div class="smw-kpi-lbl" id="smw-lbl-3">COHEN'S KAPPA</div>
-        <div class="smw-kpi-val" id="smw-val-3" style="color: #58C4DD;">0.81</div>
+        <div class="smw-kpi-val smw-tone-primary" id="smw-val-3">0.81</div>
       </div>
     </div>
   </div>
@@ -115,8 +119,18 @@
 <script>
   (function () {
     var ctl = window.ctl || window.WebLectureKit;
+    var T = window.__ctlTheme;
     var cfg = window.__ctlSceneData();
     var DURATION = Math.max(0.5, Number(cfg.duration_s || window.__ctlDefaultDuration) || 45.0);
+
+    var cCanvasBg = T.surface("canvas_bg", "--ctl-bg-canvas");
+    var cBorder = T.surface("border", "--ctl-border");
+    var cBorderSoft = T.surface("border_soft", "--ctl-border-soft");
+    var cMuted = T.surface("text_muted", "--ctl-text-muted");
+    var cPrimary = T.color("BLUE", "--ctl-accent-primary");
+    var cWarning = T.color("YELLOW", "--ctl-accent-warning");
+    var cNegative = T.color("RED", "--ctl-accent-negative");
+    var monoFamily = T.fontMono();
 
     var formulaEl = document.getElementById("smw-formula-bar");
     var val1El = document.getElementById("smw-val-1");
@@ -126,7 +140,6 @@
     var formulaTex = String(cfg.formula_tex || "\\kappa = \\frac{P_o - P_e}{1 - P_e}");
     ctl.renderMath(formulaEl, formulaTex, { displayMode: false });
 
-    // Build default or ExperimentArtifact-hydrated prevalence sweep series
     var xs = [];
     var kappaY = [];
     var peY = [];
@@ -165,16 +178,15 @@
     var yScale = window.d3.scaleLinear().domain([0, 1]).range([H - padB, padT]);
     var svg = window.d3.select("#smw-svg");
 
-    // Grid & axes
     var yTicks = [0.0, 0.25, 0.5, 0.75, 1.0];
     for (var yi = 0; yi < yTicks.length; yi++) {
       var yy = yScale(yTicks[yi]);
       svg.append("line")
         .attr("x1", padL).attr("x2", W - padR).attr("y1", yy).attr("y2", yy)
-        .attr("stroke", "#161B22").attr("stroke-width", 1.5);
+        .attr("stroke", cBorderSoft).attr("stroke-width", 1.5);
       svg.append("text")
         .attr("x", padL - 10).attr("y", yy + 5).attr("text-anchor", "end")
-        .attr("fill", "#9BA3B0").attr("font-family", "JetBrainsMonoNL, monospace").attr("font-size", "16px")
+        .attr("fill", cMuted).attr("font-family", monoFamily).attr("font-size", "16px")
         .text(yTicks[yi].toFixed(2));
     }
     var xTicks = [0.5, 0.65, 0.8, 0.95];
@@ -182,18 +194,18 @@
       var xx = xScale(xTicks[xi]);
       svg.append("line")
         .attr("x1", xx).attr("x2", xx).attr("y1", padT).attr("y2", H - padB)
-        .attr("stroke", "#161B22").attr("stroke-width", 1.5);
+        .attr("stroke", cBorderSoft).attr("stroke-width", 1.5);
       svg.append("text")
         .attr("x", xx).attr("y", H - padB + 22).attr("text-anchor", "middle")
-        .attr("fill", "#9BA3B0").attr("font-family", "JetBrainsMonoNL, monospace").attr("font-size", "16px")
+        .attr("fill", cMuted).attr("font-family", monoFamily).attr("font-size", "16px")
         .text(Math.round(xTicks[xi] * 100) + "%");
     }
     svg.append("line")
       .attr("x1", padL).attr("x2", W - padR).attr("y1", H - padB).attr("y2", H - padB)
-      .attr("stroke", "#30363D").attr("stroke-width", 2);
+      .attr("stroke", cBorder).attr("stroke-width", 2);
     svg.append("line")
       .attr("x1", padL).attr("x2", padL).attr("y1", padT).attr("y2", H - padB)
-      .attr("stroke", "#30363D").attr("stroke-width", 2);
+      .attr("stroke", cBorder).attr("stroke-width", 2);
 
     var lineGen = window.d3.line()
       .x(function (d) { return xScale(d[0]); })
@@ -202,16 +214,14 @@
     var kappaPts = xs.map(function (x, k) { return [x, kappaY[k]]; });
     var pePts = xs.map(function (x, k) { return [x, peY[k]]; });
 
-    // Ghost guides
-    svg.append("path").attr("d", lineGen(kappaPts)).attr("fill", "none").attr("stroke", "#58C4DD").attr("stroke-opacity", 0.25).attr("stroke-width", 3);
-    svg.append("path").attr("d", lineGen(pePts)).attr("fill", "none").attr("stroke", "#F0AC5F").attr("stroke-opacity", 0.25).attr("stroke-width", 3);
+    svg.append("path").attr("d", lineGen(kappaPts)).attr("fill", "none").attr("stroke", cPrimary).attr("stroke-opacity", 0.25).attr("stroke-width", 3);
+    svg.append("path").attr("d", lineGen(pePts)).attr("fill", "none").attr("stroke", cWarning).attr("stroke-opacity", 0.25).attr("stroke-width", 3);
 
-    // Active progress paths
-    var activePePath = svg.append("path").attr("fill", "none").attr("stroke", "#F0AC5F").attr("stroke-width", 4).attr("stroke-linecap", "round");
-    var activeKapPath = svg.append("path").attr("fill", "none").attr("stroke", "#58C4DD").attr("stroke-width", 4.5).attr("stroke-linecap", "round");
-    var cursorLine = svg.append("line").attr("y1", padT).attr("y2", H - padB).attr("stroke", "#FFFF00").attr("stroke-width", 2).attr("stroke-dasharray", "6 6");
-    var dotPe = svg.append("circle").attr("r", 8).attr("fill", "#06090F").attr("stroke", "#F0AC5F").attr("stroke-width", 3.5);
-    var dotKap = svg.append("circle").attr("r", 9).attr("fill", "#06090F").attr("stroke", "#58C4DD").attr("stroke-width", 4);
+    var activePePath = svg.append("path").attr("fill", "none").attr("stroke", cWarning).attr("stroke-width", 4).attr("stroke-linecap", "round");
+    var activeKapPath = svg.append("path").attr("fill", "none").attr("stroke", cPrimary).attr("stroke-width", 4.5).attr("stroke-linecap", "round");
+    var cursorLine = svg.append("line").attr("y1", padT).attr("y2", H - padB).attr("stroke", cWarning).attr("stroke-width", 2).attr("stroke-dasharray", "6 6");
+    var dotPe = svg.append("circle").attr("r", 8).attr("fill", cCanvasBg).attr("stroke", cWarning).attr("stroke-width", 3.5);
+    var dotKap = svg.append("circle").attr("r", 9).attr("fill", cCanvasBg).attr("stroke", cPrimary).attr("stroke-width", 4);
 
     function _interp(arr, u) {
       var pos = ctl.clamp01(u) * (arr.length - 1);
@@ -246,7 +256,7 @@
       val1El.textContent = (poFixed * 100).toFixed(1) + "%";
       val2El.textContent = (curPe * 100).toFixed(1) + "%";
       val3El.textContent = curKap.toFixed(2);
-      val3El.style.color = curKap < 0.4 ? "#FC6255" : curKap < 0.65 ? "#F0AC5F" : "#58C4DD";
+      val3El.style.color = curKap < 0.4 ? cNegative : curKap < 0.65 ? cWarning : cPrimary;
     };
 
     window.__ctlSetTime(0);

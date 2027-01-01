@@ -1,18 +1,19 @@
 """Build-time asset compiler for ``chapter-to-lecture`` (Stage 4).
 
 Compiles ``director_storyboard.json`` ``scenes[].assets[]`` into content-addressed
-3x transparent dark-mode RGBA PNGs, deterministic 30fps MP4 clips, and unified v1.0
+3x transparent theme-matched RGBA PNGs, deterministic 30fps MP4 clips, and unified v1.0
 ``AssetAnchorsManifest`` JSONs under ``04_scenes/<scene_id>/assets/`` via six producers:
   1. ``html_card`` — Playwright reusing local Chrome (``channel="chrome"`` -> ``msedge``
      -> ``chromium-headless-shell``) + Jinja2 + Lucide ``icon()`` + Pygments + offline ``.ttf`` fonts.
-  2. ``d2_diagram`` — ``d2lang v0.12.1`` (TALA layout, theme 201, native Go PNG,
-     ``--stdout-format=json`` + SVG ``viewBox`` zero-drift coordinate projection).
-  3. ``mpl_chart`` — Matplotlib + Seaborn (``3b1b_dark.mplstyle``, ``ctl_dark_viridis``,
-     ``masked_hatch``, 300 DPI, ``transparent=True``, exact ``ax.transData`` anchors).
+  2. ``d2_diagram`` — ``d2lang v0.12.1`` (TALA layout, dynamic ``build_d2_preamble(theme)``,
+     native Go PNG, ``--stdout-format=json`` + SVG ``viewBox`` zero-drift coordinate projection).
+  3. ``mpl_chart`` — Matplotlib + Seaborn (dynamic ``build_mpl_rcparams(theme)``,
+     ``ctl_{theme_id}_seq`` / ``ctl_theme_seq``, ``masked_hatch``, 300 DPI, ``transparent=True``,
+     exact ``ax.transData`` anchors).
   4. ``html_motion`` — Deterministic Playwright CDP virtual-clock (``window.__ctlSetTime``)
      30fps H.264/bt709 MP4 clip + RGBA keyframe PNG + ``[data-anchor]`` manifest (``$0`` API).
   5. ``editorial_plate`` / 6. ``icon_emblem`` — Native ``gemini-nano-banana-3`` GenMedia
-     producer with 5-stage unification baker, Gate B.5 QA, and clean ``deterministic_pro`` fallback.
+     producer with dual-polarity unification baker, Gate B.5 QA, and clean ``deterministic_pro`` fallback.
 
 CLI usage:
     python render_assets.py --workspace <dir> --scenes all|<ids>
@@ -240,7 +241,7 @@ def _render_lucide_primitive_svg(prim: Mapping[str, Any]) -> str:
 
 def render_lucide_svg_icon(
     name: str,
-    color: str = "#58C4DD",
+    color: str = "currentColor",
     size: float = 24,
     stroke_width: float = 2.0,
     *,
@@ -248,8 +249,8 @@ def render_lucide_svg_icon(
 ) -> Markup:
     """Render a bundled Lucide icon as clean inline ``<svg>`` wrapped in ``markupsafe.Markup``.
 
-    Registered as the ``icon(name, color="#58C4DD", size=24, stroke_width=2.0)`` Jinja2 global
-    in HTML card and motion templates.
+    Registered as the ``icon(name, color="currentColor", size=24, stroke_width=2.0)`` Jinja2
+    global in HTML card, WebScene, and motion templates.
     """
     manifest = _load_lucide_manifest(icons_path)
     icons: dict[str, Any] = manifest.get("icons") or {}
@@ -279,6 +280,59 @@ def render_lucide_svg_icon(
 
 
 _render_lucide_svg_icon = render_lucide_svg_icon
+
+
+def _coerce_theme_dict(
+    theme: Any | None = None,
+    *,
+    workspace_dir: Path | str | None = None,
+    explicit_theme: str | None = None,
+) -> dict[str, Any]:
+    """Resolve any theme object, theme ID, or workspace path into a V6 ``ThemeManifest`` dict."""
+    if theme is not None:
+        if isinstance(theme, str):
+            return ctl_tokens.load_theme_dict(theme, plugin_root=resolve_plugin_root())
+        if hasattr(theme, "model_dump"):
+            return dict(theme.model_dump(mode="json"))
+        if isinstance(theme, Mapping):
+            if "baker" in theme and "postprod" in theme and "sub_engines" in theme:
+                return dict(theme)
+            tid = theme.get("theme_id")
+            if isinstance(tid, str) and tid.strip():
+                return ctl_tokens.load_theme_dict(tid, plugin_root=resolve_plugin_root())
+    return ctl_tokens.resolve_theme_dict(
+        workspace_dir,
+        explicit_theme=explicit_theme,
+        plugin_root=resolve_plugin_root(),
+    )
+
+
+def _resolve_theme_and_tokens(
+    *,
+    theme: Any | None = None,
+    tokens: Mapping[str, Any] | None = None,
+    workspace_dir: Path | str | None = None,
+    explicit_theme: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Resolve ``(theme_dict, compiled_tokens_dict)`` for rendering and Playwright routes."""
+    if tokens is not None:
+        tok_dict = dict(tokens)
+        if theme is not None:
+            resolved_theme = _coerce_theme_dict(
+                theme, workspace_dir=workspace_dir, explicit_theme=explicit_theme
+            )
+        else:
+            tid = tok_dict.get("theme_id")
+            resolved_theme = (
+                ctl_tokens.load_theme_dict(str(tid), plugin_root=resolve_plugin_root())
+                if isinstance(tid, str) and tid.strip()
+                else _coerce_theme_dict(workspace_dir=workspace_dir, explicit_theme=explicit_theme)
+            )
+        return resolved_theme, tok_dict
+    resolved_theme = _coerce_theme_dict(
+        theme, workspace_dir=workspace_dir, explicit_theme=explicit_theme
+    )
+    return resolved_theme, ctl_tokens.compile_tokens_dict(resolved_theme)
 
 
 def _compute_font_dir_hash(fonts_dir: Path) -> str:
@@ -1099,10 +1153,9 @@ class PlaywrightCardRenderer:
         Serves strictly from in-memory payloads or validated local roots with path-traversal
         guards (``resolved.is_relative_to(root)``) and aborts every non-``ctl.local`` origin.
         """
-        resolved_tokens = (
-            dict(tokens_dict)
-            if tokens_dict is not None
-            else ctl_tokens.load_ctl_tokens(resolve_tokens_path())
+        _, resolved_tokens = _resolve_theme_and_tokens(
+            tokens=tokens_dict,
+            workspace_dir=workspace_dir,
         )
         html_bytes = html.encode("utf-8")
         tokens_json_bytes = json.dumps(resolved_tokens, ensure_ascii=False, indent=2).encode(
@@ -1225,20 +1278,23 @@ class PlaywrightCardRenderer:
         dpr: int,
         out_png: Path,
         expected_anchors: list[str],
+        tokens_dict: Mapping[str, Any] | None = None,
+        fonts_dir: Path | None = None,
+        workspace_dir: Path | None = None,
     ) -> dict[str, Any]:
         browser = self._ensure_browser()
         context = browser.new_context(
             viewport={"width": max(width_px + 64, 800), "height": 2400},
-            device_scale_factor=dpr,
+            device_scale_factor=float(dpr),
         )
         page = context.new_page()
-        page.route(
-            "**/*",
-            lambda route: (
-                route.continue_()
-                if route.request.url.startswith(("file://", "data:"))
-                else route.abort()
-            ),
+        self._install_ctl_virtual_route(
+            page,
+            html=html,
+            tokens_dict=tokens_dict,
+            fonts_dir=fonts_dir,
+            workspace_dir=workspace_dir,
+            allow_file_urls=True,
         )
         with tempfile.TemporaryDirectory(prefix="ctl_card_") as tmpdir:
             html_path = Path(tmpdir) / "card.html"
@@ -1358,6 +1414,8 @@ class PlaywrightCardRenderer:
         out_png: Path,
         extra_roots: Mapping[str, Path] | None = None,
         tokens: Mapping[str, Any] | None = None,
+        tokens_dict: Mapping[str, Any] | None = None,
+        theme: Any | None = None,
         data: Mapping[str, Any] | None = None,
         fonts_dir: Path | None = None,
         vendor_dir: Path | None = None,
@@ -1365,29 +1423,29 @@ class PlaywrightCardRenderer:
         backgrounds_dir: Path | None = None,
         scene_dir: Path | None = None,
         workspace_dir: Path | None = None,
-        dpr: int = 1,
+        dpr: float = 1.0,
         omit_background: bool = False,
         inspect_fn: Callable[[Any], Any] | None = None,
         blocked_urls_out: list[str] | None = None,
     ) -> Path:
         """Render a fixed-viewport static HTML template to PNG via offline ``https://ctl.local/``.
 
-        Aborts every external network request (non-``file://``, non-``data:``, non-``blob:``,
-        non-``https://ctl.local/``) while cleanly serving bundled fonts, ``ctl_tokens.json``,
-        and any validated local ``extra_roots`` mount directories.
+        Supports fractional device scale factors (e.g., ``dpr=1.5`` for 1920x1080 or ``dpr=3.0``
+        for 3840x2160 over a 1280x720 viewport). Aborts every external network request while
+        cleanly serving bundled fonts, ``/tokens.json``, ``/tokens.css``, and validated mounts.
         """
         vp_w = int(width_px)
         vp_h = int(height_px)
-        scale = int(dpr)
+        scale = float(dpr)
         if vp_w <= 0 or vp_h <= 0:
             raise ValueError(f"Viewport dimensions must be positive; got {vp_w}x{vp_h}.")
-        if scale < 1:
-            raise ValueError(f"dpr must be >= 1; got {scale}.")
+        if not math.isfinite(scale) or scale < 1.0:
+            raise ValueError(f"dpr must be >= 1.0; got {scale}.")
 
-        resolved_tokens = (
-            dict(tokens)
-            if tokens is not None
-            else ctl_tokens.load_ctl_tokens(resolve_tokens_path())
+        _, resolved_tokens = _resolve_theme_and_tokens(
+            theme=theme,
+            tokens=tokens if tokens is not None else tokens_dict,
+            workspace_dir=workspace_dir,
         )
         out_path = Path(out_png)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1479,6 +1537,8 @@ class PlaywrightCardRenderer:
         out_keyframe_png: Path | None,
         expected_anchors: list[str],
         tokens: Mapping[str, Any] | None = None,
+        tokens_dict: Mapping[str, Any] | None = None,
+        theme: Any | None = None,
         data: Mapping[str, Any] | None = None,
         anchors: Mapping[str, Any] | None = None,
         mode: str = "render",
@@ -1519,10 +1579,10 @@ class PlaywrightCardRenderer:
         effective_gop = int(gop) if gop is not None else int(ffmpeg_gop)
         effective_timescale = int(timescale) if timescale is not None else 30000
 
-        resolved_tokens = (
-            dict(tokens)
-            if tokens is not None
-            else ctl_tokens.load_ctl_tokens(resolve_tokens_path())
+        _, resolved_tokens = _resolve_theme_and_tokens(
+            theme=theme,
+            tokens=tokens if tokens is not None else tokens_dict,
+            workspace_dir=workspace_dir,
         )
         resolved_anchors = _resolve_web_scene_anchors(
             anchors,
@@ -2135,8 +2195,9 @@ def render_web_scene_sharded(
         max_workers=max_workers,
     )
 
-    resolved_tokens = (
-        dict(tokens) if tokens is not None else ctl_tokens.load_ctl_tokens(resolve_tokens_path())
+    _, resolved_tokens = _resolve_theme_and_tokens(
+        tokens=tokens,
+        workspace_dir=workspace_dir,
     )
     resolved_data = (
         dict(data)
@@ -2632,7 +2693,14 @@ def _render_html_card_asset(
     renderer: CardRenderer,
     templates_dir: Path,
     fonts_dir: Path,
+    workspace_dir: Path | None = None,
+    theme: Any | None = None,
 ) -> dict[str, Any]:
+    resolved_theme, resolved_tokens = _resolve_theme_and_tokens(
+        theme=theme,
+        workspace_dir=workspace_dir,
+    )
+    tokens_css = ctl_tokens.render_css_variables(resolved_tokens)
     env = Environment(
         loader=FileSystemLoader(str(templates_dir)),
         autoescape=select_autoescape(["html", "xml"]),
@@ -2646,7 +2714,21 @@ def _render_html_card_asset(
         spec=prepared,
         width_px=width_px,
         font_uris=font_uris,
+        theme=resolved_theme,
+        tokens=resolved_tokens,
+        tokens_css=tokens_css,
     )
+    if isinstance(renderer, PlaywrightCardRenderer):
+        return renderer.render_card(
+            rendered_html,
+            width_px=width_px,
+            dpr=dpr,
+            out_png=out_png,
+            expected_anchors=expected_anchors,
+            tokens_dict=resolved_tokens,
+            fonts_dir=fonts_dir,
+            workspace_dir=workspace_dir,
+        )
     return renderer.render_card(
         rendered_html,
         width_px=width_px,
@@ -2842,6 +2924,8 @@ def compile_web_scene_template(
     templates_dir: Path | None = None,
     fonts_dir: Path | None = None,
     workspace_dir: Path | None = None,
+    theme: Any | None = None,
+    tokens: Mapping[str, Any] | None = None,
 ) -> str:
     """Compile a Tier-A ``templates/web_scenes/*.html`` (or ``motion/*.html``) Jinja2 archetype."""
     t_dir = templates_dir or resolve_templates_dir()
@@ -2853,6 +2937,13 @@ def compile_web_scene_template(
             f"WebScene / html_motion template {template_name!r} not found under "
             f"{t_dir / 'web_scenes'} or {t_dir / 'motion'}."
         )
+
+    resolved_theme, resolved_tokens = _resolve_theme_and_tokens(
+        theme=theme,
+        tokens=tokens,
+        workspace_dir=workspace_dir,
+    )
+    tokens_css = ctl_tokens.render_css_variables(resolved_tokens)
 
     search_dirs: list[str] = [str(tpl_path.parent)]
     for extra_dir in (t_dir / "web_scenes", t_dir / "motion", t_dir):
@@ -2875,6 +2966,9 @@ def compile_web_scene_template(
         width_px=int(width_px),
         height_px=int(height_px),
         font_uris=font_uris,
+        theme=resolved_theme,
+        tokens=resolved_tokens,
+        tokens_css=tokens_css,
     )
 
 
@@ -2894,8 +2988,14 @@ def _render_html_motion_asset(
     data_ref: str | None = None,
     allow_unbounded_duration: bool = False,
     max_workers: int = DEFAULT_WEB_SCENE_WORKERS,
+    theme: Any | None = None,
 ) -> dict[str, Any]:
     _validate_spec_depth_parallax(spec)
+
+    resolved_theme, resolved_tokens = _resolve_theme_and_tokens(
+        theme=theme,
+        workspace_dir=workspace_dir,
+    )
 
     clean_name = template_name.removesuffix(".html")
     default_duration = 4.0 if clean_name == "animated_code_diff" else 1.8
@@ -2938,6 +3038,8 @@ def _render_html_motion_asset(
         templates_dir=templates_dir,
         fonts_dir=fonts_dir,
         workspace_dir=workspace_dir,
+        theme=resolved_theme,
+        tokens=resolved_tokens,
     )
 
     if not hasattr(renderer, "render_motion"):
@@ -2976,6 +3078,7 @@ def _render_html_motion_asset(
                 width_px=width_px,
                 height_px=height_px,
                 fps=fps,
+                tokens=resolved_tokens,
                 data=resolved_data,
                 anchors=resolved_anchors,
                 scene_dir=scene_dir,
@@ -3011,6 +3114,7 @@ def _render_html_motion_asset(
             out_mp4=out_mp4,
             out_keyframe_png=out_keyframe_png,
             expected_anchors=expected_anchors,
+            tokens=resolved_tokens,
             data=resolved_data,
             anchors=resolved_anchors,
             scene_dir=scene_dir,
@@ -3140,10 +3244,14 @@ def _parse_relight_keyframes(
     default_diffuse: float,
     default_specular: float,
     anchors_map: Mapping[str, float] | None = None,
+    theme: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     import genmedia_assets
 
-    min_amb = float(genmedia_assets.NORMAL_RELIGHT_MIN_AMBIENT)
+    resolved_theme = _coerce_theme_dict(theme)
+    sub_engines = resolved_theme["sub_engines"]
+    min_amb = float(sub_engines["relight_ambient_floor"])
+    default_light_hex = str(sub_engines["relight_light_hex"])
     eff_amb = max(min_amb, float(default_ambient))
     source_kfs: list[Mapping[str, Any]]
     if raw_keyframes and len(raw_keyframes) > 0:
@@ -3153,19 +3261,19 @@ def _parse_relight_keyframes(
             {
                 "at_ratio": 0.0,
                 "light_dir": (-0.65, 0.40, 0.72),
-                "color": "#58C4DD",
+                "color": default_light_hex,
                 "ambient": eff_amb,
             },
             {
                 "at_ratio": 0.5,
                 "light_dir": (0.05, 0.62, 0.82),
-                "color": "#F0AC5F",
+                "color": str(sub_engines.get("threejs_key_light_hex", default_light_hex)),
                 "ambient": eff_amb,
             },
             {
                 "at_ratio": 1.0,
                 "light_dir": (0.68, 0.35, 0.68),
-                "color": "#83C167",
+                "color": default_light_hex,
                 "ambient": eff_amb,
             },
         ]
@@ -3195,7 +3303,7 @@ def _parse_relight_keyframes(
             or kf.get("light_color")
             or kf.get("color")
             or kf.get("tint_hex")
-            or "#58C4DD"
+            or default_light_hex
         )
         rgb01 = genmedia_assets._parse_rgb_color(raw_col)
         intensity = max(0.0, float(kf.get("intensity", 1.0)))
@@ -3250,26 +3358,37 @@ def render_normal_relight_clip(
     width_px: int | None = None,
     height_px: int | None = None,
     light_keyframes: Sequence[Mapping[str, Any]] | None = None,
-    ambient: float = 0.82,
-    diffuse_strength: float = 0.42,
-    specular_strength: float = 0.16,
-    shininess: float = 24.0,
-    peak_luma_cap: float = 0.86,
+    ambient: float | None = None,
+    diffuse_strength: float | None = None,
+    specular_strength: float | None = None,
+    shininess: float | None = None,
+    peak_luma_cap: float | None = None,
     depth_parallax_px: float | None = None,
     out_keyframe_png: str | Path | None = None,
     keyframe_t_s: float | None = None,
     anchors_map: Mapping[str, float] | None = None,
     expected_anchors: Sequence[str] = (),
+    theme: Any | None = None,
+    workspace_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Deterministically render a ``$0`` 30fps H.264/bt709 MP4 via 3D normal-map relighting.
 
     Enforces ``abs(depth_parallax_px) <= 6`` via ``genmedia_assets.validate_depth_parallax_px()``,
     validates camera-space normals via ``genmedia_assets.decode_normal_map()``, and shades every
-    frame via ``genmedia_assets.render_normal_relight_frame()`` with ``ambient >= 0.78`` and
-    ``peak_luma <= 0.86``.
+    frame via ``genmedia_assets.render_normal_relight_frame()`` using the active V6 theme's
+    matte studio ambient floor (``0.84`` chalkboard / ``0.90`` light paper) and peak luma cap
+    (``0.90`` chalkboard / ``0.99`` light paper).
     """
     import genmedia_assets
     import numpy as np
+
+    resolved_theme = _coerce_theme_dict(theme, workspace_dir=workspace_dir)
+    is_light = str(resolved_theme["polarity"]) == "light_paper"
+    theme_amb_floor = float(resolved_theme["sub_engines"]["relight_ambient_floor"])
+    theme_spec_default = float(resolved_theme["sub_engines"]["relight_specular"])
+    theme_peak_cap = float(resolved_theme["baker"]["post_peak_luma_cap"])
+    theme_diff_default = 0.16 if is_light else 0.24
+    theme_shininess_default = 10.0 if is_light else 14.0
 
     parallax_px = genmedia_assets.validate_depth_parallax_px(depth_parallax_px)
 
@@ -3323,15 +3442,21 @@ def render_normal_relight_clip(
             f"Decoded normal map shape mismatch: expected {(th, tw, 3)}, got {decoded_normals.shape}"
         )
 
-    eff_peak_cap = min(float(peak_luma_cap), float(genmedia_assets.GATE_B5_POST_PEAK_MAX))
-    eff_ambient = max(float(ambient), float(genmedia_assets.NORMAL_RELIGHT_MIN_AMBIENT))
+    eff_peak_cap = (
+        min(float(peak_luma_cap), theme_peak_cap) if peak_luma_cap is not None else theme_peak_cap
+    )
+    eff_ambient = max(float(ambient), theme_amb_floor) if ambient is not None else theme_amb_floor
+    eff_diffuse = float(diffuse_strength) if diffuse_strength is not None else theme_diff_default
+    eff_specular = float(specular_strength) if specular_strength is not None else theme_spec_default
+    eff_shininess = float(shininess) if shininess is not None else theme_shininess_default
     keyframes = _parse_relight_keyframes(
         light_keyframes,
         duration_s=dur,
         default_ambient=eff_ambient,
-        default_diffuse=float(diffuse_strength),
-        default_specular=float(specular_strength),
+        default_diffuse=eff_diffuse,
+        default_specular=eff_specular,
         anchors_map=anchors_map,
+        theme=resolved_theme,
     )
 
     frame_count = max(1, round(dur * fps_int))
@@ -3406,7 +3531,7 @@ def render_normal_relight_clip(
                 ambient=sample["ambient"],
                 diffuse_strength=sample["diffuse_strength"],
                 specular_strength=sample["specular_strength"],
-                shininess=shininess,
+                shininess=eff_shininess,
                 peak_luma_cap=eff_peak_cap,
                 depth_parallax_px=parallax_px,
             )
@@ -3484,6 +3609,7 @@ def _render_normal_relight_asset(
     workspace_dir: Path | None = None,
     scene_dir: Path | None = None,
     book_dir: Path | None = None,
+    theme: Any | None = None,
 ) -> dict[str, Any]:
     _validate_spec_depth_parallax(spec)
     base_path, norm_path = _resolve_normal_relight_inputs(
@@ -3513,6 +3639,7 @@ def _render_normal_relight_asset(
         width_px = int(asset_width_px)
     height_px: int | None = int(spec["height_px"]) if spec.get("height_px") is not None else None
 
+    raw_amb = spec.get("ambient", spec.get("ambient_floor"))
     return render_normal_relight_clip(
         base_path,
         norm_path,
@@ -3522,11 +3649,17 @@ def _render_normal_relight_asset(
         width_px=width_px,
         height_px=height_px,
         light_keyframes=spec.get("light_keyframes"),
-        ambient=float(spec.get("ambient", spec.get("ambient_floor", 0.82))),
-        diffuse_strength=float(spec.get("diffuse_strength", 0.42)),
-        specular_strength=float(spec.get("specular_strength", 0.16)),
-        shininess=float(spec.get("shininess", 24.0)),
-        peak_luma_cap=float(spec.get("peak_luma_cap", 0.86)),
+        ambient=float(raw_amb) if raw_amb is not None else None,
+        diffuse_strength=(
+            float(spec["diffuse_strength"]) if spec.get("diffuse_strength") is not None else None
+        ),
+        specular_strength=(
+            float(spec["specular_strength"]) if spec.get("specular_strength") is not None else None
+        ),
+        shininess=float(spec["shininess"]) if spec.get("shininess") is not None else None,
+        peak_luma_cap=(
+            float(spec["peak_luma_cap"]) if spec.get("peak_luma_cap") is not None else None
+        ),
         depth_parallax_px=spec.get("depth_parallax_px"),
         out_keyframe_png=out_keyframe_png,
         keyframe_t_s=(
@@ -3538,6 +3671,8 @@ def _render_normal_relight_asset(
         ),
         anchors_map=anchors_map or None,
         expected_anchors=expected_anchors,
+        theme=theme,
+        workspace_dir=workspace_dir,
     )
 
 
@@ -3575,6 +3710,160 @@ def _find_d2_binary() -> str | None:
     return None
 
 
+def _mix_hex(base_hex: str, accent_hex: str, weight: float) -> str:
+    """Linearly blend two ``#RRGGBB`` hex colors in sRGB (``weight`` in ``[0, 1]``)."""
+    w = _clamp01(weight)
+    br, bg, bb = ctl_tokens.hex_to_rgb(base_hex)
+    ar, ag, ab = ctl_tokens.hex_to_rgb(accent_hex)
+    r = round(br * (1.0 - w) + ar * w)
+    g = round(bg * (1.0 - w) + ag * w)
+    b = round(bb * (1.0 - w) + ab * w)
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def build_d2_preamble(theme: Any | None = None, *, pad: int = 40) -> str:
+    """Compile a dynamic D2 v0.12.1 preamble matched to the active V6 3-theme palette."""
+    resolved = _coerce_theme_dict(theme)
+    tid = str(resolved["theme_id"])
+    polarity = str(resolved["polarity"])
+    is_dark = polarity == "dark_matte"
+    surfaces = resolved["surfaces"]
+    accents = resolved["accents"]
+    sub = resolved["sub_engines"]
+
+    d2_theme_id = int(sub["d2_theme_id"])
+    d2_sketch = bool(sub["d2_sketch"])
+    radius = int(sub.get("card_radius_px", 2))
+    phase_radius = max(radius, 4) if is_dark else radius
+
+    base_fill = str(surfaces["surface"] if is_dark else surfaces["surface_elevated"])
+    text_primary = str(surfaces["text_primary"])
+    primary = str(accents["primary"])
+    positive = str(accents["positive"])
+    tertiary = str(accents["tertiary"])
+    warning_ink = str(accents["warning_ink"])
+    warning_fill = str(accents["warning_fill"])
+    negative = str(accents["negative"])
+
+    tint_w = 0.16 if is_dark else 0.10
+    phase_blue_fill = _mix_hex(base_fill, primary, tint_w)
+    phase_green_fill = _mix_hex(base_fill, positive, tint_w)
+    phase_purple_fill = _mix_hex(base_fill, tertiary, tint_w)
+    decision_fill = _mix_hex(base_fill, warning_fill, 0.18 if is_dark else 0.16)
+
+    phase_blue_font = primary if is_dark else text_primary
+    phase_green_font = positive if is_dark else text_primary
+    phase_purple_font = tertiary if is_dark else text_primary
+    decision_font = warning_ink if is_dark else text_primary
+    step_stroke = primary if is_dark else text_primary
+
+    sketch_lit = "true" if d2_sketch else "false"
+    return (
+        f"# Dynamic V6 D2 Preamble for theme: {tid}\n"
+        "vars: {\n"
+        "  d2-config: {\n"
+        "    layout-engine: tala\n"
+        f"    theme-id: {d2_theme_id}\n"
+        f"    sketch: {sketch_lit}\n"
+        f"    pad: {int(pad)}\n"
+        "  }\n"
+        "}\n\n"
+        "classes: {\n"
+        "  phase_blue: {\n"
+        "    style: {\n"
+        f'      fill: "{phase_blue_fill}"\n'
+        f'      stroke: "{primary}"\n'
+        "      stroke-width: 2\n"
+        f"      border-radius: {phase_radius}\n"
+        f'      font-color: "{phase_blue_font}"\n'
+        "    }\n"
+        "  }\n"
+        "  phase_green: {\n"
+        "    style: {\n"
+        f'      fill: "{phase_green_fill}"\n'
+        f'      stroke: "{positive}"\n'
+        "      stroke-width: 2\n"
+        f"      border-radius: {phase_radius}\n"
+        f'      font-color: "{phase_green_font}"\n'
+        "    }\n"
+        "  }\n"
+        "  phase_purple: {\n"
+        "    style: {\n"
+        f'      fill: "{phase_purple_fill}"\n'
+        f'      stroke: "{tertiary}"\n'
+        "      stroke-width: 2\n"
+        f"      border-radius: {phase_radius}\n"
+        f'      font-color: "{phase_purple_font}"\n'
+        "    }\n"
+        "  }\n"
+        "  step: {\n"
+        "    style: {\n"
+        f'      fill: "{base_fill}"\n'
+        f'      stroke: "{step_stroke}"\n'
+        "      stroke-width: 2\n"
+        f"      border-radius: {radius}\n"
+        f'      font-color: "{text_primary}"\n'
+        "    }\n"
+        "  }\n"
+        "  decision: {\n"
+        "    shape: diamond\n"
+        "    style: {\n"
+        f'      fill: "{decision_fill}"\n'
+        f'      stroke: "{warning_ink}"\n'
+        "      stroke-width: 2\n"
+        f'      font-color: "{decision_font}"\n'
+        "    }\n"
+        "  }\n"
+        "  loop_back: {\n"
+        "    style: {\n"
+        f'      stroke: "{negative}"\n'
+        "      stroke-width: 2.5\n"
+        "      stroke-dash: 4\n"
+        f'      font-color: "{negative}"\n'
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+compile_d2_preamble = build_d2_preamble
+
+
+def _resolve_d2_font_flags(fonts_dir: Path, theme: Mapping[str, Any]) -> list[str]:
+    """Select bundled static OFL font flags for D2 matching the active V6 theme typography."""
+    typo = theme["typography"]
+    body_sans = str(typo.get("body_sans", "Inter"))
+    mono_family = str(typo.get("mono_css_family") or typo.get("mono") or "JetBrainsMonoNL")
+
+    if body_sans == "IBM Plex Sans":
+        sans_map = {
+            "--font-regular": fonts_dir / "IBMPlexSans-Regular.ttf",
+            "--font-bold": fonts_dir / "IBMPlexSans-Bold.ttf",
+            "--font-semibold": fonts_dir / "IBMPlexSans-SemiBold.ttf",
+            "--font-italic": fonts_dir / "Inter-Italic.ttf",
+        }
+    else:
+        sans_map = {
+            "--font-regular": fonts_dir / "Inter-Regular.ttf",
+            "--font-bold": fonts_dir / "Inter-Bold.ttf",
+            "--font-semibold": fonts_dir / "Inter-SemiBold.ttf",
+            "--font-italic": fonts_dir / "Inter-Italic.ttf",
+        }
+
+    if "ibm" in mono_family.lower():
+        mono_path = fonts_dir / "IBMPlexMono-Regular.ttf"
+    else:
+        mono_path = fonts_dir / "JetBrainsMonoNL-Regular.ttf"
+
+    flags: list[str] = []
+    for flag, fpath in sans_map.items():
+        if fpath.is_file():
+            flags.append(f"{flag}={fpath}")
+    if mono_path.is_file():
+        flags.append(f"--font-mono={mono_path}")
+    return flags
+
+
 def _render_d2_diagram_asset(
     *,
     spec: dict[str, Any],
@@ -3582,7 +3871,10 @@ def _render_d2_diagram_asset(
     out_png: Path,
     templates_dir: Path,
     fonts_dir: Path,
+    workspace_dir: Path | None = None,
+    theme: Any | None = None,
 ) -> dict[str, Any]:
+    del templates_dir  # Dynamic preamble compiled directly from active V6 theme (F12)
     d2_bin = _find_d2_binary()
     if not d2_bin:
         raise AssetRenderError("`d2` binary not found (install `d2lang>=0.12.1`).")
@@ -3591,31 +3883,28 @@ def _render_d2_diagram_asset(
     if not d2_source:
         raise AssetRenderError("d2_diagram spec requires non-empty `d2_source`.")
 
-    preamble = ""
-    if not spec.get("raw_d2", False):
-        preamble_path = templates_dir / "d2_3b1b_preamble.d2"
-        if preamble_path.is_file():
-            preamble = preamble_path.read_text(encoding="utf-8") + "\n\n"
-    full_source = preamble + d2_source + "\n"
-
+    resolved_theme = _coerce_theme_dict(theme, workspace_dir=workspace_dir)
+    sub_engines = resolved_theme["sub_engines"]
     pad = int(spec.get("pad", 40))
-    theme = int(spec.get("theme", 201))
+    d2_theme_id = int(spec.get("theme", sub_engines["d2_theme_id"]))
+    use_sketch = bool(spec.get("sketch", sub_engines["d2_sketch"]))
     layout = str(spec.get("layout", "tala"))
 
-    font_flags = [
-        f"--font-regular={fonts_dir / 'Inter-Regular.ttf'}",
-        f"--font-bold={fonts_dir / 'Inter-Bold.ttf'}",
-        f"--font-italic={fonts_dir / 'Inter-Italic.ttf'}",
-        f"--font-semibold={fonts_dir / 'Inter-SemiBold.ttf'}",
-        f"--font-mono={fonts_dir / 'JetBrainsMonoNL-Regular.ttf'}",
-    ]
+    preamble = ""
+    if not spec.get("raw_d2", False):
+        preamble = build_d2_preamble(resolved_theme, pad=pad) + "\n"
+    full_source = preamble + d2_source + "\n"
+
+    font_flags = _resolve_d2_font_flags(fonts_dir, resolved_theme)
     cmd_base = [
         d2_bin,
         f"--layout={layout}",
-        f"--theme={theme}",
+        f"--theme={d2_theme_id}",
         f"--pad={pad}",
         *font_flags,
     ]
+    if use_sketch:
+        cmd_base.append("--sketch")
 
     with tempfile.TemporaryDirectory(prefix="ctl_d2_") as tmpdir:
         d2_path = Path(tmpdir) / "diagram.d2"
@@ -3769,29 +4058,140 @@ def _render_d2_diagram_asset(
 
 
 # ---------------------------------------------------------------------------
-# Producer 3: Matplotlib + Seaborn Compiler (`3b1b_dark.mplstyle`)
+# Producer 3: Dynamic 3-Theme Matplotlib + Seaborn Compiler (F12)
 # ---------------------------------------------------------------------------
 
 
-CTL_DARK_VIRIDIS_STOPS: tuple[str, ...] = (
-    "#141923",  # low / obsidian floor
-    "#236B8E",  # deep 3b1b blue
-    "#58C4DD",  # canonical BLUE_C
-    "#83C167",  # canonical GREEN_C
-    "#FFFF00",  # peak YELLOW_C
-)
+def _theme_mpl_cycle_colors(theme: Mapping[str, Any]) -> list[str]:
+    accents = theme["accents"]
+    return [
+        str(accents["primary"]),
+        str(accents["negative"]),
+        str(accents["positive"]),
+        str(accents["warning_ink"]),
+        str(accents["secondary"]),
+        str(accents["orange"]),
+        str(accents["tertiary"]),
+    ]
 
 
-def _register_ctl_colormaps() -> None:
-    """Idempotently register the dark-slate perceptually uniform ``ctl_dark_viridis`` colormap."""
+def build_mpl_rcparams(
+    theme: Any | None = None,
+    *,
+    transparent_axes: bool = False,
+) -> dict[str, Any]:
+    """Build dynamic Matplotlib ``rcParams`` matched to the active V6 3-theme manifest."""
+    from cycler import cycler
+
+    resolved = _coerce_theme_dict(theme)
+    polarity = str(resolved["polarity"])
+    surfaces = resolved["surfaces"]
+    typography = resolved["typography"]
+
+    sans_chain: list[str] = []
+    for fam in (str(typography.get("body_sans", "Inter")), "Inter", "DejaVu Sans"):
+        if fam and fam not in sans_chain:
+            sans_chain.append(fam)
+
+    mono_chain: list[str] = []
+    for fam in (
+        str(typography.get("mono", "JetBrains Mono NL")),
+        str(typography.get("mono_css_family", "JetBrainsMonoNL")),
+        "DejaVu Sans Mono",
+    ):
+        if fam and fam not in mono_chain:
+            mono_chain.append(fam)
+
+    cycle_colors = _theme_mpl_cycle_colors(resolved)
+    return {
+        "figure.facecolor": "none",
+        "figure.edgecolor": "none",
+        "axes.facecolor": "none" if transparent_axes else str(surfaces["surface"]),
+        "axes.edgecolor": str(surfaces["border"]),
+        "axes.linewidth": 1.0,
+        "axes.grid": True,
+        "axes.axisbelow": True,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "axes.prop_cycle": cycler("color", cycle_colors),
+        "text.color": str(surfaces["text_primary"]),
+        "axes.labelcolor": str(surfaces["text_primary"]),
+        "axes.titlecolor": str(surfaces["text_primary"]),
+        "axes.titlesize": 14,
+        "axes.titleweight": "bold",
+        "axes.titlepad": 12,
+        "axes.labelsize": 12,
+        "axes.labelpad": 8,
+        "xtick.color": str(surfaces["text_muted"]),
+        "ytick.color": str(surfaces["text_muted"]),
+        "xtick.labelsize": 10.5,
+        "ytick.labelsize": 10.5,
+        "xtick.major.pad": 6,
+        "ytick.major.pad": 6,
+        "grid.color": str(surfaces["border"]),
+        "grid.linewidth": 0.75,
+        "grid.alpha": 0.45 if polarity == "dark_matte" else 0.40,
+        "legend.facecolor": str(surfaces["surface_elevated"]),
+        "legend.edgecolor": str(surfaces["border"]),
+        "legend.framealpha": 0.94,
+        "legend.fontsize": 10,
+        "font.family": "sans-serif",
+        "font.sans-serif": sans_chain,
+        "font.monospace": mono_chain,
+        "mathtext.fontset": "cm",
+        "savefig.dpi": 300,
+        "savefig.transparent": True,
+        "savefig.facecolor": "none",
+        "savefig.edgecolor": "none",
+    }
+
+
+_ACTIVE_MPL_CMAP_THEME_ID: str | None = None
+
+
+def _register_theme_colormap(theme: Any | None = None) -> str:
+    """Register ``ctl_{theme_id}_seq`` for all V6 themes and active alias ``ctl_theme_seq``."""
+    global _ACTIVE_MPL_CMAP_THEME_ID
     import matplotlib
     from matplotlib.colors import LinearSegmentedColormap
 
-    if "ctl_dark_viridis" not in matplotlib.colormaps:
-        cmap = LinearSegmentedColormap.from_list(
-            "ctl_dark_viridis", list(CTL_DARK_VIRIDIS_STOPS), N=256
-        ).with_extremes(bad="#0F141D")
-        matplotlib.colormaps.register(cmap, name="ctl_dark_viridis")
+    resolved = _coerce_theme_dict(theme)
+    active_tid = str(resolved["theme_id"])
+
+    def _make_cmap(name: str, theme_dict: Mapping[str, Any]) -> Any:
+        stops = [str(c) for c in theme_dict["sub_engines"]["mpl_colormap_stops"]]
+        polarity = str(theme_dict["polarity"])
+        bad_hex = (
+            str(theme_dict["surfaces"]["surface_code"])
+            if polarity == "dark_matte"
+            else str(theme_dict["surfaces"]["border_soft"])
+        )
+        return LinearSegmentedColormap.from_list(name, stops, N=256).with_extremes(bad=bad_hex)
+
+    # Idempotently register all 3 bundled theme sequential colormaps
+    for tid in ctl_tokens.VALID_THEME_IDS:
+        cmap_name = f"ctl_{tid}_seq"
+        if cmap_name not in matplotlib.colormaps:
+            t_dict = (
+                resolved
+                if tid == active_tid
+                else ctl_tokens.load_theme_dict(tid, plugin_root=resolve_plugin_root())
+            )
+            matplotlib.colormaps.register(_make_cmap(cmap_name, t_dict), name=cmap_name)
+
+    active_name = f"ctl_{active_tid}_seq"
+    if active_name not in matplotlib.colormaps:
+        matplotlib.colormaps.register(_make_cmap(active_name, resolved), name=active_name)
+
+    if _ACTIVE_MPL_CMAP_THEME_ID != active_tid or "ctl_theme_seq" not in matplotlib.colormaps:
+        if "ctl_theme_seq" in matplotlib.colormaps:
+            matplotlib.colormaps.unregister("ctl_theme_seq")
+        matplotlib.colormaps.register(_make_cmap("ctl_theme_seq", resolved), name="ctl_theme_seq")
+        _ACTIVE_MPL_CMAP_THEME_ID = active_tid
+    return active_name
+
+
+_register_ctl_colormaps = _register_theme_colormap
 
 
 def _register_mpl_fonts(fonts_dir: Path) -> None:
@@ -3852,7 +4252,10 @@ def _render_mpl_chart_asset(
     out_png: Path,
     templates_dir: Path,
     fonts_dir: Path,
+    workspace_dir: Path | None = None,
+    theme: Any | None = None,
 ) -> dict[str, Any]:
+    del templates_dir  # Dynamic rcParams compiled directly from active V6 theme (F12)
     import matplotlib
 
     matplotlib.use("Agg")
@@ -3860,9 +4263,16 @@ def _render_mpl_chart_asset(
     import numpy as np
     import seaborn as sns
 
+    resolved_theme = _coerce_theme_dict(theme, workspace_dir=workspace_dir)
+    surfaces = resolved_theme["surfaces"]
+    accents = resolved_theme["accents"]
+
     _register_mpl_fonts(fonts_dir)
-    _register_ctl_colormaps()
-    style_path = templates_dir / "3b1b_dark.mplstyle"
+    default_cmap = _register_theme_colormap(resolved_theme)
+    rc_params = build_mpl_rcparams(
+        resolved_theme,
+        transparent_axes=bool(spec.get("transparent_axes", False)),
+    )
 
     chart_type = str(spec.get("chart_type", "")).strip().lower()
     height_px = int(spec.get("height_px", round(width_px * 0.6)))
@@ -3871,7 +4281,7 @@ def _render_mpl_chart_asset(
     anchors: dict[str, dict[str, float]] = {}
     routes: dict[str, list[tuple[float, float]]] = {}
 
-    with plt.style.context(str(style_path) if style_path.is_file() else "dark_background"):
+    with plt.rc_context(rc_params):
         fig: Any = None
         try:
             if chart_type == "multi_panel_bar_line":
@@ -3891,7 +4301,10 @@ def _render_mpl_chart_asset(
                 flat_axes = list(axes_arr.flat)
                 if spec.get("title"):
                     fig.suptitle(
-                        str(spec["title"]), color="#FFFFFF", fontsize=15, fontweight="bold"
+                        str(spec["title"]),
+                        color=str(surfaces["text_primary"]),
+                        fontsize=15,
+                        fontweight="bold",
                     )
                 for idx, panel in enumerate(panels):
                     ax = flat_axes[idx]
@@ -3909,7 +4322,7 @@ def _render_mpl_chart_asset(
                             x_vals,
                             y_vals,
                             yerr=panel.get("yerr"),
-                            color=panel.get("color", "#58C4DD"),
+                            color=panel.get("color", str(accents["primary"])),
                             alpha=0.88,
                             capsize=4,
                         )
@@ -3919,7 +4332,7 @@ def _render_mpl_chart_asset(
                                 "x": panel.get("x", []),
                                 "y": panel.get("y", []),
                                 "label": panel.get("label"),
-                                "color": panel.get("color", "#58C4DD"),
+                                "color": panel.get("color", str(accents["primary"])),
                             }
                         ]
                         for s in series:
@@ -3964,7 +4377,7 @@ def _render_mpl_chart_asset(
                 if chart_type == "heatmap":
                     matrix = np.asarray(spec["values"], dtype=float)
                     n_rows, n_cols = matrix.shape
-                    cmap = str(spec.get("cmap", "ctl_dark_viridis"))
+                    cmap = str(spec.get("cmap", default_cmap))
                     fmt = str(spec.get("fmt", ".2f"))
                     mask = (
                         np.asarray(spec["mask"], dtype=bool)
@@ -3981,7 +4394,7 @@ def _render_mpl_chart_asset(
                         xticklabels=spec.get("x_labels", True),
                         yticklabels=spec.get("y_labels", True),
                         linewidths=0.6,
-                        linecolor="#161B22",
+                        linecolor=str(surfaces["canvas_bg"]),
                         cbar=bool(spec.get("cbar", True)),
                         vmin=spec.get("vmin"),
                         vmax=spec.get("vmax"),
@@ -4002,8 +4415,8 @@ def _render_mpl_chart_asset(
                                                 (float(c), float(r)),
                                                 1.0,
                                                 1.0,
-                                                facecolor="#0F141D",
-                                                edgecolor="#3A4350",
+                                                facecolor=str(surfaces["surface"]),
+                                                edgecolor=str(surfaces["border"]),
                                                 hatch=hatch_pattern,
                                                 linewidth=0.6,
                                                 zorder=3,
@@ -4040,9 +4453,9 @@ def _render_mpl_chart_asset(
                         bins=bins,
                         kde=bool(spec.get("kde", True)),
                         ax=ax,
-                        color=str(spec.get("color", "#58C4DD")),
+                        color=str(spec.get("color", accents["primary"])),
                         alpha=0.55,
-                        edgecolor="#161B22",
+                        edgecolor=str(surfaces["canvas_bg"]),
                     )
                     ci_low = float(spec.get("ci_low", np.percentile(samples, 2.5)))
                     ci_high = float(spec.get("ci_high", np.percentile(samples, 97.5)))
@@ -4050,13 +4463,13 @@ def _render_mpl_chart_asset(
                     ax.axvspan(
                         ci_low,
                         ci_high,
-                        color="#83C167",
+                        color=str(accents["positive"]),
                         alpha=0.20,
                         label=spec.get("ci_label", "95% CI"),
                     )
                     ax.axvline(
                         point_est,
-                        color="#FFFF00",
+                        color=str(accents["warning_ink"]),
                         linewidth=2.4,
                         linestyle="-",
                         label=f"Estimate ({point_est:.2f})",
@@ -4065,7 +4478,7 @@ def _render_mpl_chart_asset(
                     if null_val is not None:
                         ax.axvline(
                             float(null_val),
-                            color="#FC6255",
+                            color=str(accents["negative"]),
                             linewidth=2.0,
                             linestyle="--",
                             label=f"Null ({float(null_val):.2f})",
@@ -4098,15 +4511,7 @@ def _render_mpl_chart_asset(
 
                 elif chart_type == "scatter_clusters":
                     clusters = list(spec.get("clusters") or [])
-                    palette = [
-                        "#58C4DD",
-                        "#FFFF00",
-                        "#5CD0B3",
-                        "#83C167",
-                        "#FC6255",
-                        "#FF862F",
-                        "#9A72AC",
-                    ]
+                    palette = _theme_mpl_cycle_colors(resolved_theme)
                     for idx, cl in enumerate(clusters):
                         xs = np.asarray(cl["x"], dtype=float)
                         ys = np.asarray(cl["y"], dtype=float)
@@ -4126,7 +4531,7 @@ def _render_mpl_chart_asset(
                         ax.plot(
                             px,
                             py,
-                            color="#FFFF00",
+                            color=str(accents["warning_ink"]),
                             linewidth=2.4,
                             linestyle="--",
                             label="Pareto frontier",
@@ -4228,6 +4633,31 @@ GENMEDIA_PRODUCERS: frozenset[str] = frozenset({"editorial_plate", "icon_emblem"
 MOTION_PRODUCERS: frozenset[str] = frozenset({"html_motion", "omni_video", "normal_relight"})
 
 
+def _mpl_style_hash_payload(theme: Mapping[str, Any]) -> dict[str, Any]:
+    """Build a pure-JSON hashable payload describing dynamic Matplotlib styling for ``theme``."""
+    surfaces = theme["surfaces"]
+    typography = theme["typography"]
+    sub = theme["sub_engines"]
+    return {
+        "theme_id": str(theme["theme_id"]),
+        "polarity": str(theme["polarity"]),
+        "surfaces": {
+            "surface": str(surfaces["surface"]),
+            "surface_elevated": str(surfaces["surface_elevated"]),
+            "surface_code": str(surfaces["surface_code"]),
+            "canvas_bg": str(surfaces["canvas_bg"]),
+            "border": str(surfaces["border"]),
+            "border_soft": str(surfaces["border_soft"]),
+            "text_primary": str(surfaces["text_primary"]),
+            "text_muted": str(surfaces["text_muted"]),
+        },
+        "cycle_colors": _theme_mpl_cycle_colors(theme),
+        "mpl_colormap_stops": [str(c) for c in sub["mpl_colormap_stops"]],
+        "body_sans": str(typography.get("body_sans", "Inter")),
+        "mono": str(typography.get("mono", "JetBrains Mono NL")),
+    }
+
+
 def _template_file_hash(
     producer: str,
     template: str | None,
@@ -4235,6 +4665,7 @@ def _template_file_hash(
     *,
     icons_path: Path | None = None,
     workspace_dir: Path | None = None,
+    theme: Any | None = None,
 ) -> str:
     if producer == "html_card":
         tpl_name = template or "comparison_card"
@@ -4268,11 +4699,20 @@ def _template_file_hash(
             parts["lucide_paths.json"] = file_sha256(resolved_icons)
         return canonical_sha256(parts)
     if producer == "d2_diagram":
-        p = templates_dir / "d2_3b1b_preamble.d2"
-        return file_sha256(p) if p.is_file() else canonical_sha256({})
+        resolved_theme = _coerce_theme_dict(theme, workspace_dir=workspace_dir)
+        sub = resolved_theme["sub_engines"]
+        return canonical_sha256(
+            {
+                "d2_preamble": build_d2_preamble(resolved_theme),
+                "d2_theme_id": int(sub["d2_theme_id"]),
+                "d2_sketch": bool(sub["d2_sketch"]),
+                "body_sans": str(resolved_theme["typography"].get("body_sans", "Inter")),
+                "mono": str(resolved_theme["typography"].get("mono", "JetBrains Mono NL")),
+            }
+        )
     if producer == "mpl_chart":
-        p = templates_dir / "3b1b_dark.mplstyle"
-        return file_sha256(p) if p.is_file() else canonical_sha256({})
+        resolved_theme = _coerce_theme_dict(theme, workspace_dir=workspace_dir)
+        return canonical_sha256(_mpl_style_hash_payload(resolved_theme))
     return canonical_sha256({})
 
 
@@ -4311,13 +4751,21 @@ def _resolve_genmedia_bible_and_dir(
     return None, None
 
 
-def _resolve_project_saturation_boost(workspace: Path | None) -> float:
+def _resolve_project_saturation_boost(
+    workspace: Path | None,
+    *,
+    theme: Any | None = None,
+) -> float:
+    resolved_theme = _coerce_theme_dict(theme, workspace_dir=workspace)
+    theme_sat = float(resolved_theme["postprod"]["saturation_boost"])
     if workspace is not None:
         proj_json = workspace / "project.json"
         if proj_json.is_file():
             with contextlib.suppress(OSError, ValueError, RuntimeError):
-                return float(load_project_manifest(proj_json).config.saturation_boost)
-    return 1.30
+                cfg_sat = float(load_project_manifest(proj_json).config.saturation_boost)
+                if abs(cfg_sat - 1.0) > 1e-6:
+                    return cfg_sat
+    return theme_sat
 
 
 def _resolve_project_visual_tier(workspace: Path | None) -> str:
@@ -4348,6 +4796,8 @@ def expected_asset_spec_hash(
     assets_dir: Path | None = None,
     scene_dir: Path | None = None,
     book_dir: Path | None = None,
+    theme: Any | None = None,
+    theme_sha256: str | None = None,
 ) -> str:
     """Compute the canonical Node N3c ``spec_hash`` shared by ``render_assets.py`` & ``render_scene.py``.
 
@@ -4356,11 +4806,11 @@ def expected_asset_spec_hash(
     ``render_assets.compile_asset()`` and ``render_scene._scene_assets_need_rebuild()``
     remain strictly in sync without drift.
 
+    Incorporates ``theme_sha256`` so switching themes cleanly invalidates all cached assets.
     For ``html_motion`` templates living in ``web_scenes/`` or referencing ``ctl.local/vendor/``,
     incorporates ``tokens_sha256`` and ``vendor_sha256``. For Phase 2 ``data_ref``, Stage 3
     ``anchor_map``, ``omni_video`` endpoint plates, and ``normal_relight`` base+normals inputs,
-    incorporates verified digests via ``data_ref_sha256``; leaves all V1–V5.1 hashes bit-identical
-    when Phase 2 features are inactive.
+    incorporates verified digests via ``data_ref_sha256``.
     """
     data = (
         asset_spec.model_dump(mode="json")
@@ -4376,6 +4826,11 @@ def expected_asset_spec_hash(
     # Hard isometric depth warp guardrail on every asset spec supplying depth_parallax_px
     _validate_spec_depth_parallax(spec_payload)
 
+    resolved_theme = _coerce_theme_dict(theme, workspace_dir=workspace)
+    resolved_theme_sha = (
+        theme_sha256 if theme_sha256 is not None else ctl_tokens.theme_sha256(resolved_theme)
+    )
+
     t_dir = templates_dir or resolve_templates_dir()
     f_hash = (
         fonts_hash
@@ -4388,6 +4843,7 @@ def expected_asset_spec_hash(
         t_dir,
         icons_path=icons_path,
         workspace_dir=workspace,
+        theme=resolved_theme,
     )
 
     resolved_vb_sha = ""
@@ -4412,7 +4868,7 @@ def expected_asset_spec_hash(
         resolved_sat_boost = (
             float(saturation_boost)
             if saturation_boost is not None
-            else _resolve_project_saturation_boost(workspace)
+            else _resolve_project_saturation_boost(workspace, theme=resolved_theme)
         )
 
     resolved_tokens_sha: str | None = None
@@ -4425,7 +4881,10 @@ def expected_asset_spec_hash(
             resolved_tokens_sha = (
                 tokens_sha256
                 if tokens_sha256 is not None
-                else ctl_tokens.tokens_sha256(resolve_tokens_path())
+                else ctl_tokens.tokens_sha256(
+                    theme_id=str(resolved_theme["theme_id"]),
+                    plugin_root=resolve_plugin_root(),
+                )
             )
             resolved_vendor_sha = (
                 vendor_sha256
@@ -4525,6 +4984,7 @@ def expected_asset_spec_hash(
         tokens_sha256=resolved_tokens_sha,
         vendor_sha256=resolved_vendor_sha,
         data_ref_sha256=resolved_data_ref_sha,
+        theme_sha256=resolved_theme_sha,
     )
 
 
@@ -4872,6 +5332,7 @@ def compile_asset(
     allow_unbounded_duration: bool = False,
     precomputed_batch_result: tuple[list[bytes], Any] | None = None,
     qa_fn: Callable[..., Any] | None = None,
+    theme: Any | None = None,
 ) -> tuple[AssetCacheRecord, AssetAnchorsManifest, bool]:
     """Compile a single asset spec with content-addressed SHA-256 caching.
 
@@ -4904,10 +5365,11 @@ def compile_asset(
     is_motion = producer in MOTION_PRODUCERS
     is_genmedia = producer in GENMEDIA_PRODUCERS
 
+    resolved_theme = _coerce_theme_dict(theme, workspace_dir=workspace_dir)
     resolved_bible: BookVisualBible | None = None
     resolved_book_dir: Path | None = book_dir
     resolved_vb_sha = ""
-    resolved_sat_boost = 1.30
+    resolved_sat_boost = float(resolved_theme["postprod"]["saturation_boost"])
     resolved_visual_tier = (
         visual_tier if visual_tier is not None else _resolve_project_visual_tier(workspace_dir)
     )
@@ -4923,7 +5385,7 @@ def compile_asset(
         resolved_sat_boost = (
             float(saturation_boost)
             if saturation_boost is not None
-            else _resolve_project_saturation_boost(workspace_dir)
+            else _resolve_project_saturation_boost(workspace_dir, theme=resolved_theme)
         )
 
     spec_hash = expected_asset_spec_hash(
@@ -4937,6 +5399,7 @@ def compile_asset(
         assets_dir=assets_dir,
         scene_dir=assets_dir.parent,
         book_dir=resolved_book_dir,
+        theme=resolved_theme,
     )
     sh = short_hash(spec_hash)
 
@@ -5073,6 +5536,8 @@ def compile_asset(
             renderer=card_renderer,
             templates_dir=t_dir,
             fonts_dir=f_dir,
+            workspace_dir=workspace_dir,
+            theme=resolved_theme,
         )
     elif producer == "html_motion":
         explicit_asset_w: int | None
@@ -5104,6 +5569,7 @@ def compile_asset(
                 scene_dir=assets_dir.parent,
                 data_ref=top_level_data_ref,
                 allow_unbounded_duration=allow_unbounded_duration,
+                theme=resolved_theme,
             )
         finally:
             if temp_renderer is not None:
@@ -5130,6 +5596,7 @@ def compile_asset(
             workspace_dir=workspace_dir,
             scene_dir=assets_dir.parent,
             book_dir=resolved_book_dir,
+            theme=resolved_theme,
         )
         raw_out["mp4_path"] = _rel(stable_mp4)
     elif producer == "omni_video":
@@ -5168,6 +5635,8 @@ def compile_asset(
             out_png=versioned_png,
             templates_dir=t_dir,
             fonts_dir=f_dir,
+            workspace_dir=workspace_dir,
+            theme=resolved_theme,
         )
     elif producer == "mpl_chart":
         raw_out = _render_mpl_chart_asset(
@@ -5177,6 +5646,8 @@ def compile_asset(
             out_png=versioned_png,
             templates_dir=t_dir,
             fonts_dir=f_dir,
+            workspace_dir=workspace_dir,
+            theme=resolved_theme,
         )
     elif is_genmedia:
         import genmedia_assets
@@ -5535,12 +6006,13 @@ def render_workspace_assets(
 
     project_json = workspace / "project.json"
     manifest = load_project_manifest(project_json) if project_json.is_file() else None
+    resolved_theme = _coerce_theme_dict(workspace_dir=workspace)
     effective_visual_tier = (
         visual_tier
         if visual_tier is not None
         else (manifest.config.visual_tier if manifest is not None else "editorial_standard")
     )
-    effective_sat_boost = float(manifest.config.saturation_boost) if manifest is not None else 1.30
+    effective_sat_boost = _resolve_project_saturation_boost(workspace, theme=resolved_theme)
 
     resolved_bible: BookVisualBible | None = None
     resolved_book_dir: Path | None = None
@@ -5619,6 +6091,7 @@ def render_workspace_assets(
                     billing_out=billing_totals,
                     precomputed_batch_result=pre_batch,
                     qa_fn=qa_fn,
+                    theme=resolved_theme,
                 )
                 scene_records[rec.asset_id] = rec
                 stat: dict[str, Any] = {

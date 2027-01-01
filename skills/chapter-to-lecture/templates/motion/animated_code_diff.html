@@ -1,61 +1,57 @@
 <!DOCTYPE html>
-<html lang="en">
+<html
+  lang="en"
+  data-theme="{{ theme.theme_id if theme is defined and theme and theme.theme_id is defined else 'warm_chalkboard' }}"
+  data-polarity="{{ theme.polarity if theme is defined and theme and theme.polarity is defined else 'dark_matte' }}"
+  data-chrome="{{ theme.sub_engines.card_chrome if theme is defined and theme and theme.sub_engines is defined and theme.sub_engines.card_chrome is defined else 'chalk_outline' }}"
+>
 <head>
 <meta charset="utf-8" />
 {% set w_px = width_px | default(1920) %}
 {% set h_px = height_px | default(1080) %}
-{% set accent = spec.accent_hex | default(spec.accent_color | default('#83C167')) %}
+{% set accent = spec.accent_hex | default(spec.accent_color | default('var(--ctl-accent-positive)')) %}
 {% set dur_s = spec.duration_s | default(4.0) %}
 {% set mode = spec.mode | default('rubric') %}
 {% set icon_name = spec.icon | default('git-compare') %}
 {% set before_lines = spec.rendered_before_lines if spec.rendered_before_lines is defined else (spec.before_text | default('')).splitlines() %}
 {% set after_lines = spec.rendered_after_lines if spec.rendered_after_lines is defined else (spec.after_text | default('')).splitlines() %}
+<link rel="stylesheet" href="https://ctl.local/tokens.css" />
+{% if tokens_css is defined and tokens_css %}
+<style id="ctl-tokens-css">
+{{ tokens_css | safe }}
+</style>
+{% endif %}
 <style>
-  {% if font_uris is defined %}
-  {% if "cmunrm.ttf" in font_uris %}
-  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunrm.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
-  {% endif %}
-  {% if "Inter-Regular.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Regular.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
-  {% endif %}
-  {% if "Inter-Medium.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Medium.ttf"] }}') format('truetype'); font-weight: 500; font-style: normal; }
-  {% endif %}
-  {% if "Inter-SemiBold.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-SemiBold.ttf"] }}') format('truetype'); font-weight: 600; font-style: normal; }
-  {% endif %}
-  {% if "Inter-Bold.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Bold.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
-  {% endif %}
-  {% if "JetBrainsMonoNL-Regular.ttf" in font_uris %}
-  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_uris["JetBrainsMonoNL-Regular.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
-  {% endif %}
-  {% if "JetBrainsMonoNL-Medium.ttf" in font_uris %}
-  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_uris["JetBrainsMonoNL-Medium.ttf"] }}') format('truetype'); font-weight: 500; font-style: normal; }
-  {% endif %}
-  {% if "JetBrainsMonoNL-Bold.ttf" in font_uris %}
-  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_uris["JetBrainsMonoNL-Bold.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
-  {% endif %}
-  {% endif %}
+  /* Bundled offline SIL-OFL static .ttf fonts (exact 25-file bundle; zero remote requests) */
+  {% macro font_src(fname) %}{{ font_uris[fname] if font_uris is defined and fname in font_uris else ('https://ctl.local/fonts/' ~ fname) }}{% endmacro %}
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunrm.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunbx.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunti.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunbi.ttf") }}') format('truetype'); font-weight: 700; font-style: italic; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-SemiBold.ttf") }}') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-Italic.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-SemiBold.ttf") }}') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_src("IBMPlexMono-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_src("IBMPlexMono-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_src("IBMPlexMono-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-SemiBold.ttf") }}') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Black.ttf") }}') format('truetype'); font-weight: 900; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Italic.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Italic.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
 
   :root {
-    --obsidian-center: #0B111C;
-    --obsidian-edge: #030509;
-    --card-top: #131924;
-    --card-bottom: #0C1018;
-    --panel-bg: rgba(8, 11, 17, 0.86);
-    --border: #30363D;
-    --text: #F0F6FC;
-    --muted: #9BA3B0;
-    --blue: #58C4DD;
-    --green: #83C167;
-    --red: #FC6255;
-    --amber: #F0AC5F;
-    --teal: #5CD0B3;
-    --purple: #9A72AC;
     --accent: {{ accent }};
-    --font-sans: 'Inter', sans-serif;
-    --font-mono: 'JetBrainsMonoNL', monospace;
   }
 
   * {
@@ -68,9 +64,9 @@
     width: {{ w_px }}px;
     height: {{ h_px }}px;
     overflow: hidden;
-    background: var(--obsidian-edge);
-    color: var(--text);
-    font-family: var(--font-sans);
+    background: var(--ctl-bg-canvas);
+    color: var(--ctl-text-primary);
+    font-family: var(--ctl-font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: geometricPrecision;
   }
@@ -85,31 +81,33 @@
     justify-content: center;
     padding: 40px 56px;
     background:
-      radial-gradient(ellipse 70% 65% at 50% 44%, var(--obsidian-center) 0%, var(--obsidian-edge) 100%);
+      radial-gradient(ellipse 70% 65% at 46% 42%, var(--ctl-bg-center) 0%, var(--ctl-bg-canvas) 62%, var(--ctl-bg-edge) 100%);
   }
 
-  .stage-dots {
+  .stage-texture {
     position: absolute;
     inset: 0;
-    background-image: radial-gradient(rgba(165, 195, 225, 0.12) 1.1px, transparent 1.1px);
-    background-size: 48px 48px;
-    background-position: 24px 24px;
-    -webkit-mask-image: radial-gradient(ellipse 70% 62% at 50% 46%, rgba(0, 0, 0, 0.8) 0%, transparent 86%);
-    mask-image: radial-gradient(ellipse 70% 62% at 50% 46%, rgba(0, 0, 0, 0.8) 0%, transparent 86%);
     pointer-events: none;
+    background-image:
+      radial-gradient(ellipse 52% 40% at 32% 30%, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 0%, transparent 72%);
+  }
+
+  [data-theme="engineering_vellum"] .stage-texture {
+    background-image:
+      linear-gradient(to right, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 1px, transparent 1px),
+      linear-gradient(to right, color-mix(in srgb, var(--ctl-text-primary) 5.0%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--ctl-text-primary) 5.0%, transparent) 1px, transparent 1px);
+    background-size: 24px 24px, 24px 24px, 120px 120px, 120px 120px;
   }
 
   .diff-card {
     position: relative;
     width: 100%;
     max-width: 1580px;
-    border-radius: 20px;
-    background: linear-gradient(180deg, var(--card-top) 0%, var(--card-bottom) 100%);
-    border: 1.5px solid var(--border);
-    box-shadow:
-      0 28px 72px rgba(0, 0, 0, 0.56),
-      inset 0 1px 0 rgba(255, 255, 255, 0.11),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.50);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface);
+    border: 1.5px solid var(--ctl-border);
     overflow: hidden;
     padding: 32px 38px 36px 38px;
     display: flex;
@@ -119,19 +117,23 @@
     transform: translateY(12px);
   }
 
+  [data-polarity="light_paper"] .diff-card {
+    background: var(--ctl-surface-elevated);
+  }
+
   .sweep-progress-track {
     position: absolute;
     top: 0;
     left: 0;
     right: 0;
     height: 3px;
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--ctl-border-soft);
   }
 
   .sweep-progress-fill {
     width: 100%;
     height: 100%;
-    background: linear-gradient(90deg, var(--red) 0%, var(--amber) 42%, var(--accent) 100%);
+    background: linear-gradient(90deg, var(--ctl-accent-negative) 0%, var(--ctl-accent-warning) 44%, var(--accent) 100%);
     transform-origin: left center;
     transform: scaleX(0);
   }
@@ -142,7 +144,7 @@
     justify-content: space-between;
     gap: 20px;
     padding-bottom: 18px;
-    border-bottom: 1px solid rgba(48, 54, 61, 0.85);
+    border-bottom: 1.5px solid var(--ctl-border);
   }
 
   .diff-header-left {
@@ -155,9 +157,9 @@
   .header-icon-box {
     width: 44px;
     height: 44px;
-    border-radius: 12px;
-    background: rgba(22, 27, 34, 0.96);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface-elevated);
+    border: 1px solid var(--ctl-border);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -170,16 +172,17 @@
   }
 
   .diff-title {
+    font-family: var(--ctl-font-display);
     font-size: 28px;
     font-weight: 700;
     letter-spacing: -0.015em;
-    color: var(--text);
+    color: var(--ctl-text-primary);
   }
 
   .diff-subtitle {
     margin-top: 3px;
     font-size: 16px;
-    color: var(--muted);
+    color: var(--ctl-text-muted);
   }
 
   .badge-stack {
@@ -199,7 +202,8 @@
     align-items: center;
     gap: 8px;
     padding: 6px 14px;
-    border-radius: 999px;
+    border-radius: var(--ctl-card-radius, 2px);
+    font-family: var(--ctl-font-mono);
     font-size: 13px;
     font-weight: 700;
     letter-spacing: 0.08em;
@@ -208,16 +212,16 @@
   }
 
   .pill-before {
-    background: rgba(252, 98, 85, 0.18);
-    color: #FFB4AD;
-    border: 1px solid rgba(252, 98, 85, 0.55);
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-negative);
+    border: 1.5px solid var(--ctl-accent-negative);
     opacity: 1;
   }
 
   .pill-after {
-    background: rgba(131, 193, 103, 0.20);
-    color: #C9F0B6;
-    border: 1px solid rgba(131, 193, 103, 0.58);
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-positive);
+    border: 1.5px solid var(--ctl-accent-positive);
     opacity: 0;
   }
 
@@ -229,25 +233,27 @@
 
   .diff-block {
     position: relative;
-    border-radius: 14px;
-    background: var(--panel-bg);
-    border: 1px solid var(--border);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: {% if mode == 'code' %}var(--ctl-surface-code){% else %}var(--ctl-bg-canvas){% endif %};
+    color: {% if mode == 'code' %}var(--ctl-code-ink){% else %}var(--ctl-text-primary){% endif %};
+    border: 1px solid {% if mode == 'code' %}var(--ctl-border-code){% else %}var(--ctl-border){% endif %};
     padding: 18px 22px;
     overflow: hidden;
   }
 
   .diff-block-removed {
-    border-left: 4px solid var(--red);
+    border-left: 4px solid {% if mode == 'code' %}var(--ctl-syntax-operator){% else %}var(--ctl-accent-negative){% endif %};
   }
 
   .diff-block-added {
-    border-left: 4px solid var(--accent);
+    border-left: 4px solid {% if mode == 'code' %}var(--ctl-syntax-string){% else %}var(--accent){% endif %};
   }
 
   .block-eyebrow {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    font-family: var(--ctl-font-mono);
     font-size: 13px;
     font-weight: 700;
     letter-spacing: 0.10em;
@@ -256,11 +262,11 @@
   }
 
   .diff-block-removed .block-eyebrow {
-    color: var(--red);
+    color: {% if mode == 'code' %}var(--ctl-syntax-operator){% else %}var(--ctl-accent-negative){% endif %};
   }
 
   .diff-block-added .block-eyebrow {
-    color: var(--accent);
+    color: {% if mode == 'code' %}var(--ctl-syntax-string){% else %}var(--accent){% endif %};
   }
 
   .lines-stack {
@@ -275,8 +281,8 @@
     align-items: baseline;
     gap: 14px;
     padding: 8px 14px;
-    border-radius: 8px;
-    font-family: {% if mode == 'code' %}var(--font-mono){% else %}var(--font-sans){% endif %};
+    border-radius: var(--ctl-card-radius, 2px);
+    font-family: {% if mode == 'code' %}var(--ctl-font-mono){% else %}var(--ctl-font-sans){% endif %};
     font-size: {% if mode == 'code' %}21px{% else %}22px{% endif %};
     line-height: 1.5;
     white-space: {% if mode == 'code' %}pre{% else %}pre-wrap{% endif %};
@@ -284,19 +290,19 @@
   }
 
   .diff-line-removed {
-    background: rgba(252, 98, 85, 0.06);
-    color: var(--text);
+    background: {% if mode == 'code' %}var(--ctl-syntax-diff-del-bg){% else %}color-mix(in srgb, var(--ctl-accent-negative) 12%, transparent){% endif %};
+    color: {% if mode == 'code' %}var(--ctl-code-ink){% else %}var(--ctl-text-primary){% endif %};
   }
 
   .diff-line-added {
-    background: rgba(131, 193, 103, 0.14);
-    color: #E8F8E0;
+    background: {% if mode == 'code' %}var(--ctl-syntax-diff-add-bg){% else %}color-mix(in srgb, var(--ctl-accent-positive) 14%, transparent){% endif %};
+    color: {% if mode == 'code' %}var(--ctl-code-ink){% else %}var(--ctl-text-primary){% endif %};
     clip-path: inset(0 100% 0 0);
     opacity: 0;
   }
 
   .line-marker {
-    font-family: var(--font-mono);
+    font-family: var(--ctl-font-mono);
     font-size: 18px;
     font-weight: 700;
     width: 20px;
@@ -305,11 +311,11 @@
   }
 
   .diff-line-removed .line-marker {
-    color: var(--red);
+    color: {% if mode == 'code' %}var(--ctl-syntax-operator){% else %}var(--ctl-accent-negative){% endif %};
   }
 
   .diff-line-added .line-marker {
-    color: var(--accent);
+    color: {% if mode == 'code' %}var(--ctl-syntax-string){% else %}var(--accent){% endif %};
   }
 
   .line-text-wrap {
@@ -324,53 +330,55 @@
     right: 0;
     top: 52%;
     height: 2.5px;
-    background: rgba(252, 98, 85, 0.92);
+    background: {% if mode == 'code' %}var(--ctl-syntax-operator){% else %}var(--ctl-accent-negative){% endif %};
     transform-origin: left center;
     transform: scaleX(0);
     pointer-events: none;
   }
 
-  .scanline-sweep {
+  .wipe-veil {
     position: absolute;
     top: 0;
     bottom: 0;
     left: 0;
-    width: 26%;
-    background: linear-gradient(90deg, transparent 0%, rgba(131, 193, 103, 0.24) 50%, transparent 100%);
+    width: 18%;
+    background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 16%, transparent) 50%, transparent 100%);
     transform: translateX(-120%);
     pointer-events: none;
   }
 
-  /* Pygments syntax token parity for code mode */
+  /* Theme-adaptive Pygments syntax tokens calibrated to surface_code (F11) */
   .diff-line .k, .diff-line .kd, .diff-line .kn, .diff-line .kp,
-  .diff-line .kr, .diff-line .kt, .diff-line .kc { color: var(--blue); font-weight: 600; }
-  .diff-line .nf, .diff-line .fm, .diff-line .nc { color: #FFFF00; font-weight: 600; }
-  .diff-line .nb, .diff-line .bp { color: var(--teal); }
-  .diff-line .s, .diff-line .s1, .diff-line .s2 { color: var(--green); }
-  .diff-line .c, .diff-line .c1, .diff-line .cm { color: var(--muted); font-style: italic; }
-  .diff-line .m, .diff-line .mi, .diff-line .mf { color: var(--amber); }
-  .diff-line .o, .diff-line .ow { color: #FF862F; }
-  .diff-line .nd { color: var(--purple); }
+  .diff-line .kr, .diff-line .kt, .diff-line .kc { color: var(--ctl-syntax-keyword); font-weight: 700; }
+  .diff-line .nf, .diff-line .fm, .diff-line .nc { color: var(--ctl-syntax-function); font-weight: 700; }
+  .diff-line .nb, .diff-line .bp { color: var(--ctl-syntax-type-name); }
+  .diff-line .s, .diff-line .s1, .diff-line .s2 { color: var(--ctl-syntax-string); }
+  .diff-line .c, .diff-line .c1, .diff-line .cm { color: var(--ctl-syntax-comment); font-style: italic; }
+  .diff-line .m, .diff-line .mi, .diff-line .mf { color: var(--ctl-syntax-number); }
+  .diff-line .o, .diff-line .ow { color: var(--ctl-syntax-operator); }
+  .diff-line .nd { color: var(--ctl-syntax-keyword); }
   del.diff-del {
-    background: rgba(252, 98, 85, 0.24);
-    color: #FFB4AD;
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-negative);
+    border-bottom: 1.5px solid var(--ctl-accent-negative);
     text-decoration: line-through;
     padding: 1px 4px;
-    border-radius: 4px;
+    border-radius: var(--ctl-card-radius, 2px);
   }
   ins.diff-ins {
-    background: rgba(131, 193, 103, 0.24);
-    color: #C9F0B6;
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-positive);
+    border-bottom: 1.5px solid var(--ctl-accent-positive);
     text-decoration: none;
     font-weight: 600;
     padding: 1px 4px;
-    border-radius: 4px;
+    border-radius: var(--ctl-card-radius, 2px);
   }
 </style>
 </head>
 <body>
   <div id="motion-root">
-    <div class="stage-dots"></div>
+    <div class="stage-texture" aria-hidden="true"></div>
 
     <div class="diff-card" id="diff-card" data-anchor="diff_root">
       <div class="sweep-progress-track">
@@ -383,9 +391,9 @@
             {% if spec.icon_svg %}
               {{ spec.icon_svg | safe }}
             {% elif icon is defined and icon is callable %}
-              {{ icon(icon_name, color=accent, size=22, stroke_width=2.0) }}
+              {{ icon(icon_name, color=spec.accent_hex | default(spec.accent_color | default('currentColor')), size=22, stroke_width=2.0) }}
             {% else %}
-              <svg class="ctl-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="{{ accent }}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg class="ctl-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="18" cy="18" r="3" />
                 <circle cx="6" cy="6" r="3" />
                 <path d="M13 6h3a2 2 0 0 1 2 2v7" />
@@ -411,7 +419,7 @@
         {% if spec.rendered_hunks is defined and spec.rendered_hunks %}
           {% for hunk in spec.rendered_hunks %}
             <div class="diff-hunk" {% if hunk.anchor_id %}data-anchor="{{ hunk.anchor_id }}"{% endif %}>
-              <div class="diff-block diff-block-removed" {% if loop.first %}data-anchor="removed_block"{% endif %}>
+              <div class="diff-block diff-block-removed" {% if mode == 'code' %}data-code-inset="true"{% endif %} {% if loop.first %}data-anchor="removed_block"{% endif %}>
                 <div class="block-eyebrow">
                   <span>{{ spec.before_badge | default('BEFORE') }}</span>
                   {% if hunk.section_title %}<span>{{ hunk.section_title }}</span>{% endif %}
@@ -426,8 +434,8 @@
                   </div>
                 </div>
               </div>
-              <div class="diff-block diff-block-added" style="margin-top: 14px;" {% if loop.first %}data-anchor="added_block"{% endif %}>
-                <div class="scanline-sweep" data-role="scanline"></div>
+              <div class="diff-block diff-block-added" {% if mode == 'code' %}data-code-inset="true"{% endif %} style="margin-top: 14px;" {% if loop.first %}data-anchor="added_block"{% endif %}>
+                <div class="wipe-veil" data-role="scanline"></div>
                 <div class="block-eyebrow">
                   <span>{{ spec.after_badge | default('AFTER') }}</span>
                   {% if hunk.section_title %}<span>{{ hunk.section_title }}</span>{% endif %}
@@ -442,7 +450,7 @@
             </div>
           {% endfor %}
         {% else %}
-          <div class="diff-block diff-block-removed" id="removed-block" data-anchor="removed_block">
+          <div class="diff-block diff-block-removed" id="removed-block" {% if mode == 'code' %}data-code-inset="true"{% endif %} data-anchor="removed_block">
             <div class="block-eyebrow">
               <span>{{ spec.before_badge | default('BEFORE') }}</span>
               {% if spec.language %}<span>{{ spec.language }}</span>{% endif %}
@@ -460,8 +468,8 @@
             </div>
           </div>
 
-          <div class="diff-block diff-block-added" id="added-block" data-anchor="added_block">
-            <div class="scanline-sweep" data-role="scanline"></div>
+          <div class="diff-block diff-block-added" id="added-block" {% if mode == 'code' %}data-code-inset="true"{% endif %} data-anchor="added_block">
+            <div class="wipe-veil" data-role="scanline"></div>
             <div class="block-eyebrow">
               <span>{{ spec.after_badge | default('AFTER') }}</span>
               {% if spec.language %}<span>{{ spec.language }}</span>{% endif %}
@@ -482,8 +490,16 @@
 
   <script>
     (function () {
-      const DURATION = Math.max(0.5, Number({{ dur_s | tojson }}) || 4.0);
+      var tok = window.__ctlTokens && typeof window.__ctlTokens === 'object' ? window.__ctlTokens : null;
+      if (tok) {
+        if (tok.theme_id) document.documentElement.setAttribute('data-theme', String(tok.theme_id));
+        if (tok.polarity) document.documentElement.setAttribute('data-polarity', String(tok.polarity));
+        if (tok.sub_engines && tok.sub_engines.card_chrome) {
+          document.documentElement.setAttribute('data-chrome', String(tok.sub_engines.card_chrome));
+        }
+      }
 
+      const DURATION = Math.max(0.5, Number({{ dur_s | tojson }}) || 4.0);
       const card = document.getElementById('diff-card');
       const progressFill = document.getElementById('sweep-progress-fill');
       const pillBefore = document.getElementById('pill-before');
@@ -512,33 +528,26 @@
 
       window.__ctlSetTime = function (tSeconds) {
         const t = clamp(Number(tSeconds) || 0, 0, DURATION);
-        // Normalized timeline u in [0, 1] matching 0.45s / 1.60s / 3.10s / 4.00s at 4.0s default
         const u = t / DURATION;
 
-        // Top sweep progress track
         progressFill.style.transform = `scaleX(${easeOutCubic(clamp(u / 0.80, 0, 1)).toFixed(4)})`;
 
-        // Phase 1 (0.000 -> 0.1125): Container settles with crisp fade + 12px slide-up
         const pEnter = easeOutCubic(progress(u, 0.0, 0.1125));
         card.style.opacity = String(pEnter.toFixed(4));
         card.style.transform = `translateY(${((1 - pEnter) * 12).toFixed(2)}px)`;
 
-        // Phase 2 (0.1125 -> 0.400): Removed lines illuminate coral + strikethrough sweep
         const nRem = Math.max(1, removedLines.length);
         removedLines.forEach(function (el, idx) {
           const lineStart = 0.1125 + (idx / nRem) * 0.16;
           const lineEnd = Math.min(0.40, lineStart + 0.14);
           const pRem = easeOutCubic(progress(u, lineStart, lineEnd));
-          const bgAlpha = 0.06 + 0.16 * pRem;
-          el.style.background = `rgba(252, 98, 85, ${bgAlpha.toFixed(4)})`;
-          el.style.color = pRem > 0.35 ? '#FFB4AD' : '#F0F6FC';
+          el.style.opacity = String((1.0 - 0.18 * pRem).toFixed(4));
           const bar = strikeBars[idx];
           if (bar) {
             bar.style.transform = `scaleX(${pRem.toFixed(4)})`;
           }
         });
 
-        // Phase 3 (0.400 -> 0.775): Added lines sweep in sequentially with emerald rail + scanline
         const nAdd = Math.max(1, addedLines.length);
         addedLines.forEach(function (el, idx) {
           const lineStart = 0.40 + (idx / nAdd) * 0.22;
@@ -549,15 +558,13 @@
           el.style.opacity = String(clamp(pAdd * 1.35, 0, 1).toFixed(4));
         });
 
-        // Luminous horizontal scanline sweep across added block during Phase 3
         const pScan = easeInOutCubic(progress(u, 0.40, 0.775));
         const scanX = -120 + pScan * 520;
         scanlines.forEach(function (sl) {
           sl.style.transform = `translateX(${scanX.toFixed(2)}%)`;
-          sl.style.opacity = String((pScan > 0 && pScan < 1 ? 0.9 : 0).toFixed(2));
+          sl.style.opacity = String((pScan > 0 && pScan < 1 ? 0.85 : 0).toFixed(2));
         });
 
-        // Header badge crossfade (0.44 -> 0.62)
         const pBadge = easeInOutCubic(progress(u, 0.44, 0.62));
         pillBefore.style.opacity = String((1 - pBadge).toFixed(4));
         pillAfter.style.opacity = String(pBadge.toFixed(4));

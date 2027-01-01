@@ -237,6 +237,23 @@ def resolve_shorts_templates_dir(plugin_root: Path | None = None) -> Path:
     return root / "skills" / "chapter-to-lecture" / "templates" / "shorts"
 
 
+def _coerce_shorts_theme(
+    theme: Any | None = None,
+    *,
+    workspace: Path | str | None = None,
+) -> dict[str, Any]:
+    """Resolve active V6 ``ThemeManifest`` dict for 9:16 Short compilation and QA."""
+    plugin_root = Path(__file__).resolve().parents[3]
+    if theme is not None:
+        if isinstance(theme, str):
+            return ctl_tokens.load_theme_dict(theme, plugin_root=plugin_root)
+        if hasattr(theme, "model_dump"):
+            return dict(theme.model_dump(mode="json"))
+        if isinstance(theme, Mapping) and "surfaces" in theme and "accents" in theme:
+            return dict(theme)
+    return ctl_tokens.resolve_theme_dict(workspace, plugin_root=plugin_root)
+
+
 def compile_short_template(
     template_name: str,
     spec: Mapping[str, Any],
@@ -244,12 +261,21 @@ def compile_short_template(
     width_px: int = SHORT_WIDTH_PX,
     height_px: int = SHORT_HEIGHT_PX,
     templates_dir: Path | None = None,
+    workspace_dir: Path | None = None,
+    theme: Any | None = None,
+    tokens: Mapping[str, Any] | None = None,
 ) -> str:
-    """Render one of the 9:16 Jinja2 Short templates into standalone HTML."""
+    """Render one of the 9:16 Jinja2 Short templates into standalone themed HTML."""
     tpl_dir = templates_dir or resolve_shorts_templates_dir()
     file_name = template_name if template_name.endswith(".html") else f"{template_name}.html"
     if not (tpl_dir / file_name).is_file():
         raise ShortsCompileError(f"Short template not found: {tpl_dir / file_name}")
+    resolved_theme = _coerce_shorts_theme(theme, workspace=workspace_dir)
+    resolved_tokens = (
+        dict(tokens) if tokens is not None else ctl_tokens.compile_tokens_dict(resolved_theme)
+    )
+    tokens_css = ctl_tokens.render_css_variables(resolved_tokens)
+    plate_blend_mode = "multiply" if str(resolved_theme["polarity"]) == "light_paper" else "normal"
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(str(tpl_dir)),
         autoescape=jinja2.select_autoescape(["html", "xml"]),
@@ -259,6 +285,10 @@ def compile_short_template(
         spec=dict(spec),
         width_px=int(width_px),
         height_px=int(height_px),
+        theme=resolved_theme,
+        tokens=resolved_tokens,
+        tokens_css=tokens_css,
+        plate_blend_mode=plate_blend_mode,
     )
 
 
@@ -481,7 +511,7 @@ def feather_opaque_plate_elliptical(
     *,
     feather_px: int = DEFAULT_FEATHER_PX,
 ) -> dict[str, Any]:
-    """Ensure a plate composites seamlessly onto 9:16 obsidian art with zero rectangular seam.
+    """Ensure a plate composites seamlessly onto 9:16 themed art with zero rectangular seam.
 
     - If ``src_path`` already has ``transparent_rgba=True`` (transparent RGBA corners),
       copies/saves as RGBA untouched (`feathered=False`).
@@ -564,6 +594,183 @@ def feather_opaque_plate_elliptical(
         "feathered": True,
         "feather_px": eff_feather,
     }
+
+
+def _normalize_light_paper_multiply_np(
+    rgb_arr: np.ndarray,
+    *,
+    paper_shoulder_luma: float = 0.92,
+    paper_shoulder_chroma: float = 0.08,
+) -> np.ndarray:
+    """Normalize off-white paper shoulders to pure ``#FFFFFF`` for seamless CSS ``multiply``."""
+    f = rgb_arr[..., :3].astype(np.float32) / 255.0
+    luma = 0.2126 * f[..., 0] + 0.7152 * f[..., 1] + 0.0722 * f[..., 2]
+    chroma = np.max(f, axis=2) - np.min(f, axis=2)
+    l_lo = max(0.70, float(paper_shoulder_luma) - 0.06)
+    l_hi = min(0.995, float(paper_shoulder_luma))
+    c_lo = max(0.02, float(paper_shoulder_chroma))
+    c_hi = min(0.35, c_lo + 0.06)
+    t_l = np.clip((luma - l_lo) / max(1e-5, l_hi - l_lo), 0.0, 1.0)
+    t_c = np.clip((c_hi - chroma) / max(1e-5, c_hi - c_lo), 0.0, 1.0)
+    w = (t_l * t_l * (3.0 - 2.0 * t_l)) * (t_c * t_c * (3.0 - 2.0 * t_c))
+    out = f * (1.0 - w[..., None]) + w[..., None]
+    return np.clip(np.round(out * 255.0), 0, 255).astype(np.uint8)
+
+
+def _extract_chalk_rgba_np(
+    rgba_arr: np.ndarray,
+    *,
+    edge_matte_hex: str = "#19231F",
+    d_lo: float = 10.0,
+    d_hi: float = 28.0,
+) -> np.ndarray:
+    """Pure-NumPy border-connected exterior chalk matte keying (preserves dark interiors)."""
+    from collections import deque
+
+    arr = rgba_arr.copy()
+    h, w = arr.shape[:2]
+    mr, mg, mb = ctl_tokens.hex_to_rgb(edge_matte_hex)
+    matte = np.array([mr, mg, mb], dtype=np.float32)
+    rgb = arr[..., :3].astype(np.float32)
+    dist = np.sqrt(np.sum((rgb - matte) ** 2, axis=2))
+    bg_cand = dist <= float(d_hi)
+
+    # 4-connected border BFS so dark interior shapes inside the subject stay 100% opaque
+    visited = np.zeros((h, w), dtype=bool)
+    queue: deque[tuple[int, int]] = deque()
+    for x in range(w):
+        if bg_cand[0, x] and not visited[0, x]:
+            visited[0, x] = True
+            queue.append((0, x))
+        if bg_cand[h - 1, x] and not visited[h - 1, x]:
+            visited[h - 1, x] = True
+            queue.append((h - 1, x))
+    for y in range(1, h - 1):
+        if bg_cand[y, 0] and not visited[y, 0]:
+            visited[y, 0] = True
+            queue.append((y, 0))
+        if bg_cand[y, w - 1] and not visited[y, w - 1]:
+            visited[y, w - 1] = True
+            queue.append((y, w - 1))
+
+    while queue:
+        cy, cx = queue.popleft()
+        if cy > 0 and bg_cand[cy - 1, cx] and not visited[cy - 1, cx]:
+            visited[cy - 1, cx] = True
+            queue.append((cy - 1, cx))
+        if cy + 1 < h and bg_cand[cy + 1, cx] and not visited[cy + 1, cx]:
+            visited[cy + 1, cx] = True
+            queue.append((cy + 1, cx))
+        if cx > 0 and bg_cand[cy, cx - 1] and not visited[cy, cx - 1]:
+            visited[cy, cx - 1] = True
+            queue.append((cy, cx - 1))
+        if cx + 1 < w and bg_cand[cy, cx + 1] and not visited[cy, cx + 1]:
+            visited[cy, cx + 1] = True
+            queue.append((cy, cx + 1))
+
+    if np.any(visited):
+        span = max(1e-5, float(d_hi) - float(d_lo))
+        ramp = np.clip((dist - float(d_lo)) / span, 0.0, 1.0)
+        new_alpha = np.where(visited, ramp, 1.0)
+        arr[..., 3] = np.clip(
+            np.round(arr[..., 3].astype(np.float32) * new_alpha),
+            0,
+            255,
+        ).astype(np.uint8)
+    return arr
+
+
+def prepare_short_plate_for_theme(
+    src_path: Path,
+    out_png: Path,
+    *,
+    theme: Any | None = None,
+    feather_px: int = DEFAULT_FEATHER_PX,
+) -> dict[str, Any]:
+    """Prepare a hero plate for 9:16 Shorts using polarity-native dual-mode compositing.
+
+    - Transparent RGBA plates pass through untouched.
+    - ``light_paper`` (``compositing_mode == "multiply"``): normalizes the paper shoulder to
+      ``#FFFFFF`` for seamless ``mix-blend-mode: multiply`` plus gentle elliptical alpha feathering.
+    - ``dark_matte`` (``compositing_mode == "chalk_key"``): runs exterior-connected chalk matte
+      keying preserving dark interiors, with elliptical feather fallback if corners remain opaque.
+    """
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Plate image not found: {src_path}")
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    resolved_theme = _coerce_shorts_theme(theme)
+    compositing_mode = str(resolved_theme.get("compositing_mode", "chalk_key"))
+    baker = resolved_theme["baker"]
+
+    if is_transparent_rgba_plate(src_path):
+        with Image.open(src_path) as im:
+            im.convert("RGBA").save(out_png, format="PNG")
+            w, h = im.size
+        return {
+            "source_path": str(src_path),
+            "out_path": str(out_png),
+            "width": w,
+            "height": h,
+            "transparent_rgba": True,
+            "feathered": False,
+            "feather_px": 0,
+            "compositing_mode": compositing_mode,
+        }
+
+    with Image.open(src_path) as im:
+        rgba_arr = np.asarray(im.convert("RGBA"), dtype=np.uint8)
+
+    if compositing_mode == "multiply":
+        norm_rgb = _normalize_light_paper_multiply_np(
+            rgba_arr[..., :3],
+            paper_shoulder_luma=float(baker.get("paper_shoulder_luma", 0.92)),
+            paper_shoulder_chroma=float(baker.get("paper_shoulder_chroma", 0.08)),
+        )
+        rgba_arr = rgba_arr.copy()
+        rgba_arr[..., :3] = norm_rgb
+        tmp_norm = out_png.with_name(f"{out_png.stem}.paper_tmp.{os.getpid()}.png")
+        try:
+            Image.fromarray(rgba_arr, mode="RGBA").save(tmp_norm, format="PNG")
+            info = feather_opaque_plate_elliptical(
+                tmp_norm,
+                out_png,
+                feather_px=min(int(feather_px), int(baker.get("vignette_feather_px", 44))),
+            )
+            info["source_path"] = str(src_path)
+            info["compositing_mode"] = "multiply"
+            return info
+        finally:
+            tmp_norm.unlink(missing_ok=True)
+
+    # dark_matte chalk_key: try exterior-aware matte keying, then feather only if corners stay opaque
+    keyed = _extract_chalk_rgba_np(
+        rgba_arr,
+        edge_matte_hex=str(baker.get("edge_matte_hex", "#19231F")),
+        d_lo=float(baker.get("chalk_key_d_lo", 10.0)),
+        d_hi=float(baker.get("chalk_key_d_hi", 28.0)),
+    )
+    tmp_keyed = out_png.with_name(f"{out_png.stem}.chalk_tmp.{os.getpid()}.png")
+    try:
+        Image.fromarray(keyed, mode="RGBA").save(tmp_keyed, format="PNG")
+        if is_transparent_rgba_plate(tmp_keyed):
+            os.replace(tmp_keyed, out_png)
+            h, w = keyed.shape[:2]
+            return {
+                "source_path": str(src_path),
+                "out_path": str(out_png),
+                "width": w,
+                "height": h,
+                "transparent_rgba": True,
+                "feathered": False,
+                "feather_px": 0,
+                "compositing_mode": "chalk_key",
+            }
+        info = feather_opaque_plate_elliptical(tmp_keyed, out_png, feather_px=feather_px)
+        info["source_path"] = str(src_path)
+        info["compositing_mode"] = "chalk_key"
+        return info
+    finally:
+        tmp_keyed.unlink(missing_ok=True)
 
 
 def apply_book_unifier_lut(
@@ -1347,18 +1554,53 @@ def audit_short_safe_box(
     }
 
 
+def _box_blur_4x4(plane: np.ndarray) -> np.ndarray:
+    """Pure-NumPy 4x4 non-overlapping block-averaged low-pass filter (zero scipy).
+
+    Suppresses uncorrelated +-2..4 LSB procedural paper/chalk grain ~4x (std / 4)
+    while preserving macro artwork edges, drafting lines, charts, and shapes.
+    """
+    h, w = plane.shape[:2]
+    h4, w4 = (h // 4) * 4, (w // 4) * 4
+    if h4 == 0 or w4 == 0:
+        return plane
+    if plane.ndim == 3:
+        c = plane.shape[2]
+        return plane[:h4, :w4, :].reshape(h4 // 4, 4, w4 // 4, 4, c).mean(axis=(1, 3))
+    return plane[:h4, :w4].reshape(h4 // 4, 4, w4 // 4, 4).mean(axis=(1, 3))
+
+
+def _parse_hex_rgb_float(hex_str: str) -> tuple[float, float, float] | None:
+    cleaned = str(hex_str or "").strip().lstrip("#")
+    if len(cleaned) != 6:
+        return None
+    try:
+        return (
+            float(int(cleaned[0:2], 16)),
+            float(int(cleaned[2:4], 16)),
+            float(int(cleaned[4:6], 16)),
+        )
+    except ValueError:
+        return None
+
+
 def analyze_short_art_coverage_array(
     rgb_arr: np.ndarray,
     *,
     tile_px: int = 48,
     max_blank_void_ratio: float = 0.50,
     min_outside_luma_std: float = 1.5,
+    polarity: str | None = None,
+    theme: Mapping[str, Any] | str | None = None,
+    canvas_bg_rgb: tuple[float, float, float] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate ``SHORT_ART_COVERAGE`` directly on a pre-scrim ``H×W×3`` uint8 RGB array.
+    """Evaluate polarity-aware ``SHORT_ART_COVERAGE`` directly on a pre-scrim ``H×W×3`` RGB array.
 
-    Samples pixel luminance and chroma variance strictly outside the ``840×960`` safe box
-    (top 288px, right 192px, bottom 672px, left 48px) scaled to ``rgb_arr`` dimensions,
-    rejecting fixtures that collapse to ``> 50%`` flat blank dark dead-void.
+    Applies a pure-NumPy ``4×4`` box-blur low-pass filter before measuring luminance,
+    chroma variance, and distance to ``canvas_bg_rgb`` strictly outside the ``840×960``
+    safe box (top 288px, right 192px, bottom 672px, left 48px), rejecting fixtures that
+    collapse to ``> 50%`` flat or grain-only dead-void on either ``dark_matte`` chalkboard
+    or ``light_paper`` archival paper substrates.
     """
     if rgb_arr.ndim != 3 or rgb_arr.shape[2] < 3:
         raise ValueError(f"Expected HxWx3 RGB array, got shape {rgb_arr.shape}")
@@ -1375,17 +1617,63 @@ def analyze_short_art_coverage_array(
     outside_mask = np.ones((h, w), dtype=bool)
     outside_mask[sb_t:sb_b, sb_l:sb_r] = False
 
-    luma = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
-    chroma = np.max(rgb, axis=2) - np.min(rgb, axis=2)
+    # Pure-NumPy 4x4 block low-pass suppresses +-2..4 LSB procedural chalk/paper grain ~4x
+    if h >= 16 and w >= 16:
+        rgb_lp = _box_blur_4x4(rgb)
+        h4, w4 = (h // 4) * 4, (w // 4) * 4
+        outside_lp = (
+            outside_mask[:h4, :w4]
+            .astype(np.float32)
+            .reshape(h4 // 4, 4, w4 // 4, 4)
+            .mean(axis=(1, 3))
+            >= 0.5
+        )
+        lp_div = 4.0
+    else:
+        rgb_lp = rgb
+        outside_lp = outside_mask
+        lp_div = 1.0
 
-    out_luma = luma[outside_mask]
-    out_chroma = chroma[outside_mask]
+    lp_h, lp_w = rgb_lp.shape[:2]
+    luma_lp = 0.2126 * rgb_lp[..., 0] + 0.7152 * rgb_lp[..., 1] + 0.0722 * rgb_lp[..., 2]
+    chroma_lp = np.max(rgb_lp, axis=2) - np.min(rgb_lp, axis=2)
+
+    out_luma = luma_lp[outside_lp]
+    out_chroma = chroma_lp[outside_lp]
     outside_luma_std = float(np.std(out_luma)) if out_luma.size else 0.0
     outside_chroma_std = float(np.std(out_chroma)) if out_chroma.size else 0.0
     outside_mean_luma = float(np.mean(out_luma)) if out_luma.size else 0.0
 
+    theme_dict: Mapping[str, Any] | None = None
+    if isinstance(theme, str) and theme.strip():
+        theme_dict = ctl_tokens.resolve_theme_dict(explicit_theme=theme.strip())
+    elif isinstance(theme, Mapping):
+        theme_dict = theme
+
+    resolved_bg_rgb: np.ndarray | None = None
+    if canvas_bg_rgb is not None:
+        resolved_bg_rgb = np.asarray(canvas_bg_rgb, dtype=np.float32)
+    elif theme_dict is not None:
+        surfaces = theme_dict.get("surfaces")
+        if isinstance(surfaces, Mapping):
+            parsed = _parse_hex_rgb_float(str(surfaces.get("canvas_bg", "")))
+            if parsed is not None:
+                resolved_bg_rgb = np.asarray(parsed, dtype=np.float32)
+
+    theme_polarity = str(theme_dict.get("polarity", "")) if theme_dict is not None else ""
+    if polarity in ("dark_matte", "light_paper"):
+        resolved_polarity = str(polarity)
+    elif theme_polarity in ("dark_matte", "light_paper"):
+        resolved_polarity = theme_polarity
+    else:
+        resolved_polarity = "light_paper" if outside_mean_luma > 160.0 else "dark_matte"
+
     # Tile-wise dead-void scan across top, right, bottom, and left outer bleed zones
-    step = max(8, round(tile_px * min(sx, sy)))
+    step = max(2, round(max(8, round(tile_px * min(sx, sy))) / lp_div))
+    lp_sb_t = sb_t / lp_div
+    lp_sb_b = sb_b / lp_div
+    lp_sb_r = sb_r / lp_div
+
     total_tiles = 0
     void_tiles = 0
     zone_counts: dict[str, list[int]] = {
@@ -1395,34 +1683,43 @@ def analyze_short_art_coverage_array(
         "left": [0, 0],
     }
 
-    for y0 in range(0, h, step):
-        y1 = min(h, y0 + step)
-        for x0 in range(0, w, step):
-            x1 = min(w, x0 + step)
-            sub_mask = outside_mask[y0:y1, x0:x1]
+    for y0 in range(0, lp_h, step):
+        y1 = min(lp_h, y0 + step)
+        for x0 in range(0, lp_w, step):
+            x1 = min(lp_w, x0 + step)
+            sub_mask = outside_lp[y0:y1, x0:x1]
             if not np.any(sub_mask):
                 continue
             # Only score tiles predominantly outside the safe box
             if float(np.mean(sub_mask)) < 0.5:
                 continue
-            t_luma = luma[y0:y1, x0:x1][sub_mask]
-            t_chroma = chroma[y0:y1, x0:x1][sub_mask]
+            t_luma = luma_lp[y0:y1, x0:x1][sub_mask]
+            t_chroma = chroma_lp[y0:y1, x0:x1][sub_mask]
             t_luma_std = float(np.std(t_luma))
             t_chroma_std = float(np.std(t_chroma))
             t_mean_luma = float(np.mean(t_luma))
 
-            is_void = t_luma_std < 1.2 and t_chroma_std < 1.2 and t_mean_luma < 14.0
+            # Post-4x4-blur: +-4 LSB grain has luma_std ~0.48 and chroma_std ~0.85
+            is_flat = t_luma_std < 1.1 and t_chroma_std < 1.35
+            if resolved_bg_rgb is not None:
+                t_mean_rgb = np.mean(rgb_lp[y0:y1, x0:x1][sub_mask], axis=0)
+                dist_to_bg = float(np.linalg.norm(t_mean_rgb - resolved_bg_rgb))
+                is_void = is_flat and (dist_to_bg < 18.0 or t_mean_luma < 14.0)
+            elif resolved_polarity == "light_paper":
+                is_void = is_flat and (t_mean_luma > 225.0 or t_mean_luma < 14.0)
+            else:
+                is_void = is_flat and t_mean_luma < 45.0
             total_tiles += 1
             if is_void:
                 void_tiles += 1
 
             ym = (y0 + y1) * 0.5
             xm = (x0 + x1) * 0.5
-            if ym < sb_t:
+            if ym < lp_sb_t:
                 zkey = "top"
-            elif ym >= sb_b:
+            elif ym >= lp_sb_b:
                 zkey = "bottom"
-            elif xm >= sb_r:
+            elif xm >= lp_sb_r:
                 zkey = "right"
             else:
                 zkey = "left"
@@ -1447,6 +1744,7 @@ def analyze_short_art_coverage_array(
 
     return {
         "gate": "SHORT_ART_COVERAGE",
+        "polarity": resolved_polarity,
         "passed": len(reasons) == 0,
         "blank_void_ratio": round(blank_void_ratio, 4),
         "outside_luma_std": round(outside_luma_std, 4),
@@ -1462,6 +1760,9 @@ def audit_short_art_coverage(
     *,
     keyframe_t_s: float = 0.5,
     max_blank_void_ratio: float = 0.50,
+    polarity: str | None = None,
+    theme: Mapping[str, Any] | None = None,
+    canvas_bg_rgb: tuple[float, float, float] | None = None,
 ) -> dict[str, Any]:
     """Capture pre-scrim 1080×1920 artwork from Playwright and verify ``SHORT_ART_COVERAGE``."""
     page.evaluate(
@@ -1494,15 +1795,24 @@ def audit_short_art_coverage(
     return analyze_short_art_coverage_array(
         rgb_arr,
         max_blank_void_ratio=max_blank_void_ratio,
+        polarity=polarity,
+        theme=theme,
+        canvas_bg_rgb=canvas_bg_rgb,
     )
 
 
 def render_safezone_qa_overlay(keyframe_png: Path, out_qa_png: Path) -> Path:
-    """Composite translucent red dead-zone guides & green safe-box border onto a Short keyframe."""
+    """Composite luma-adaptive dead-zone guides & safe-box border onto a Short keyframe."""
     out_qa_png.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(keyframe_png) as base_im:
         base = base_im.convert("RGBA")
         w, h = base.size
+
+    rgb_arr = np.asarray(base.convert("RGB"), dtype=np.float32)
+    mean_luma = float(
+        np.mean(0.2126 * rgb_arr[..., 0] + 0.7152 * rgb_arr[..., 1] + 0.0722 * rgb_arr[..., 2])
+    )
+    is_light = mean_luma > 140.0
 
     sx = w / float(SHORT_WIDTH_PX)
     sy = h / float(SHORT_HEIGHT_PX)
@@ -1513,7 +1823,8 @@ def render_safezone_qa_overlay(keyframe_png: Path, out_qa_png: Path) -> Path:
 
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    red_fill = (252, 98, 85, 92)
+    red_fill = (172, 43, 33, 86) if is_light else (250, 169, 155, 86)
+    safe_outline = (27, 107, 74, 240) if is_light else (141, 212, 160, 240)
 
     # Top dead zone (y: 0..288)
     draw.rectangle([0, 0, w - 1, max(0, sb_t - 1)], fill=red_fill)
@@ -1524,8 +1835,8 @@ def render_safezone_qa_overlay(keyframe_png: Path, out_qa_png: Path) -> Path:
     # Right rail dead zone (x: 888..1080, y: 288..1248)
     draw.rectangle([sb_r, sb_t, w - 1, max(sb_t, sb_b - 1)], fill=red_fill)
 
-    # Crisp emerald safe-box border framing x: 48..888, y: 288..1248
-    draw.rectangle([sb_l, sb_t, sb_r, sb_b], outline=(131, 193, 103, 240), width=4)
+    # Crisp safe-box border framing x: 48..888, y: 288..1248
+    draw.rectangle([sb_l, sb_t, sb_r, sb_b], outline=safe_outline, width=4)
 
     composited = Image.alpha_composite(base, overlay)
     composited.save(out_qa_png, format="PNG")
@@ -2283,10 +2594,15 @@ def _find_plate_and_poses(
             if p not in candidate_plates and not p.name.endswith("_qa.png"):
                 candidate_plates.append(p)
 
-    # Check visual_bible plates as secondary fallback
+    # Check V6 canonical visual_bible plates as secondary fallback
     for vb_dir in (workspace.parent / "visual_bible", workspace / "visual_bible"):
         if vb_dir.is_dir():
-            for name in ("ref_metaphor_object.png", "ref_world_isometric.png"):
+            for name in (
+                "ref_metaphor_object.png",
+                "ref_world_campus.png",
+                "ref_human_cast.png",
+                "ref_backdrop_texture.png",
+            ):
                 p = vb_dir / name
                 if p.is_file() and p not in candidate_plates:
                     candidate_plates.append(p)
@@ -2396,9 +2712,15 @@ def compile_single_short(
     hook_tts_client: Any | None = None,
     workers: int | None = None,
     renderer: render_assets.PlaywrightCardRenderer | None = None,
+    theme: Any | None = None,
 ) -> ShortArtifactRecord:
     """Compile, QA-verify, master, and mux a single full-bleed 9:16 YouTube Short."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    resolved_theme = _coerce_shorts_theme(theme, workspace=workspace)
+    resolved_polarity = str(resolved_theme["polarity"])
+    tokens_dict = ctl_tokens.compile_tokens_dict(resolved_theme)
+    plate_blend_mode = "multiply" if resolved_polarity == "light_paper" else "normal"
+
     scene: schemas.StoryboardScene = scene_entry["scene"]
     all_beats: list[dict[str, Any]] = list(scene_entry["beats"])
     beat_set = set(span.beat_ids)
@@ -2457,7 +2779,7 @@ def compile_single_short(
         out_vtt = out_dir / f"{base_stem}.vtt"
         write_short_vtt(karaoke_cues, out_vtt)
 
-        # Prepare plate (RGBA transparent or 64px elliptical feathered fallback) & poses
+        # Prepare plate using polarity-native compositing (multiply vs chalk_key) & poses
         plate_feathered = False
         lut_applied = False
         work_assets_dir = Path(tmp_hook_dir.name) / "short_assets"
@@ -2468,8 +2790,11 @@ def compile_single_short(
         src_plate, src_poses = _find_plate_and_poses(workspace, scene, span_beats)
         if src_plate is not None:
             prepared_plate = work_assets_dir / "hero_plate_rgba.png"
-            plate_info = feather_opaque_plate_elliptical(
-                src_plate, prepared_plate, feather_px=DEFAULT_FEATHER_PX
+            plate_info = prepare_short_plate_for_theme(
+                src_plate,
+                prepared_plate,
+                theme=resolved_theme,
+                feather_px=DEFAULT_FEATHER_PX,
             )
             plate_feathered = bool(plate_info["feathered"])
             plate_src_url = "https://ctl.local/scene/hero_plate_rgba.png"
@@ -2501,8 +2826,11 @@ def compile_single_short(
             "hook_title": span.hook_title,
             "kicker": span.kicker,
             "duration_s": total_duration_s,
-            "accent_hex": "#58C4DD",
-            "secondary_accent_hex": "#5CD0B3",
+            "theme_id": str(resolved_theme["theme_id"]),
+            "polarity": resolved_polarity,
+            "plate_blend_mode": plate_blend_mode,
+            "accent_hex": str(resolved_theme["accents"]["primary"]),
+            "secondary_accent_hex": str(resolved_theme["accents"]["secondary"]),
             "karaoke_cues": karaoke_cues,
             "plate_src": plate_src_url,
             "pose_srcs": pose_src_urls,
@@ -2524,6 +2852,9 @@ def compile_single_short(
             spec_payload,
             width_px=SHORT_WIDTH_PX,
             height_px=SHORT_HEIGHT_PX,
+            workspace_dir=workspace,
+            theme=resolved_theme,
+            tokens=tokens_dict,
         )
 
         # Run automated DOM QA gates (SHORT_SAFE_BOX & SHORT_ART_COVERAGE) + render 1080x1920 MP4
@@ -2537,7 +2868,12 @@ def compile_single_short(
 
         def _gate_c_short_qa(page: Any) -> dict[str, Any]:
             sb_rep = audit_short_safe_box(page, sample_times=sample_times)
-            art_rep = audit_short_art_coverage(page, keyframe_t_s=keyframe_t)
+            art_rep = audit_short_art_coverage(
+                page,
+                keyframe_t_s=keyframe_t,
+                polarity=resolved_polarity,
+                theme=resolved_theme,
+            )
             qa_holder["safe_box"] = sb_rep
             qa_holder["art_coverage"] = art_rep
             return {
@@ -2547,7 +2883,6 @@ def compile_single_short(
             }
 
         eff_workers = choose_short_worker_count(workers)
-        tokens_dict = ctl_tokens.load_ctl_tokens()
         render_assets.render_web_scene_sharded(
             compiled_html,
             out_mp4=raw_video_mp4,

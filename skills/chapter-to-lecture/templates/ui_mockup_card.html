@@ -10,8 +10,8 @@
     align-items: center;
     justify-content: space-between;
     padding: 13px 20px;
-    background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
+    background: var(--ctl-surface-elevated);
+    border-bottom: 1px solid var(--ctl-border);
   }
   .traffic-dots {
     display: flex;
@@ -23,13 +23,14 @@
     border-radius: 50%;
     display: inline-block;
   }
-  .dot-r { background: #FC6255; }
-  .dot-y { background: #F0AC5F; }
-  .dot-g { background: #83C167; }
+  .dot-r { background: var(--ctl-accent-negative); }
+  .dot-y { background: var(--ctl-accent-warning-fill); }
+  .dot-g { background: var(--ctl-accent-positive); }
   .app-title {
+    font-family: var(--ctl-font-display);
     font-size: 15px;
     font-weight: 700;
-    color: var(--text);
+    color: var(--ctl-text-primary);
   }
   .ui-body {
     display: grid;
@@ -37,8 +38,8 @@
     min-height: 300px;
   }
   .ui-sidebar {
-    background: rgba(22, 27, 34, 0.55);
-    border-right: 1px solid var(--border);
+    background: color-mix(in srgb, var(--ctl-surface-elevated) 60%, var(--ctl-surface));
+    border-right: 1px solid var(--ctl-border);
     padding: 14px 12px;
     display: flex;
     flex-direction: column;
@@ -50,15 +51,15 @@
     justify-content: space-between;
     gap: 8px;
     padding: 9px 12px;
-    border-radius: 8px;
+    border-radius: var(--ctl-card-radius, 2px);
     font-size: 14px;
-    color: var(--muted);
+    color: var(--ctl-text-muted);
   }
   .sidebar-item.active {
-    background: rgba(88, 196, 221, 0.14);
-    color: var(--text);
+    background: color-mix(in srgb, var(--ctl-accent-primary) 14%, transparent);
+    color: var(--ctl-text-primary);
     font-weight: 600;
-    border: 1px solid rgba(88, 196, 221, 0.35);
+    border: 1px solid color-mix(in srgb, var(--ctl-accent-primary) 42%, transparent);
   }
   .status-dot {
     width: 9px;
@@ -66,10 +67,10 @@
     border-radius: 50%;
     flex-shrink: 0;
   }
-  .status-green, .status-pass { background: var(--green); }
-  .status-red, .status-fail { background: var(--red); }
-  .status-yellow, .status-warn { background: var(--gold); }
-  .status-blue { background: var(--blue); }
+  .status-green, .status-pass { background: var(--ctl-accent-positive); }
+  .status-red, .status-fail { background: var(--ctl-accent-negative); }
+  .status-yellow, .status-warn { background: var(--ctl-accent-warning-fill); }
+  .status-blue { background: var(--ctl-accent-primary); }
 
   .ui-main {
     padding: 18px 22px;
@@ -79,18 +80,25 @@
   }
   .main-header {
     margin: 0;
+    font-family: var(--ctl-font-display);
     font-size: 19px;
     font-weight: 700;
-    color: var(--text);
+    color: var(--ctl-text-primary);
   }
   .ui-block {
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    border-radius: 8px;
+    background: var(--ctl-surface-elevated);
+    border: 1px solid var(--ctl-border);
+    border-radius: var(--ctl-card-radius, 2px);
     padding: 12px 14px;
     font-size: 14.5px;
     line-height: 1.5;
+    color: var(--ctl-text-primary);
     overflow-wrap: break-word;
+  }
+  .ui-block.is-code-block {
+    background: var(--ctl-surface-code);
+    border-color: var(--ctl-border-code);
+    color: var(--ctl-code-ink);
   }
   .kv-grid {
     display: grid;
@@ -98,12 +106,12 @@
     gap: 6px 14px;
   }
   .kv-key {
-    color: var(--muted);
+    color: var(--ctl-text-muted);
     font-weight: 600;
   }
   .kv-val {
-    color: var(--text);
-    font-family: var(--font-mono);
+    color: var(--ctl-text-primary);
+    font-family: var(--ctl-font-mono);
     font-size: 13.5px;
   }
   .ui-table {
@@ -114,14 +122,14 @@
   .ui-table th, .ui-table td {
     text-align: left;
     padding: 6px 10px;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--ctl-border-soft);
   }
-  .ui-table th { color: var(--blue); font-weight: 600; }
+  .ui-table th { color: var(--ctl-accent-primary); font-weight: 700; }
   .ui-code {
     margin: 0;
-    font-family: var(--font-mono);
+    font-family: var(--ctl-font-mono);
     font-size: 13.5px;
-    color: var(--teal);
+    color: var(--ctl-code-ink);
     white-space: pre-wrap;
   }
   .badge-row {
@@ -135,36 +143,36 @@
     justify-content: flex-end;
     gap: 10px;
     padding: 12px 20px;
-    background: var(--bg-elevated);
-    border-top: 1px solid var(--border);
+    background: var(--ctl-surface-elevated);
+    border-top: 1px solid var(--ctl-border);
   }
   .ui-btn {
     padding: 8px 16px;
-    border-radius: 8px;
+    border-radius: var(--ctl-card-radius, 2px);
     font-size: 13.5px;
     font-weight: 700;
-    border: 1px solid var(--border);
-    background: var(--bg-card);
-    color: var(--text);
+    border: 1px solid var(--ctl-border);
+    background: var(--ctl-surface);
+    color: var(--ctl-text-primary);
   }
   .ui-btn.btn-primary {
-    background: var(--blue);
-    color: var(--dark-ink);
-    border-color: var(--blue);
+    background: var(--ctl-accent-primary);
+    color: var(--ctl-text-on-accent);
+    border-color: var(--ctl-accent-primary);
   }
   .ui-btn.btn-danger {
-    background: var(--red);
-    color: var(--dark-ink);
-    border-color: var(--red);
+    background: var(--ctl-accent-negative);
+    color: var(--ctl-text-on-accent);
+    border-color: var(--ctl-accent-negative);
   }
   .ui-btn.btn-ghost {
     background: transparent;
-    color: var(--muted);
+    color: var(--ctl-text-muted);
   }
   .card-citation {
     margin-top: 0;
     padding: 8px 20px 10px;
-    background: var(--bg-card);
+    background: var(--ctl-surface);
   }
 {% endblock %}
 
@@ -194,7 +202,7 @@
         <h2 class="main-header">{{ spec.main_pane.header }}</h2>
       {% endif %}
       {% for blk in (spec.main_pane.blocks if spec.main_pane else []) %}
-        <div class="ui-block" {% if blk.anchor_id %}data-anchor="{{ blk.anchor_id }}"{% endif %}>
+        <div class="ui-block {% if blk.kind == 'code' %}is-code-block{% endif %}" {% if blk.kind == 'code' %}data-code-inset="true"{% endif %} {% if blk.anchor_id %}data-anchor="{{ blk.anchor_id }}"{% endif %}>
           {% if blk.kind == 'kv' and blk.content is mapping %}
             <div class="kv-grid">
               {% for k, v in blk.content.items() %}

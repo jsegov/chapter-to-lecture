@@ -1,44 +1,55 @@
 <!DOCTYPE html>
-<html lang="en">
+<html
+  lang="en"
+  data-theme="{{ theme.theme_id if theme is defined and theme and theme.theme_id is defined else 'warm_chalkboard' }}"
+  data-polarity="{{ theme.polarity if theme is defined and theme and theme.polarity is defined else 'dark_matte' }}"
+  data-chrome="{{ theme.sub_engines.card_chrome if theme is defined and theme and theme.sub_engines is defined and theme.sub_engines.card_chrome is defined else 'chalk_outline' }}"
+>
 <head>
 <meta charset="utf-8" />
 {% set w_px = width_px | default(1920) %}
 {% set h_px = height_px | default(1080) %}
-{% set accent = spec.accent_hex | default(spec.accent_color | default('#58C4DD')) %}
+{% set accent = spec.accent_hex | default(spec.accent_color | default('var(--ctl-accent-primary)')) %}
 {% set dur_s = spec.duration_s | default(15.0) %}
 {% set scale_x = w_px / 1920.0 %}
 {% set scale_y = h_px / 1080.0 %}
+<link rel="stylesheet" href="https://ctl.local/tokens.css" />
+{% if tokens_css is defined and tokens_css %}
+<style id="ctl-tokens-css">
+{{ tokens_css | safe }}
+</style>
+{% endif %}
 <style>
-  {% if font_uris is defined %}
-  {% if "cmunrm.ttf" in font_uris %}
-  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunrm.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
-  {% endif %}
-  {% if "cmunbx.ttf" in font_uris %}
-  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunbx.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
-  {% endif %}
-  {% if "Inter-Regular.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Regular.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
-  {% endif %}
-  {% if "Inter-Medium.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Medium.ttf"] }}') format('truetype'); font-weight: 500; font-style: normal; }
-  {% endif %}
-  {% if "Inter-SemiBold.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-SemiBold.ttf"] }}') format('truetype'); font-weight: 600; font-style: normal; }
-  {% endif %}
-  {% if "Inter-Bold.ttf" in font_uris %}
-  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Bold.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
-  {% endif %}
-  {% endif %}
+  /* Bundled offline SIL-OFL static .ttf fonts (exact 25-file bundle; zero remote requests) */
+  {% macro font_src(fname) %}{{ font_uris[fname] if font_uris is defined and fname in font_uris else ('https://ctl.local/fonts/' ~ fname) }}{% endmacro %}
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunrm.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunbx.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunti.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_src("cmunbi.ttf") }}') format('truetype'); font-weight: 700; font-style: italic; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-SemiBold.ttf") }}') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_src("SourceSerif4-Italic.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-SemiBold.ttf") }}') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_src("IBMPlexSans-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_src("IBMPlexMono-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_src("IBMPlexMono-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_src("IBMPlexMono-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-SemiBold.ttf") }}') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Black.ttf") }}') format('truetype'); font-weight: 900; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('{{ font_src("Inter-Italic.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Regular.ttf") }}') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Medium.ttf") }}') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Bold.ttf") }}') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_src("JetBrainsMonoNL-Italic.ttf") }}') format('truetype'); font-weight: 400; font-style: italic; }
 
   :root {
-    --obsidian-void: #06090F;
-    --obsidian-center: #0B111C;
-    --obsidian-edge: #030509;
-    --text-primary: #F0F6FC;
-    --text-muted: #9BA3B0;
     --accent: {{ accent }};
-    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-serif: 'CMU Serif', Georgia, serif;
   }
 
   * {
@@ -51,9 +62,9 @@
     width: {{ w_px }}px;
     height: {{ h_px }}px;
     overflow: hidden;
-    background: var(--obsidian-edge);
-    color: var(--text-primary);
-    font-family: var(--font-sans);
+    background: var(--ctl-bg-canvas);
+    color: var(--ctl-text-primary);
+    font-family: var(--ctl-font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: geometricPrecision;
   }
@@ -63,7 +74,7 @@
     width: {{ w_px }}px;
     height: {{ h_px }}px;
     overflow: hidden;
-    background: var(--obsidian-edge);
+    background: var(--ctl-bg-canvas);
   }
 
   /* Canonical 1920x1080 design stage scaled cleanly to final (1920x1080) or draft (854x480) */
@@ -77,31 +88,31 @@
     transform: scale({{ "%.6f" | format(scale_x) }}, {{ "%.6f" | format(scale_y) }});
     overflow: hidden;
     background:
-      radial-gradient(ellipse 72% 66% at 50% 48%, var(--obsidian-center) 0%, var(--obsidian-void) 58%, var(--obsidian-edge) 100%);
+      radial-gradient(ellipse 72% 64% at 44% 40%, var(--ctl-bg-center) 0%, var(--ctl-bg-canvas) 62%, var(--ctl-bg-edge) 100%);
   }
 
-  .stage-dots {
+  .stage-texture {
     position: absolute;
     inset: 0;
-    background-image: radial-gradient(rgba(165, 195, 225, 0.11) 1.2px, transparent 1.2px);
-    background-size: 48px 48px;
-    background-position: 24px 24px;
-    -webkit-mask-image: radial-gradient(ellipse 68% 58% at 52% 46%, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.0) 84%);
-    mask-image: radial-gradient(ellipse 68% 58% at 52% 46%, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.0) 84%);
     pointer-events: none;
+    background-image:
+      radial-gradient(ellipse 52% 40% at 32% 30%, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 0%, transparent 72%);
   }
 
-  .ambient-glow {
-    position: absolute;
-    left: 980px;
-    top: 260px;
-    width: 820px;
-    height: 580px;
-    border-radius: 50%;
-    background: radial-gradient(ellipse at center, var(--accent) 0%, transparent 72%);
-    opacity: 0.08;
-    filter: blur(88px);
-    pointer-events: none;
+  [data-theme="engineering_vellum"] .stage-texture {
+    background-image:
+      linear-gradient(to right, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 1px, transparent 1px),
+      linear-gradient(to right, color-mix(in srgb, var(--ctl-text-primary) 5.0%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--ctl-text-primary) 5.0%, transparent) 1px, transparent 1px);
+    background-size: 24px 24px, 24px 24px, 120px 120px, 120px 120px;
+    -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.95) 84%, rgba(0, 0, 0, 0.0) 90%);
+    mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.95) 84%, rgba(0, 0, 0, 0.0) 90%);
+  }
+
+  [data-theme="editorial_broadsheet"] .stage-texture {
+    background-image:
+      radial-gradient(ellipse 68% 54% at 20% 18%, color-mix(in srgb, var(--ctl-surface-elevated) 82%, transparent) 0%, transparent 74%);
   }
 
   /* Quiet domain-level header strictly bounded inside x: 96..820, y: 96..250 */
@@ -123,7 +134,7 @@
     display: inline-flex;
     align-items: center;
     gap: 10px;
-    font-family: var(--font-sans);
+    font-family: var(--ctl-font-sans);
     font-size: 16px;
     font-weight: 600;
     letter-spacing: 0.16em;
@@ -137,17 +148,16 @@
     height: 8px;
     border-radius: 50%;
     background: var(--accent);
-    box-shadow: 0 0 12px var(--accent);
     flex-shrink: 0;
   }
 
   .coda-title {
-    font-family: var(--font-serif);
+    font-family: var(--ctl-font-display);
     font-size: 40px;
     font-weight: 700;
     line-height: 1.16;
-    color: var(--text-primary);
-    letter-spacing: -0.01em;
+    color: var(--ctl-text-primary);
+    letter-spacing: -0.015em;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
@@ -160,7 +170,7 @@
     background: linear-gradient(90deg, var(--accent) 0%, transparent 100%);
     transform-origin: left center;
     transform: scaleX(0);
-    opacity: 0.85;
+    opacity: 0.90;
   }
 
   /* Reserved unobstructed YouTube Studio clear docks (transparent structural geometry markers) */
@@ -201,7 +211,7 @@
   .exit-curtain {
     position: absolute;
     inset: 0;
-    background: var(--obsidian-edge);
+    background: var(--ctl-bg-edge);
     opacity: 0;
     pointer-events: none;
   }
@@ -210,8 +220,7 @@
 <body>
   <div id="motion-root">
     <div id="coda-stage">
-      <div class="stage-dots"></div>
-      <div class="ambient-glow" id="ambient-glow"></div>
+      <div class="stage-texture" aria-hidden="true"></div>
 
       <header class="coda-header" id="coda-header" data-anchor="endscreen_header">
         <div class="coda-kicker">
@@ -251,10 +260,18 @@
 
   <script>
     (function () {
+      var tok = window.__ctlTokens && typeof window.__ctlTokens === 'object' ? window.__ctlTokens : null;
+      if (tok) {
+        if (tok.theme_id) document.documentElement.setAttribute('data-theme', String(tok.theme_id));
+        if (tok.polarity) document.documentElement.setAttribute('data-polarity', String(tok.polarity));
+        if (tok.sub_engines && tok.sub_engines.card_chrome) {
+          document.documentElement.setAttribute('data-chrome', String(tok.sub_engines.card_chrome));
+        }
+      }
+
       const DURATION = Math.max(10.0, Math.min(20.0, Number({{ dur_s | tojson }}) || 15.0));
       const headerEl = document.getElementById('coda-header');
       const ruleEl = document.getElementById('coda-accent-rule');
-      const glowEl = document.getElementById('ambient-glow');
       const exitCurtain = document.getElementById('exit-curtain');
 
       function clamp(x, lo, hi) {
@@ -285,11 +302,8 @@
         headerEl.style.transform = `translateY(${((1.0 - pIn) * 14.0).toFixed(2)}px)`;
         ruleEl.style.transform = `scaleX(${pRule.toFixed(4)})`;
 
-        // Subtle atmospheric breathe well below contrast ceiling
-        const breathe = 0.075 + 0.035 * Math.sin((t / DURATION) * Math.PI * 2.0);
-        glowEl.style.opacity = String((breathe * (1.0 - pExit)).toFixed(4));
-
         exitCurtain.style.opacity = String(pExit.toFixed(4));
+        return true;
       };
 
       window.__ctlSetTime(0);

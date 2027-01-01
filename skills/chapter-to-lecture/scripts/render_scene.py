@@ -3,27 +3,28 @@
 Key invariants:
   - Engine dispatch via ``_resolve_scene_engine()``:
       * ``"manim"``: Pre-flight stdlib AST gate (``lint_scene.lint_file``) -> isolated
-        ``04_scenes/<scene_id>/.manim_media/{draft_480p15,final_1080p30}/`` render.
+        ``04_scenes/<scene_id>/.manim_media/{draft_480p15,final_1080p30}/`` render with
+        ``CTL_THEME`` and ``CTL_THEME_JSON`` injected from the active V6 theme.
       * ``"web"``: Tier-B ``scene.html`` or Tier-A Jinja2 archetype -> ``.web_build/index.html``,
         static Web Gate C (``lint_web_scene.lint_web_source``), Playwright CDP render + runtime
         DOM Gate C (``run_dom_gate_c``), and Step-4 FFmpeg normalization at ``saturation=1.00``
         for exact ``bt709`` ``-c:v copy`` stream parity with Manim scenes.
-  - Single-pass Step 4 FFmpeg pipeline:
-      1. ``eq=saturation`` grade (Manim canvas; 1.00x untouched for ``WebScene``)
-      2. Opt-in ``final``-only planar-RGB (``gbrp``) soft optical bloom
-      3. ``video_overlays.json`` compositing at untouched 1.00x saturation (``final``-only),
-         including mask-free pass-through for full-bleed ``bezel=False`` / ``corner_radius_px=0``
-      4. Obsidian ``#030509`` edge dip fades + canonical ``bt709`` H.264 normalization
+  - Single-pass Step 4 FFmpeg pipeline (optical bloom permanently disabled across all V6 themes):
+      1. Theme-driven ``eq=saturation`` grade (``1.04`` chalkboard, ``1.02`` light paper;
+         ``1.00x`` untouched for ``WebScene``).
+      2. ``video_overlays.json`` compositing at untouched 1.00x saturation (``final``-only),
+         applying ``book_unifier.cube`` via ``lut3d`` (or polarity-calibrated ``lutrgb`` fallback).
+      3. Theme-native edge dip fades (``postprod.edge_dip_hex``) + canonical ``bt709`` H.264 output.
   - Programmatic ``ffprobe`` stream verification -> ``render_meta.json`` (Pydantic ``RenderMeta``).
-  - 3x3 Code2Video coordinate-grid ``qa_contact_sheet.png`` generation.
+  - Luma-adaptive 3x3 Code2Video coordinate-grid ``qa_contact_sheet.png`` generation.
   - Parallel ``ProcessPoolExecutor`` batching with atomic parent-only ``project.json`` merge.
   - RITL-DOC traceback enrichment for ``AttributeError`` / ``TypeError`` / ``NameError``.
 
 CLI usage:
     python render_scene.py --workspace <dir> --scenes all|<ids> --quality draft|final
-        [--workers 3] [--saturation 1.30] [--enable-bloom | --no-bloom]
-        [--ambient-canvas | --no-ambient-canvas] [--edge-dip-s 0.30]
-        [--edge-fade-in 0.30] [--edge-fade-out 0.30]
+        [--workers 3] [--saturation 1.04]
+        [--ambient-canvas | --no-ambient-canvas] [--edge-dip-s 0.25]
+        [--edge-fade-in 0.25] [--edge-fade-out 0.25]
         [--skip-qa-sheet] [--strict-timing] [--force] [--json]
 """
 
@@ -348,12 +349,65 @@ def probe_video_stream(mp4_path: Path) -> StreamSpec:
     )
 
 
-OBSIDIAN_EDGE_FADE_HEX = "0x030509"
-DEFAULT_EDGE_FADE_S = 0.30
-BLOOM_THRESHOLD = 185
-BLOOM_BLUR_SIGMA = 7.0
-BLOOM_BLUR_STEPS = 2
-BLOOM_OPACITY = 0.20
+DEFAULT_EDGE_FADE_HEX = "0x19231F"
+DEFAULT_EDGE_FADE_S = 0.25
+VALID_BACKDROP_MOODS: tuple[str, ...] = ("curiosity", "build", "derivation", "resolution")
+
+
+def _coerce_theme_dict(
+    theme: Any | None = None,
+    *,
+    workspace: Path | str | None = None,
+) -> dict[str, Any]:
+    """Resolve a V6 ``ThemeManifest`` dict from an explicit theme, workspace, or default."""
+    if theme is not None:
+        if isinstance(theme, str):
+            return ctl_tokens.load_theme_dict(theme, plugin_root=resolve_plugin_root())
+        if hasattr(theme, "model_dump"):
+            return dict(theme.model_dump(mode="json"))
+        if isinstance(theme, Mapping) and "postprod" in theme and "baker" in theme:
+            return dict(theme)
+    return ctl_tokens.resolve_theme_dict(workspace, plugin_root=resolve_plugin_root())
+
+
+def theme_edge_fade_hex(theme: Any | None = None, *, workspace: Path | str | None = None) -> str:
+    """Return FFmpeg ``0xRRGGBB`` edge-dip fade color for the active V6 theme."""
+    resolved = _coerce_theme_dict(theme, workspace=workspace)
+    raw = str(resolved["postprod"]["edge_dip_hex"]).strip().lstrip("#").upper()
+    return f"0x{raw}"
+
+
+def build_book_lut_fallback_lutrgb(
+    theme: Any | None = None,
+    *,
+    workspace: Path | str | None = None,
+) -> str:
+    """Build polarity-calibrated FFmpeg ``lutrgb`` fallback when ``lut3d`` is unavailable."""
+    resolved = _coerce_theme_dict(theme, workspace=workspace)
+    baker = resolved["baker"]
+    r0, g0, b0 = (int(v) for v in baker["lut_floor_rgb"])
+    r1, g1, b1 = (int(v) for v in baker["lut_ceil_rgb"])
+    return f"lutrgb=r='clip(val,{r0},{r1})':g='clip(val,{g0},{g1})':b='clip(val,{b0},{b1})'"
+
+
+def resolve_ambient_backdrop_path(
+    theme: Any | None = None,
+    mood: str = "curiosity",
+    *,
+    workspace: Path | str | None = None,
+) -> Path | None:
+    """Resolve bundled ``assets/backgrounds/{theme_id}_{mood}.png`` backdrop path."""
+    resolved = _coerce_theme_dict(theme, workspace=workspace)
+    tid = str(resolved["theme_id"])
+    mood_key = str(mood or "curiosity").strip().lower()
+    if mood_key not in VALID_BACKDROP_MOODS:
+        mood_key = "curiosity"
+    bg_dir = resolve_plugin_root() / "assets" / "backgrounds"
+    cand = bg_dir / f"{tid}_{mood_key}.png"
+    if cand.is_file():
+        return cand
+    fallback = bg_dir / f"{tid}_curiosity.png"
+    return fallback if fallback.is_file() else None
 
 
 def _ensure_rounded_rect_mask(
@@ -422,7 +476,7 @@ def _resolve_overlay_mp4_path(
 
 
 _FFMPEG_FILTER_CACHE: dict[tuple[str, str], bool] = {}
-BOOK_LUT_FALLBACK_LUTRGB = "lutrgb=r='clip(val,6,219)':g='clip(val,9,219)':b='clip(val,15,219)'"
+BOOK_LUT_FALLBACK_LUTRGB = build_book_lut_fallback_lutrgb()
 
 
 def ffmpeg_has_filter(filter_name: str, *, ffmpeg_bin: str | None = None) -> bool:
@@ -556,16 +610,21 @@ def build_step4_filtergraph(
     | None = None,
     overlay_fps: int = 30,
     book_lut_path: Path | None = None,
+    theme: Any | None = None,
+    edge_fade_hex: str | None = None,
+    lut_fallback_filter: str | None = None,
 ) -> tuple[list[Path], str]:
-    """Build the single-pass Step 4 FFmpeg ``-filter_complex`` graph in strict V4/V5 stage order.
+    """Build the single-pass Step 4 FFmpeg ``-filter_complex`` graph in strict V6 stage order.
+
+    Optical bloom is permanently disabled across all V6 matte chalkboard and archival paper
+    themes (``enable_bloom=True`` logs a warning and is forced off; never emits optical glow stages).
 
     Exact stage order (single H.264 encode — zero double-encoding):
-      1. ``eq=saturation`` on the Manim canvas (skipped when ``saturation == 1.0``).
-      2. Opt-in ``final``-only planar-RGB (``gbrp``) soft optical bloom (never YUV!).
-      3. ``video_overlays.json`` compositing at untouched ``1.00x`` saturation (``final``-only),
-         applying ``book_unifier.cube`` via ``lut3d`` (or ``lutrgb`` fallback) on overlays with
-         ``apply_book_lut=True``.
-      4. Obsidian ``#030509`` edge dip fades + canonical ``bt709`` ``yuv420p`` output.
+      1. Theme-driven ``eq=saturation`` on the Manim canvas (skipped when ``saturation == 1.0``).
+      2. ``video_overlays.json`` compositing at untouched ``1.00x`` saturation (``final``-only),
+         applying ``book_unifier.cube`` via ``lut3d`` (or polarity-calibrated ``lutrgb`` fallback)
+         on overlays with ``apply_book_lut=True``.
+      3. Theme-matched edge dip fades (``postprod.edge_dip_hex``) + canonical ``bt709`` output.
 
     Returns ``(extra_input_paths, filter_complex_str)`` where ``extra_input_paths`` are
     passed via ``-i`` starting at input index ``1`` (index ``0`` is always ``raw_mp4``).
@@ -574,8 +633,32 @@ def build_step4_filtergraph(
     fps = int(profile["fps"])
     raw_w = max(2, int(raw_spec.width))
     raw_h = max(2, int(raw_spec.height))
-    half_w = max(2, (raw_w // 2) & ~1)
-    half_h = max(2, (raw_h // 2) & ~1)
+
+    resolved_theme = (
+        _coerce_theme_dict(theme)
+        if (edge_fade_hex is None or lut_fallback_filter is None)
+        else None
+    )
+    if edge_fade_hex is not None and edge_fade_hex.strip():
+        cleaned_hex = edge_fade_hex.strip()
+        fade_color = (
+            cleaned_hex
+            if cleaned_hex.lower().startswith("0x")
+            else f"0x{cleaned_hex.lstrip('#').upper()}"
+        )
+    else:
+        fade_color = theme_edge_fade_hex(resolved_theme)
+    fallback_lutrgb = (
+        lut_fallback_filter
+        if lut_fallback_filter is not None
+        else build_book_lut_fallback_lutrgb(resolved_theme)
+    )
+
+    if enable_bloom:
+        logger.warning(
+            "Optical bloom is permanently disabled across all V6 matte chalkboard and archival "
+            "paper themes; forcing enable_bloom=False."
+        )
 
     dur = (
         float(raw_spec.duration_s)
@@ -607,22 +690,19 @@ def build_step4_filtergraph(
         fo_d = 0.0
 
     apply_sat = abs(float(saturation) - 1.0) > 1e-4
-    apply_bloom = bool(enable_bloom) and is_final
     overlays = list(resolved_overlays or []) if is_final else []
     has_overlays = bool(overlays)
     extra_inputs: list[Path] = []
 
-    # Fast pure-YUV single-pass path when neither bloom nor video overlays are active.
-    if not apply_bloom and not has_overlays:
+    # Fast pure-YUV single-pass path when no video overlays are active.
+    if not has_overlays:
         yuv_chain: list[str] = []
         if apply_sat:
             yuv_chain.append(f"eq=saturation={saturation:.2f}")
         if fi > 0.0:
-            yuv_chain.append(f"fade=t=in:st=0:d={fi:.6f}:color={OBSIDIAN_EDGE_FADE_HEX}")
+            yuv_chain.append(f"fade=t=in:st=0:d={fi:.6f}:color={fade_color}")
         if fo > 0.0:
-            yuv_chain.append(
-                f"fade=t=out:st={fo_st:.6f}:d={fo_d:.6f}:color={OBSIDIAN_EDGE_FADE_HEX}"
-            )
+            yuv_chain.append(f"fade=t=out:st={fo_st:.6f}:d={fo_d:.6f}:color={fade_color}")
         yuv_chain.append("format=yuv420p")
         yuv_chain.append(
             "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
@@ -637,118 +717,90 @@ def build_step4_filtergraph(
     else:
         cur = "0:v"
 
-    # Stage 2: Opt-in final-only planar-RGB soft optical bloom (ZERO YUV purple tint!)
-    if apply_bloom:
-        thr = BLOOM_THRESHOLD
-        parts.append(
-            f"[{cur}]scale=in_color_matrix=bt709:in_range=tv,format=gbrp,split[b_base][b_hi]"
+    # Stage 2: Composite video_overlays.json clips AFTER saturation grade (untouched 1.00x!)
+    parts.append(f"[{cur}]scale=in_color_matrix=bt709:in_range=tv,format=rgba[comp_0]")
+
+    ov_fps_f = max(1.0, float(overlay_fps))
+    lut_file = Path(book_lut_path) if book_lut_path is not None else None
+    lut_file_exists = lut_file is not None and lut_file.is_file()
+    for idx, (entry, ov_mp4, rx, ry, rw, rh, _rad, mask_png) in enumerate(overlays):
+        v_idx = 1 + len(extra_inputs)
+        extra_inputs.append(ov_mp4)
+
+        is_full_bleed = (
+            entry.corner_radius_px == 0 and rx == 0 and ry == 0 and rw == raw_w and rh == raw_h
         )
-        parts.append(
-            f"[b_hi]lutrgb="
-            f"r='if(gt(val,{thr}),val-{thr},0)':"
-            f"g='if(gt(val,{thr}),val-{thr},0)':"
-            f"b='if(gt(val,{thr}),val-{thr},0)',"
-            f"scale={half_w}:{half_h}:flags=bilinear,"
-            f"gblur=sigma={BLOOM_BLUR_SIGMA:g}:steps={BLOOM_BLUR_STEPS},"
-            f"scale={raw_w}:{raw_h}:flags=bilinear[b_glow]"
+        effective_mask_png = None if is_full_bleed else mask_png
+
+        start_s = entry.start_frame / ov_fps_f
+        end_s = entry.end_frame / ov_fps_f
+        clip_dur_s = max(0.0, end_s - start_s)
+        fade_in_s = min(entry.fade_in_frames / ov_fps_f, clip_dur_s * 0.5)
+        fade_out_s = min(entry.fade_out_frames / ov_fps_f, clip_dur_s * 0.5)
+        fade_out_st = max(start_s, end_s - fade_out_s)
+        end_excl_s = max(start_s, end_s - 0.5 * frame_dt)
+
+        use_book_lut = bool(entry.apply_book_lut) and lut_file_exists and lut_file is not None
+        scale_filter = (
+            f"scale={rw}:{rh}:force_original_aspect_ratio=increase:flags=bicubic"
+            ":in_color_matrix=bt709:in_range=tv"
+            if use_book_lut
+            else f"scale={rw}:{rh}:force_original_aspect_ratio=increase:flags=bicubic"
         )
-        parts.append(
-            f"[b_base][b_glow]blend=all_mode=screen:all_opacity={BLOOM_OPACITY:.2f}[manim_graded]"
-        )
-        cur = "manim_graded"
-
-    # Stage 3: Composite video_overlays.json clips AFTER saturation & bloom (untouched 1.00x!)
-    if has_overlays:
-        if apply_bloom:
-            parts.append(f"[{cur}]format=rgba[comp_0]")
-        else:
-            parts.append(f"[{cur}]scale=in_color_matrix=bt709:in_range=tv,format=rgba[comp_0]")
-
-        ov_fps_f = max(1.0, float(overlay_fps))
-        lut_file = Path(book_lut_path) if book_lut_path is not None else None
-        lut_file_exists = lut_file is not None and lut_file.is_file()
-        for idx, (entry, ov_mp4, rx, ry, rw, rh, _rad, mask_png) in enumerate(overlays):
-            v_idx = 1 + len(extra_inputs)
-            extra_inputs.append(ov_mp4)
-
-            is_full_bleed = (
-                entry.corner_radius_px == 0 and rx == 0 and ry == 0 and rw == raw_w and rh == raw_h
-            )
-            effective_mask_png = None if is_full_bleed else mask_png
-
-            start_s = entry.start_frame / ov_fps_f
-            end_s = entry.end_frame / ov_fps_f
-            clip_dur_s = max(0.0, end_s - start_s)
-            fade_in_s = min(entry.fade_in_frames / ov_fps_f, clip_dur_s * 0.5)
-            fade_out_s = min(entry.fade_out_frames / ov_fps_f, clip_dur_s * 0.5)
-            fade_out_st = max(start_s, end_s - fade_out_s)
-            end_excl_s = max(start_s, end_s - 0.5 * frame_dt)
-
-            use_book_lut = bool(entry.apply_book_lut) and lut_file_exists and lut_file is not None
-            scale_filter = (
-                f"scale={rw}:{rh}:force_original_aspect_ratio=increase:flags=bicubic"
-                ":in_color_matrix=bt709:in_range=tv"
-                if use_book_lut
-                else f"scale={rw}:{rh}:force_original_aspect_ratio=increase:flags=bicubic"
-            )
-            ov_chain = [
-                scale_filter,
-                f"crop={rw}:{rh}",
-                f"fps={fps}",
-            ]
-            if use_book_lut and lut_file is not None:
-                if ffmpeg_has_filter("lut3d"):
-                    escaped_cube = _escape_ffmpeg_filter_path(lut_file)
-                    ov_chain.append(f"lut3d=file='{escaped_cube}':interp=tetrahedral")
-                else:
-                    logger.warning(
-                        "FFmpeg 'lut3d' filter unavailable; falling back cleanly to lutrgb "
-                        "black-floor lift + ceiling clamp for overlay %r.",
-                        entry.asset_id,
-                    )
-                    ov_chain.append(BOOK_LUT_FALLBACK_LUTRGB)
-            if not is_full_bleed and entry.apply_saturation_grade and apply_sat:
-                ov_chain.append(f"eq=saturation={saturation:.2f}")
-            ov_chain.append(f"setpts=PTS-STARTPTS+{start_s:.6f}/TB")
-            ov_chain.append("format=rgba")
-            parts.append(f"[{v_idx}:v]{','.join(ov_chain)}[ov_rgb_{idx}]")
-
-            alpha_fades: list[str] = []
-            if fade_in_s > 0.0:
-                alpha_fades.append(f"fade=t=in:st={start_s:.6f}:d={fade_in_s:.6f}:alpha=1")
-            if fade_out_s > 0.0:
-                alpha_fades.append(f"fade=t=out:st={fade_out_st:.6f}:d={fade_out_s:.6f}:alpha=1")
-
-            if effective_mask_png is not None:
-                m_idx = 1 + len(extra_inputs)
-                extra_inputs.append(effective_mask_png)
-                parts.append(f"[{m_idx}:v]format=gray[ov_mask_{idx}]")
-                fade_tail = ("," + ",".join(alpha_fades)) if alpha_fades else ""
-                parts.append(f"[ov_rgb_{idx}][ov_mask_{idx}]alphamerge{fade_tail}[ov_a_{idx}]")
-                ov_label = f"ov_a_{idx}"
-            elif alpha_fades:
-                parts.append(f"[ov_rgb_{idx}]{','.join(alpha_fades)}[ov_a_{idx}]")
-                ov_label = f"ov_a_{idx}"
+        ov_chain = [
+            scale_filter,
+            f"crop={rw}:{rh}",
+            f"fps={fps}",
+        ]
+        if use_book_lut and lut_file is not None:
+            if ffmpeg_has_filter("lut3d"):
+                escaped_cube = _escape_ffmpeg_filter_path(lut_file)
+                ov_chain.append(f"lut3d=file='{escaped_cube}':interp=tetrahedral")
             else:
-                ov_label = f"ov_rgb_{idx}"
+                logger.warning(
+                    "FFmpeg 'lut3d' filter unavailable; falling back cleanly to polarity-calibrated "
+                    "lutrgb floor/ceiling clamp for overlay %r.",
+                    entry.asset_id,
+                )
+                ov_chain.append(fallback_lutrgb)
+        if not is_full_bleed and entry.apply_saturation_grade and apply_sat:
+            ov_chain.append(f"eq=saturation={saturation:.2f}")
+        ov_chain.append(f"setpts=PTS-STARTPTS+{start_s:.6f}/TB")
+        ov_chain.append("format=rgba")
+        parts.append(f"[{v_idx}:v]{','.join(ov_chain)}[ov_rgb_{idx}]")
 
-            ov_x, ov_y = (0, 0) if is_full_bleed else (rx, ry)
-            parts.append(
-                f"[comp_{idx}][{ov_label}]overlay={ov_x}:{ov_y}:format=rgb:eof_action=pass:"
-                f"enable='between(t,{start_s:.6f},{end_excl_s:.6f})'[comp_{idx + 1}]"
-            )
-        cur = f"comp_{len(overlays)}"
+        alpha_fades: list[str] = []
+        if fade_in_s > 0.0:
+            alpha_fades.append(f"fade=t=in:st={start_s:.6f}:d={fade_in_s:.6f}:alpha=1")
+        if fade_out_s > 0.0:
+            alpha_fades.append(f"fade=t=out:st={fade_out_st:.6f}:d={fade_out_s:.6f}:alpha=1")
 
-    # Stage 4: Obsidian #030509 edge dip fades + bt709 yuv420p conversion
-    tail_filters: list[str] = []
-    if has_overlays:
-        tail_filters.append("format=rgb24")
-    if fi > 0.0:
-        tail_filters.append(f"fade=t=in:st=0:d={fi:.6f}:color={OBSIDIAN_EDGE_FADE_HEX}")
-    if fo > 0.0:
-        tail_filters.append(
-            f"fade=t=out:st={fo_st:.6f}:d={fo_d:.6f}:color={OBSIDIAN_EDGE_FADE_HEX}"
+        if effective_mask_png is not None:
+            m_idx = 1 + len(extra_inputs)
+            extra_inputs.append(effective_mask_png)
+            parts.append(f"[{m_idx}:v]format=gray[ov_mask_{idx}]")
+            fade_tail = ("," + ",".join(alpha_fades)) if alpha_fades else ""
+            parts.append(f"[ov_rgb_{idx}][ov_mask_{idx}]alphamerge{fade_tail}[ov_a_{idx}]")
+            ov_label = f"ov_a_{idx}"
+        elif alpha_fades:
+            parts.append(f"[ov_rgb_{idx}]{','.join(alpha_fades)}[ov_a_{idx}]")
+            ov_label = f"ov_a_{idx}"
+        else:
+            ov_label = f"ov_rgb_{idx}"
+
+        ov_x, ov_y = (0, 0) if is_full_bleed else (rx, ry)
+        parts.append(
+            f"[comp_{idx}][{ov_label}]overlay={ov_x}:{ov_y}:format=rgb:eof_action=pass:"
+            f"enable='between(t,{start_s:.6f},{end_excl_s:.6f})'[comp_{idx + 1}]"
         )
+    cur = f"comp_{len(overlays)}"
+
+    # Stage 3: Theme-native edge dip fades + bt709 yuv420p conversion
+    tail_filters: list[str] = ["format=rgb24"]
+    if fi > 0.0:
+        tail_filters.append(f"fade=t=in:st=0:d={fi:.6f}:color={fade_color}")
+    if fo > 0.0:
+        tail_filters.append(f"fade=t=out:st={fo_st:.6f}:d={fo_d:.6f}:color={fade_color}")
     tail_filters.append("scale=out_color_matrix=bt709:out_range=tv")
     tail_filters.append("format=yuv420p")
     tail_filters.append("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv")
@@ -770,11 +822,13 @@ def _normalize_video_with_ffmpeg(
     workspace: Path | None = None,
     mask_cache_dir: Path | None = None,
     book_lut_path: Path | None = None,
+    theme: Any | None = None,
 ) -> StreamSpec:
-    """Single-pass Step 4 FFmpeg color-grade, optional bloom, overlay composite & H.264 encode."""
+    """Single-pass Step 4 FFmpeg theme-calibrated grade, overlay composite & H.264 encode."""
     ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
     raw_spec = probe_video_stream(raw_mp4)
     is_final = str(profile.get("tier_name", "")) == "final_1080p30"
+    resolved_theme = _coerce_theme_dict(theme, workspace=workspace)
 
     resolved_overlays: list[
         tuple[VideoOverlaySpec, Path, int, int, int, int, int, Path | None]
@@ -842,6 +896,7 @@ def _normalize_video_with_ffmpeg(
             resolved_overlays=resolved_overlays,
             overlay_fps=video_overlays.fps if video_overlays is not None else int(profile["fps"]),
             book_lut_path=effective_book_lut,
+            theme=resolved_theme,
         )
 
         tmp_mp4 = out_mp4.with_name(f"{out_mp4.stem}.tmp.{os.getpid()}.mp4")
@@ -922,17 +977,23 @@ def _call_normalize_video_with_ffmpeg(
     workspace: Path,
     mask_cache_dir: Path,
     book_lut_path: Path | None = None,
+    theme: Any | None = None,
 ) -> StreamSpec:
     """Dispatch to ``_normalize_video_with_ffmpeg`` preserving legacy monkeypatch compatibility."""
     fn = _normalize_video_with_ffmpeg
+    if enable_bloom:
+        logger.warning(
+            "Optical bloom is permanently disabled across all V6 themes; passing enable_bloom=False."
+        )
     v4_kwargs: dict[str, Any] = {
-        "enable_bloom": enable_bloom,
+        "enable_bloom": False,
         "edge_fade_in_s": edge_fade_in_s,
         "edge_fade_out_s": edge_fade_out_s,
         "video_overlays": video_overlays,
         "workspace": workspace,
         "mask_cache_dir": mask_cache_dir,
         "book_lut_path": book_lut_path,
+        "theme": theme,
     }
     try:
         params = inspect.signature(fn).parameters
@@ -989,7 +1050,7 @@ def extract_keyframes(
             with Image.open(io.BytesIO(res.stdout)) as im:
                 frames.append(im.convert("RGB"))
         else:
-            frames.append(Image.new("RGB", (640, 360), (13, 17, 23)))
+            frames.append(Image.new("RGB", (640, 360), (25, 35, 31)))
     return frames
 
 
@@ -1011,6 +1072,13 @@ def _manim_to_tile_px(mx: float, my: float, tile_w: int, tile_h: int) -> tuple[i
     return round(u * tile_w), round(v * tile_h)
 
 
+def _frame_mean_luma_255(img: Image.Image) -> float:
+    import numpy as np
+
+    arr = np.asarray(img.convert("RGB"), dtype=np.float32)
+    return float(np.mean(0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]))
+
+
 def _annotate_tile(
     frame: Image.Image,
     *,
@@ -1023,6 +1091,33 @@ def _annotate_tile(
     tile_h: int = 360,
 ) -> Image.Image:
     base = frame.resize((tile_w, tile_h), Image.Resampling.BICUBIC).convert("RGBA")
+    is_light_frame = _frame_mean_luma_255(base) > 140.0
+
+    if is_light_frame:
+        grid_color = (27, 25, 23, 52)
+        tick_color = (45, 42, 38, 195)
+        safe_color = (30, 77, 123, 210)
+        cap_fill = (181, 54, 38, 34)
+        cap_hatch = (181, 54, 38, 88)
+        cap_label = (155, 38, 26, 230)
+        hdr_bg = (243, 239, 230, 232)
+        hdr_fg = (27, 25, 23, 255)
+        ok_color = (27, 107, 74, 255)
+        err_color = (172, 43, 33, 255)
+        border_color = (199, 191, 176, 255)
+    else:
+        grid_color = (242, 237, 226, 46)
+        tick_color = (188, 194, 183, 175)
+        safe_color = (147, 210, 236, 195)
+        cap_fill = (250, 169, 155, 36)
+        cap_hatch = (250, 169, 155, 82)
+        cap_label = (250, 169, 155, 230)
+        hdr_bg = (20, 28, 25, 225)
+        hdr_fg = (242, 237, 226, 255)
+        ok_color = (141, 212, 160, 255)
+        err_color = (250, 169, 155, 255)
+        border_color = (70, 92, 82, 255)
+
     overlay = Image.new("RGBA", (tile_w, tile_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     font_small = _load_pil_font(10)
@@ -1032,49 +1127,46 @@ def _annotate_tile(
     # Coordinate ruler grid every 2.0 Manim units
     for gx in (-6, -4, -2, 0, 2, 4, 6):
         px, _ = _manim_to_tile_px(gx, 0.0, tile_w, tile_h)
-        draw.line([(px, hdr_h), (px, tile_h)], fill=(255, 255, 255, 42), width=1)
+        draw.line([(px, hdr_h), (px, tile_h)], fill=grid_color, width=1)
         draw.text(
             (px + 2, tile_h - 13),
             f"{gx:+d}" if gx else "0",
-            fill=(200, 200, 200, 150),
+            fill=tick_color,
             font=font_small,
         )
     for gy in (-2, 0, 2):
         _, py = _manim_to_tile_px(0.0, gy, tile_w, tile_h)
-        draw.line([(0, py), (tile_w, py)], fill=(255, 255, 255, 42), width=1)
-        draw.text(
-            (3, py + 2), f"{gy:+d}" if gy else "0", fill=(200, 200, 200, 150), font=font_small
-        )
+        draw.line([(0, py), (tile_w, py)], fill=grid_color, width=1)
+        draw.text((3, py + 2), f"{gy:+d}" if gy else "0", fill=tick_color, font=font_small)
 
-    # Dashed cyan SAFE_FRAME boundary
+    # Dashed SAFE_FRAME boundary (luma-adaptive Prussian cobalt vs chalk sky blue)
     sx0, sy0 = _manim_to_tile_px(SAFE_X_MIN, SAFE_Y_MAX, tile_w, tile_h)
     sx1, sy1 = _manim_to_tile_px(SAFE_X_MAX, SAFE_Y_MIN, tile_w, tile_h)
-    cyan = (88, 196, 221, 180)
     dash = 8
     for x in range(sx0, sx1, dash * 2):
-        draw.line([(x, sy0), (min(x + dash, sx1), sy0)], fill=cyan, width=1)
-        draw.line([(x, sy1), (min(x + dash, sx1), sy1)], fill=cyan, width=1)
+        draw.line([(x, sy0), (min(x + dash, sx1), sy0)], fill=safe_color, width=1)
+        draw.line([(x, sy1), (min(x + dash, sx1), sy1)], fill=safe_color, width=1)
     for y in range(sy0, sy1, dash * 2):
-        draw.line([(sx0, y), (sx0, min(y + dash, sy1))], fill=cyan, width=1)
-        draw.line([(sx1, y), (sx1, min(y + dash, sy1))], fill=cyan, width=1)
+        draw.line([(sx0, y), (sx0, min(y + dash, sy1))], fill=safe_color, width=1)
+        draw.line([(sx1, y), (sx1, min(y + dash, sy1))], fill=safe_color, width=1)
 
-    # Faint red hatched BOTTOM_CAPTION_SAFE strip
+    # Hatched BOTTOM_CAPTION_SAFE strip
     _, cap_y0 = _manim_to_tile_px(0.0, CAPTION_Y_MAX, tile_w, tile_h)
-    draw.rectangle([(0, cap_y0), (tile_w, tile_h)], fill=(252, 98, 85, 40))
+    draw.rectangle([(0, cap_y0), (tile_w, tile_h)], fill=cap_fill)
     for hx in range(-tile_h, tile_w, 16):
-        draw.line([(hx, tile_h), (hx + (tile_h - cap_y0), cap_y0)], fill=(252, 98, 85, 75), width=1)
-    draw.text((tile_w - 96, cap_y0 + 4), "CAPTION SAFE", fill=(252, 98, 85, 220), font=font_small)
+        draw.line([(hx, tile_h), (hx + (tile_h - cap_y0), cap_y0)], fill=cap_hatch, width=1)
+    draw.text((tile_w - 96, cap_y0 + 4), "CAPTION SAFE", fill=cap_label, font=font_small)
 
     # Top header status bar (18px, above TOP_HEADER)
-    draw.rectangle([(0, 0), (tile_w, hdr_h)], fill=(0, 0, 0, 215))
-    status_color = (131, 193, 103, 255) if geo_ok else (252, 98, 85, 255)
+    draw.rectangle([(0, 0), (tile_w, hdr_h)], fill=hdr_bg)
+    status_color = ok_color if geo_ok else err_color
     left_txt = f"[#{tile_index}] {beat_id} | t={timestamp_s:.2f}s | "
-    draw.text((6, 2), left_txt, fill=(240, 246, 252, 255), font=font_hdr)
+    draw.text((6, 2), left_txt, fill=hdr_fg, font=font_hdr)
     bbox = draw.textbbox((6, 2), left_txt, font=font_hdr)
     draw.text((bbox[2], 2), geo_status, fill=status_color, font=font_hdr)
 
     # Crisp tile border
-    draw.rectangle([(0, 0), (tile_w - 1, tile_h - 1)], outline=(48, 54, 61, 255), width=1)
+    draw.rectangle([(0, 0), (tile_w - 1, tile_h - 1)], outline=border_color, width=1)
     return Image.alpha_composite(base, overlay).convert("RGB")
 
 
@@ -1088,7 +1180,7 @@ def generate_contact_sheets(
     audio_manifest: dict[str, Any] | None,
     workspace: Path,
 ) -> list[str]:
-    """Generate 1920x1080 3x3 visual anchor-grid contact sheet(s)."""
+    """Generate luma-adaptive 1920x1080 3x3 visual anchor-grid contact sheet(s)."""
     samples: list[tuple[str, float]] = []
     beat_ts = geometry_report.get("beat_timestamps_s") or []
     if beat_ts:
@@ -1134,7 +1226,9 @@ def generate_contact_sheets(
     for page_idx in range(0, len(samples), 9):
         chunk_samples = samples[page_idx : page_idx + 9]
         chunk_frames = frames[page_idx : page_idx + 9]
-        sheet = Image.new("RGB", (sheet_w, sheet_h), (8, 11, 16))
+        is_light_sheet = bool(chunk_frames) and (_frame_mean_luma_255(chunk_frames[0]) > 140.0)
+        sheet_gutter = (232, 226, 213) if is_light_sheet else (20, 28, 25)
+        sheet = Image.new("RGB", (sheet_w, sheet_h), sheet_gutter)
         for local_idx, ((bid, ts), frame) in enumerate(
             zip(chunk_samples, chunk_frames, strict=True)
         ):
@@ -1286,13 +1380,19 @@ _scene_assets_need_rebuild = _scene_needs_asset_build
 
 
 def _resolve_project_render_defaults(workspace: Path) -> dict[str, Any]:
-    """Read render defaults from ``project.json`` with V4/V5-compatible fallbacks."""
+    """Read render defaults from active V6 theme and ``project.json`` (bloom permanently off)."""
+    theme = ctl_tokens.resolve_theme_dict(workspace, plugin_root=resolve_plugin_root())
+    postprod = theme["postprod"]
+    theme_sat = float(postprod["saturation_boost"])
+    theme_fade_s = float(postprod["scene_edge_fade_s"])
     defaults: dict[str, Any] = {
+        "theme_id": str(theme["theme_id"]),
+        "theme": theme,
         "math_engine": os.environ.get("CTL_MATH_ENGINE", "typst"),
-        "saturation_boost": 1.30,
+        "saturation_boost": theme_sat,
         "enable_ambient_canvas": True,
         "enable_bloom": False,
-        "scene_edge_fade_s": DEFAULT_EDGE_FADE_S,
+        "scene_edge_fade_s": theme_fade_s,
         "web_scene_workers": 4,
         "enable_web_gate_c": True,
     }
@@ -1301,9 +1401,17 @@ def _resolve_project_render_defaults(workspace: Path) -> dict[str, Any]:
         with contextlib.suppress(OSError, ValueError):
             cfg = load_project_manifest(project_json).config
             defaults["math_engine"] = str(cfg.math_engine)
-            defaults["saturation_boost"] = float(cfg.saturation_boost)
+            cfg_sat = float(cfg.saturation_boost)
+            # ProjectConfig defaults saturation_boost to 1.00 (defer to active V6 theme)
+            if abs(cfg_sat - 1.0) > 1e-6:
+                defaults["saturation_boost"] = cfg_sat
             defaults["enable_ambient_canvas"] = bool(cfg.enable_ambient_canvas)
-            defaults["enable_bloom"] = bool(cfg.enable_bloom)
+            if cfg.enable_bloom:
+                logger.warning(
+                    "project.json requests enable_bloom=True, but optical bloom is permanently "
+                    "disabled across all V6 themes; forcing enable_bloom=False."
+                )
+            defaults["enable_bloom"] = False
             defaults["scene_edge_fade_s"] = float(cfg.scene_edge_fade_s)
             defaults["web_scene_workers"] = int(cfg.web_scene_workers)
             defaults["enable_web_gate_c"] = bool(cfg.enable_web_gate_c)
@@ -1728,6 +1836,14 @@ def _render_web_scene_single(
             "error": f"Failed to resolve WebScene data payload: {exc}",
         }
 
+    plugin_root = resolve_plugin_root()
+    resolved_theme = ctl_tokens.resolve_theme_dict(workspace, plugin_root=plugin_root)
+    tokens_dict = ctl_tokens.compile_tokens_dict(resolved_theme)
+    tokens_hash = ctl_tokens.tokens_sha256(
+        theme_id=str(resolved_theme["theme_id"]), plugin_root=plugin_root
+    )
+    resolved_theme_sha = ctl_tokens.theme_sha256(resolved_theme)
+
     # Source resolution: Tier-B `scene.html` OR Tier-A compiled into `.web_build/index.html`
     if scene_html.is_file():
         source_html_path = scene_html
@@ -1756,6 +1872,8 @@ def _render_web_scene_single(
                 width_px=width_px,
                 height_px=height_px,
                 workspace_dir=workspace,
+                theme=resolved_theme,
+                tokens=tokens_dict,
             )
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             return {
@@ -1799,11 +1917,7 @@ def _render_web_scene_single(
         }
 
     # Step 2: Scene-level SHA-256 N4 Cache Check (zero API / zero browser boot on hit)
-    plugin_root = resolve_plugin_root()
-    tokens_path = ctl_tokens.resolve_tokens_path(plugin_root)
     vendor_dir = ctl_tokens.resolve_vendor_dir(plugin_root)
-    tokens_dict = ctl_tokens.load_ctl_tokens(tokens_path)
-    tokens_hash = ctl_tokens.tokens_sha256(tokens_path)
     web_kit_hash = ctl_tokens.web_kit_sha256(vendor_dir)
     vendor_hash = ctl_tokens.vendor_sha256(vendor_dir)
     code_hash = file_sha256(source_html_path)
@@ -1822,12 +1936,13 @@ def _render_web_scene_single(
         math_engine="web",
         saturation_boost=web_saturation,
         quality=tier_name,  # type: ignore[arg-type]
-        enable_bloom=effective_bloom,
+        enable_bloom=False,
         scene_edge_fade_s=(resolved_fade_in, resolved_fade_out),
         scene_engine="web",
         web_kit_sha256=web_kit_hash,
         tokens_sha256=tokens_hash,
         data_payload_sha256=data_payload_hash,
+        theme_sha256=resolved_theme_sha,
     )
 
     out_mp4 = scene_dir / str(profile["mp4_name"])
@@ -1984,12 +2099,13 @@ def _render_web_scene_single(
             out_mp4,
             profile=profile,
             saturation=web_saturation,
-            enable_bloom=effective_bloom,
+            enable_bloom=False,
             edge_fade_in_s=resolved_fade_in,
             edge_fade_out_s=resolved_fade_out,
             video_overlays=None,
             workspace=workspace,
             mask_cache_dir=web_tier_dir / "_overlay_masks",
+            theme=resolved_theme,
         )
         raw_mp4.unlink(missing_ok=True)
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
@@ -2100,6 +2216,9 @@ def render_single_scene(
         }
 
     defaults = _resolve_project_render_defaults(workspace)
+    resolved_theme = defaults["theme"]
+    resolved_theme_id = str(resolved_theme["theme_id"])
+    resolved_theme_sha = ctl_tokens.theme_sha256(resolved_theme)
     resolved_math_engine = math_engine if math_engine is not None else defaults["math_engine"]
     resolved_sat = float(saturation) if saturation is not None else defaults["saturation_boost"]
     resolved_ambient = (
@@ -2107,8 +2226,13 @@ def render_single_scene(
         if enable_ambient_canvas is not None
         else defaults["enable_ambient_canvas"]
     )
-    resolved_bloom = bool(enable_bloom) if enable_bloom is not None else defaults["enable_bloom"]
-    effective_bloom = resolved_bloom and (quality == "final")
+    if enable_bloom:
+        logger.warning(
+            "Optical bloom is permanently disabled across all V6 matte chalkboard and archival "
+            "paper themes; forcing enable_bloom=False for scene %r.",
+            scene_id,
+        )
+    effective_bloom = False
     resolved_fade_in = (
         float(edge_fade_in_s) if edge_fade_in_s is not None else defaults["scene_edge_fade_s"]
     )
@@ -2151,7 +2275,7 @@ def render_single_scene(
             audio_manifest_path=audio_manifest_path,
             skip_qa_sheet=skip_qa_sheet,
             force=force,
-            effective_bloom=effective_bloom,
+            effective_bloom=False,
             resolved_fade_in=resolved_fade_in,
             resolved_fade_out=resolved_fade_out,
             web_scene_workers=resolved_web_workers,
@@ -2216,6 +2340,7 @@ def render_single_scene(
             video_overlays_sha256=overlays_sha,
             experiment_refs_sha256=exp_refs_sha,
             book_lut_sha256=book_lut_sha,
+            theme_sha256=resolved_theme_sha,
         )
 
     render_input_hash = _compute_n4_hash(pre_overlays_sha, pre_exp_refs_sha, pre_book_lut_sha)
@@ -2258,6 +2383,10 @@ def render_single_scene(
     media_dir = scene_dir / ".manim_media" / tier_name
     media_dir.mkdir(parents=True, exist_ok=True)
 
+    plugin_root = resolve_plugin_root()
+    theme_json_path = ctl_tokens.resolve_themes_dir(plugin_root) / f"{resolved_theme_id}.json"
+    backdrop_path = resolve_ambient_backdrop_path(resolved_theme, resolved_mood)
+
     env = os.environ.copy()
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = (
@@ -2265,11 +2394,16 @@ def render_single_scene(
     )
     env["CTL_AUDIO_MANIFEST"] = str(audio_manifest_path)
     env["CTL_SCENE_DIR"] = str(scene_dir)
-    env["CTL_PLUGIN_ROOT"] = str(resolve_plugin_root())
+    env["CTL_PLUGIN_ROOT"] = str(plugin_root)
     env["CTL_MATH_ENGINE"] = resolved_math_engine
     env["CTL_AMBIENT_CANVAS"] = "1" if resolved_ambient else "0"
     env["CTL_SCENE_MOOD"] = resolved_mood
     env["CTL_RENDER_QUALITY"] = quality
+    env["CTL_THEME"] = resolved_theme_id
+    if theme_json_path.is_file():
+        env["CTL_THEME_JSON"] = str(theme_json_path)
+    if resolved_ambient and backdrop_path is not None:
+        env["CTL_AMBIENT_BACKDROP"] = str(backdrop_path)
 
     manim_cmd = [
         sys.executable,
@@ -2341,7 +2475,7 @@ def render_single_scene(
             payload["docstring_hint"] = hint
         return payload
 
-    # Step 4: Single-pass FFmpeg color grade, optional bloom, overlays & canonical H.264 encode
+    # Step 4: Single-pass FFmpeg theme color grade, overlays & canonical H.264 encode
     post_book_lut_path: Path | None = None
     try:
         video_overlays_manifest: VideoOverlayManifest | None = None
@@ -2361,13 +2495,14 @@ def render_single_scene(
             out_mp4,
             profile=profile,
             saturation=resolved_sat,
-            enable_bloom=effective_bloom,
+            enable_bloom=False,
             edge_fade_in_s=resolved_fade_in,
             edge_fade_out_s=resolved_fade_out,
             video_overlays=video_overlays_manifest,
             workspace=workspace,
             mask_cache_dir=media_dir / "_overlay_masks",
             book_lut_path=post_book_lut_path,
+            theme=resolved_theme,
         )
         raw_mp4.unlink(missing_ok=True)
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
@@ -2584,7 +2719,12 @@ def render_scenes_batch(
         if enable_ambient_canvas is not None
         else defaults["enable_ambient_canvas"]
     )
-    resolved_bloom = bool(enable_bloom) if enable_bloom is not None else defaults["enable_bloom"]
+    if enable_bloom:
+        logger.warning(
+            "Optical bloom is permanently disabled across all V6 matte chalkboard and archival "
+            "paper themes; forcing enable_bloom=False."
+        )
+    resolved_bloom = False
     resolved_fade_in = (
         float(edge_fade_in_s) if edge_fade_in_s is not None else defaults["scene_edge_fade_s"]
     )
@@ -2691,8 +2831,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="render_scene.py",
         description=(
-            "Render ManimCE v0.22.1 lecture scenes with isolated caches, single-pass "
-            "V4 Step 4 FFmpeg post-production, and 3x3 QA sheets."
+            "Render ManimCE v0.22.1 & Playwright WebScene lecture scenes with isolated caches, "
+            "single-pass V6 theme-calibrated Step 4 FFmpeg post-production, and luma-adaptive 3x3 QA sheets."
         ),
     )
     parser.add_argument(
@@ -2719,7 +2859,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--saturation",
         type=float,
         default=None,
-        help="FFmpeg eq=saturation multiplier (default: project.config.saturation_boost / 1.30).",
+        help=(
+            "FFmpeg eq=saturation multiplier (default: active theme postprod.saturation_boost — "
+            "1.04 warm_chalkboard, 1.02 light paper)."
+        ),
     )
 
     bloom_grp = parser.add_mutually_exclusive_group()
@@ -2729,13 +2872,13 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="enable_bloom",
         default=None,
-        help="Enable opt-in final-only planar-RGB soft optical bloom.",
+        help="Deprecated no-op: optical bloom is permanently disabled across all V6 themes.",
     )
     bloom_grp.add_argument(
         "--no-bloom",
         action="store_false",
         dest="enable_bloom",
-        help="Disable planar-RGB optical bloom (overrides project.config.enable_bloom).",
+        help="Keep optical bloom disabled (always off in V6).",
     )
 
     ambient_grp = parser.add_mutually_exclusive_group()
@@ -2745,13 +2888,13 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="enable_ambient_canvas",
         default=None,
-        help="Enable obsidian ambient canvas backdrop (default: project.config.enable_ambient_canvas).",
+        help="Enable themed ambient canvas backdrop (default: project.config.enable_ambient_canvas).",
     )
     ambient_grp.add_argument(
         "--no-ambient-canvas",
         action="store_false",
         dest="enable_ambient_canvas",
-        help="Disable obsidian ambient canvas backdrop (fallback to #000000).",
+        help="Disable themed ambient canvas backdrop (fallback to solid theme canvas_bg).",
     )
 
     parser.add_argument(
@@ -2759,21 +2902,21 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help=(
-            "Symmetric #030509 edge dip fade-in/out duration in seconds "
-            "(default: project.config.scene_edge_fade_s / 0.30; 0 disables)."
+            "Symmetric theme-matched edge dip fade-in/out duration in seconds "
+            "(default: theme postprod.scene_edge_fade_s / 0.25; 0 disables)."
         ),
     )
     parser.add_argument(
         "--edge-fade-in",
         type=float,
         default=None,
-        help="Override #030509 edge fade-in duration in seconds.",
+        help="Override theme-matched edge fade-in duration in seconds.",
     )
     parser.add_argument(
         "--edge-fade-out",
         type=float,
         default=None,
-        help="Override #030509 edge fade-out duration in seconds.",
+        help="Override theme-matched edge fade-out duration in seconds.",
     )
     parser.add_argument(
         "--skip-qa-sheet",

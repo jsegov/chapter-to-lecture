@@ -1,24 +1,47 @@
 <!DOCTYPE html>
-<html lang="en">
+<html
+  lang="en"
+  data-theme="{{ theme.theme_id if theme is defined and theme and theme.theme_id is defined else 'warm_chalkboard' }}"
+  data-polarity="{{ theme.polarity if theme is defined and theme and theme.polarity is defined else 'dark_matte' }}"
+  data-chrome="{{ theme.sub_engines.card_chrome if theme is defined and theme and theme.sub_engines is defined and theme.sub_engines.card_chrome is defined else 'chalk_outline' }}"
+>
 <head>
 <meta charset="utf-8" />
 {% set w_px = width_px | default(1920) %}
 {% set h_px = height_px | default(1080) %}
 {% set is_portrait = (h_px > w_px) %}
-{% set accent = spec.accent_hex | default(spec.accent_color | default('#58C4DD')) %}
+{% set accent = spec.accent_hex | default(spec.accent_color | default('var(--ctl-accent-primary)')) %}
 {% set dur_s = spec.duration_s | default(4.0) %}
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="stylesheet" href="https://ctl.local/tokens.css" />
+{% if tokens_css is defined and tokens_css %}
+<style id="ctl-tokens-css">
+{{ tokens_css | safe }}
+</style>
+{% endif %}
 {% block vendor_styles %}{% endblock %}
 <style>
+  /* Bundled offline SIL-OFL static .ttf fonts (exact 25-file bundle; zero remote requests) */
   @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunrm.ttf') format('truetype'); font-weight: 400; font-style: normal; }
   @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunbx.ttf') format('truetype'); font-weight: 700; font-style: normal; }
   @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunti.ttf') format('truetype'); font-weight: 400; font-style: italic; }
   @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunbi.ttf') format('truetype'); font-weight: 700; font-style: italic; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('https://ctl.local/fonts/IBMPlexMono-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('https://ctl.local/fonts/IBMPlexMono-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('https://ctl.local/fonts/IBMPlexMono-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
   @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
   @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
   @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
   @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Black.ttf') format('truetype'); font-weight: 900; font-style: normal; }
   @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
   @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
   @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
@@ -44,9 +67,9 @@
     width: var(--ctl-vp-w);
     height: var(--ctl-vp-h);
     overflow: hidden;
-    background: var(--ctl-bg-void, #06090F);
-    color: var(--ctl-text-primary, #F0F6FC);
-    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    background: var(--ctl-bg-canvas);
+    color: var(--ctl-text-primary);
+    font-family: var(--ctl-font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: geometricPrecision;
   }
@@ -56,7 +79,7 @@
     width: var(--ctl-vp-w);
     height: var(--ctl-vp-h);
     overflow: hidden;
-    background: var(--ctl-bg-void, #06090F);
+    background: var(--ctl-bg-canvas);
   }
 
   .ctl-stage {
@@ -69,19 +92,46 @@
     transform: scale(var(--ctl-scale));
     overflow: hidden;
     background:
-      radial-gradient(ellipse 68% 62% at 50% 44%, var(--ctl-bg-center, #0B111C) 0%, var(--ctl-bg-void, #06090F) 58%, var(--ctl-bg-edge, #030509) 100%);
+      radial-gradient(ellipse 68% 60% at 44% 38%, var(--ctl-bg-center) 0%, var(--ctl-bg-canvas) 62%, var(--ctl-bg-edge) 100%);
   }
 
-  .ctl-dot-grid {
+  /* Theme-dispatched tactile stage texture (matte slate patina / 5mm vellum grid / cotton rag) */
+  .ctl-dot-grid,
+  .ctl-stage-texture {
     position: absolute;
     inset: 0;
-    background-image: radial-gradient(rgba(221, 221, 221, 0.035) 1.5px, transparent 1.5px);
-    background-size: 48px 48px;
-    background-position: 24px 24px;
-    -webkit-mask-image: radial-gradient(ellipse 72% 64% at 50% 46%, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.0) 86%);
-    mask-image: radial-gradient(ellipse 72% 64% at 50% 46%, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.0) 86%);
     pointer-events: none;
     z-index: 1;
+    background-image:
+      radial-gradient(ellipse 52% 40% at 32% 28%, color-mix(in srgb, var(--ctl-text-primary) 3.5%, transparent) 0%, transparent 72%),
+      radial-gradient(ellipse 46% 36% at 72% 62%, color-mix(in srgb, var(--ctl-text-primary) 2.5%, transparent) 0%, transparent 74%);
+  }
+
+  [data-theme="engineering_vellum"] .ctl-dot-grid,
+  [data-theme="engineering_vellum"] .ctl-stage-texture {
+    background-image:
+      linear-gradient(to right, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--ctl-text-primary) 3.2%, transparent) 1px, transparent 1px),
+      linear-gradient(to right, color-mix(in srgb, var(--ctl-text-primary) 5.2%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--ctl-text-primary) 5.2%, transparent) 1px, transparent 1px);
+    background-size: 24px 24px, 24px 24px, 120px 120px, 120px 120px;
+    -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.96) 83%, rgba(0, 0, 0, 0.0) 90%);
+    mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.96) 83%, rgba(0, 0, 0, 0.0) 90%);
+  }
+
+  [data-theme="editorial_broadsheet"] .ctl-dot-grid,
+  [data-theme="editorial_broadsheet"] .ctl-stage-texture {
+    background-image:
+      radial-gradient(ellipse 66% 52% at 22% 16%, color-mix(in srgb, var(--ctl-surface-elevated) 80%, transparent) 0%, transparent 74%),
+      linear-gradient(180deg, color-mix(in srgb, var(--ctl-border-soft) 32%, transparent) 0%, transparent 18%);
+  }
+
+  [data-polarity="light_paper"] .ctl-plate-art {
+    mix-blend-mode: multiply;
+  }
+
+  [data-polarity="dark_matte"] .ctl-plate-art {
+    mix-blend-mode: normal;
   }
 
   .ctl-safe-layer {
@@ -109,7 +159,7 @@
     gap: 24px;
     min-height: 76px;
     padding-bottom: 16px;
-    border-bottom: 1px solid rgba(48, 54, 61, 0.85);
+    border-bottom: 1.5px solid var(--ctl-border);
     flex-shrink: 0;
   }
 
@@ -124,7 +174,7 @@
     display: inline-flex;
     align-items: center;
     gap: 10px;
-    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-family: var(--ctl-font-sans);
     font-size: 20px;
     font-weight: 600;
     letter-spacing: 0.14em;
@@ -133,31 +183,39 @@
   }
 
   .ctl-title {
-    font-family: var(--ctl-font-serif, 'CMU Serif', serif);
+    font-family: var(--ctl-font-display);
     font-size: 42px;
     font-weight: 700;
     line-height: 1.12;
-    color: var(--ctl-text-primary, #F0F6FC);
+    letter-spacing: -0.015em;
+    color: var(--ctl-text-primary);
   }
 
   .ctl-body {
-    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-family: var(--ctl-font-sans);
     font-size: 24px;
     line-height: 1.42;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
   }
 
   .ctl-mono {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 18px;
     line-height: 1.45;
   }
 
   .ctl-panel {
-    background: linear-gradient(180deg, var(--ctl-card-bg-top, #131924) 0%, var(--ctl-card-bg-bottom, #0B0F17) 100%);
-    border: 1.5px solid var(--ctl-card-border, #30363D);
-    border-radius: 16px;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    background: var(--ctl-surface);
+    border: 1.5px solid var(--ctl-border);
+    border-radius: var(--ctl-card-radius, 2px);
+  }
+
+  [data-polarity="light_paper"] .ctl-panel {
+    background: var(--ctl-surface-elevated);
+  }
+
+  [data-chrome="editorial_paper"] .ctl-panel {
+    border-top: 2px solid var(--ctl-border);
   }
 
   .ctl-pill {
@@ -165,13 +223,31 @@
     align-items: center;
     gap: 8px;
     padding: 8px 18px;
-    border-radius: 999px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    border-radius: var(--ctl-card-radius, 2px);
+    font-family: var(--ctl-font-mono);
     font-size: 18px;
     font-weight: 700;
     letter-spacing: 0.06em;
     text-transform: uppercase;
     white-space: nowrap;
+  }
+
+  .ctl-pill-primary {
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-primary);
+    border: 1.5px solid var(--ctl-accent-primary);
+  }
+
+  .ctl-pill-secondary {
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-secondary);
+    border: 1.5px solid var(--ctl-accent-secondary);
+  }
+
+  .ctl-pill-warning {
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-warning);
+    border: 1.5px solid var(--ctl-accent-warning);
   }
 
   .ctl-icon {
@@ -184,9 +260,9 @@
     align-items: center;
     gap: 20px;
     padding: 12px 20px;
-    border-radius: 12px;
-    background: var(--ctl-card-bg-elevated, #161B22);
-    border: 1px solid var(--ctl-card-border, #30363D);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface-elevated);
+    border: 1px solid var(--ctl-border);
     margin-top: 12px;
   }
 
@@ -205,7 +281,7 @@
     data-aspect="{% if is_portrait %}portrait{% else %}landscape{% endif %}"
   >
     <div class="ctl-stage" id="ctl-stage">
-      <div class="ctl-dot-grid" aria-hidden="true"></div>
+      <div class="ctl-dot-grid ctl-stage-texture" aria-hidden="true"></div>
       {% block stage_backdrop %}{% endblock %}
       <div class="ctl-safe-layer" id="ctl-safe-layer">
         {% block content %}{% endblock %}
@@ -219,9 +295,84 @@
   <script>
     (function () {
       var ctl = window.ctl || window.WebLectureKit;
+      var root = document.documentElement;
+      var tok = ctl && typeof ctl.tokens === "function" ? ctl.tokens() : {};
+
+      if (tok && typeof tok === "object") {
+        if (tok.theme_id) root.setAttribute("data-theme", String(tok.theme_id));
+        if (tok.polarity) root.setAttribute("data-polarity", String(tok.polarity));
+        if (tok.sub_engines && tok.sub_engines.card_chrome) {
+          root.setAttribute("data-chrome", String(tok.sub_engines.card_chrome));
+        }
+      }
+
       if (document.body && ctl && typeof ctl.mode === "function") {
         document.body.setAttribute("data-mode", ctl.mode());
       }
+
+      function _cssVar(name) {
+        if (!name || typeof getComputedStyle !== "function") return "";
+        return String(getComputedStyle(root).getPropertyValue(name) || "").trim();
+      }
+
+      window.__ctlTheme = {
+        cssVar: _cssVar,
+        tokens: function () {
+          return ctl && typeof ctl.tokens === "function" ? ctl.tokens() : {};
+        },
+        themeId: function () {
+          if (ctl && typeof ctl.themeId === "function") return ctl.themeId();
+          var t = window.__ctlTheme.tokens();
+          return String(t.theme_id || root.getAttribute("data-theme") || "warm_chalkboard");
+        },
+        polarity: function () {
+          if (ctl && typeof ctl.polarity === "function") return ctl.polarity();
+          var t = window.__ctlTheme.tokens();
+          return String(t.polarity || root.getAttribute("data-polarity") || "dark_matte");
+        },
+        isLight: function () {
+          return window.__ctlTheme.polarity() === "light_paper";
+        },
+        surface: function (key, cssVarName) {
+          if (ctl && typeof ctl.surface === "function") {
+            var sv = ctl.surface(key, "");
+            if (sv) return sv;
+          }
+          var t = window.__ctlTheme.tokens();
+          if (t.surfaces && typeof t.surfaces[key] === "string" && t.surfaces[key]) {
+            return t.surfaces[key];
+          }
+          return _cssVar(cssVarName || ("--ctl-" + String(key || "").replace(/_/g, "-")));
+        },
+        color: function (key, cssVarName) {
+          var t = window.__ctlTheme.tokens();
+          var k = String(key || "");
+          var up = k.toUpperCase();
+          var lo = k.toLowerCase();
+          if (t.palette && typeof t.palette[up] === "string") return t.palette[up];
+          if (t.accents && typeof t.accents[lo] === "string") return t.accents[lo];
+          var fromCss = _cssVar(cssVarName || ("--ctl-" + lo.replace(/_/g, "-")));
+          if (fromCss) return fromCss;
+          return ctl && typeof ctl.color === "function" ? ctl.color(key) : "";
+        },
+        syntax: function (key, cssVarName) {
+          var t = window.__ctlTheme.tokens();
+          var lo = String(key || "").toLowerCase();
+          if (t.syntax && typeof t.syntax[lo] === "string") return t.syntax[lo];
+          return _cssVar(cssVarName || ("--ctl-syntax-" + lo.replace(/_/g, "-")));
+        },
+        fontMono: function () {
+          var t = window.__ctlTheme.tokens();
+          if (t.typography && t.typography.mono) return String(t.typography.mono) + ", monospace";
+          return _cssVar("--ctl-font-mono") || "JetBrainsMonoNL, monospace";
+        },
+        fontSans: function () {
+          var t = window.__ctlTheme.tokens();
+          if (t.typography && t.typography.sans) return String(t.typography.sans) + ", sans-serif";
+          return _cssVar("--ctl-font-sans") || "Inter, sans-serif";
+        },
+      };
+
       window.__ctlSpecFallback = {{ spec | tojson }};
       window.__ctlDefaultDuration = Math.max(0.5, Number({{ dur_s | tojson }}) || 4.0);
       window.__ctlSceneData = function () {

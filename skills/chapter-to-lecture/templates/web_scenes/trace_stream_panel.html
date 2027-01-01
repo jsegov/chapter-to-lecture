@@ -39,12 +39,12 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 18px;
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--ctl-blue, #58C4DD);
+    color: var(--ctl-accent-primary);
   }
 
   .tsp-cards-stack {
@@ -57,17 +57,17 @@
 
   .tsp-trace-card {
     padding: 18px 22px;
-    border-radius: 14px;
-    background: var(--ctl-card-bg, #0D1117);
-    border: 1.5px solid var(--ctl-card-border, #30363D);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-bg-canvas);
+    border: 1.5px solid var(--ctl-border);
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
 
-  .tsp-trace-card.status-pass { border-left: 5px solid #83C167; }
-  .tsp-trace-card.status-fail { border-left: 5px solid #FC6255; }
-  .tsp-trace-card.status-split { border-left: 5px solid #F0AC5F; }
+  .tsp-trace-card.status-pass { border-left: 5px solid var(--ctl-accent-positive); }
+  .tsp-trace-card.status-fail { border-left: 5px solid var(--ctl-accent-negative); }
+  .tsp-trace-card.status-split { border-left: 5px solid var(--ctl-accent-warning); }
 
   .tsp-trace-top {
     display: flex;
@@ -77,47 +77,52 @@
   }
 
   .tsp-trace-id {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 20px;
     font-weight: 700;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
 
   .tsp-badge {
     padding: 5px 14px;
-    border-radius: 999px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    border-radius: var(--ctl-card-radius, 2px);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
     font-weight: 700;
-    color: #010101;
+    color: var(--ctl-text-on-accent);
     text-transform: uppercase;
   }
 
-  .tsp-badge.status-pass { background: #83C167; }
-  .tsp-badge.status-fail { background: #FC6255; }
-  .tsp-badge.status-split { background: #F0AC5F; }
+  .tsp-badge.status-pass { background: var(--ctl-accent-positive); }
+  .tsp-badge.status-fail { background: var(--ctl-accent-negative); }
+  .tsp-badge.status-split { background: var(--ctl-accent-warning-fill); }
+
+  [data-polarity="light_paper"] .tsp-badge.status-split {
+    color: var(--ctl-text-primary);
+  }
 
   .tsp-excerpt {
     font-size: 24px;
     line-height: 1.38;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
 
   .tsp-clash-mark {
-    background: rgba(240, 172, 95, 0.24);
-    color: #FFFF00;
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-warning);
+    border-bottom: 2px solid var(--ctl-accent-warning);
     padding: 1px 6px;
-    border-radius: 6px;
-    font-weight: 600;
+    border-radius: var(--ctl-card-radius, 2px);
+    font-weight: 700;
   }
 
   .tsp-raters {
     display: flex;
     align-items: center;
     gap: 14px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
   }
 
   #tsp-gauge-svg {
@@ -128,7 +133,7 @@
 
   #tsp-katex-box {
     font-size: 28px;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
     min-height: 52px;
     display: flex;
     align-items: center;
@@ -144,32 +149,36 @@
 
   .tsp-count-box {
     padding: 12px 10px;
-    border-radius: 10px;
-    background: var(--ctl-card-bg-elevated, #161B22);
-    border: 1px solid var(--ctl-card-border, #30363D);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-bg-canvas);
+    border: 1px solid var(--ctl-border);
     text-align: center;
   }
 
   .tsp-count-label {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
   }
 
   .tsp-count-num {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 32px;
     font-weight: 700;
     margin-top: 4px;
   }
 
+  .tsp-tone-positive { color: var(--ctl-accent-positive); }
+  .tsp-tone-warning { color: var(--ctl-accent-warning); }
+  .tsp-tone-negative { color: var(--ctl-accent-negative); }
+
   .tsp-filter-btn {
     padding: 8px 14px;
-    border-radius: 8px;
-    border: 1px solid #30363D;
-    background: #0D1117;
-    color: #F0F6FC;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    border-radius: var(--ctl-card-radius, 2px);
+    border: 1px solid var(--ctl-border);
+    background: var(--ctl-surface);
+    color: var(--ctl-text-primary);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
     cursor: pointer;
   }
@@ -179,12 +188,12 @@
   <div class="ctl-hud-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
     <div class="ctl-hud-title-wrap">
       <div class="ctl-kicker" id="tsp-kicker">
-        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('activity'), color=spec.accent_hex | default('#58C4DD'), size=22) }}{% endif %}
+        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('activity'), color=spec.accent_hex | default('currentColor'), size=22) }}{% endif %}
         <span>{{ spec.kicker | default('LIVE EVALUATION STREAM') }}</span>
       </div>
       <h1 class="ctl-title" id="tsp-title">{{ spec.title | default('Evaluation Trace Stream') }}</h1>
     </div>
-    <div class="ctl-pill" id="tsp-counter-pill" style="background: rgba(88, 196, 221, 0.16); color: #58C4DD; border: 1px solid #58C4DD;">
+    <div class="ctl-pill ctl-pill-primary" id="tsp-counter-pill">
       0 / 0 TRACES
     </div>
   </div>
@@ -208,15 +217,15 @@
       <div class="tsp-counts-row">
         <div class="tsp-count-box">
           <div class="tsp-count-label">PASS</div>
-          <div class="tsp-count-num" id="cnt-pass" style="color: #83C167;">0</div>
+          <div class="tsp-count-num tsp-tone-positive" id="cnt-pass">0</div>
         </div>
         <div class="tsp-count-box">
           <div class="tsp-count-label">SPLIT</div>
-          <div class="tsp-count-num" id="cnt-split" style="color: #F0AC5F;">0</div>
+          <div class="tsp-count-num tsp-tone-warning" id="cnt-split">0</div>
         </div>
         <div class="tsp-count-box">
           <div class="tsp-count-label">FAIL</div>
-          <div class="tsp-count-num" id="cnt-fail" style="color: #FC6255;">0</div>
+          <div class="tsp-count-num tsp-tone-negative" id="cnt-fail">0</div>
         </div>
       </div>
     </div>
@@ -232,8 +241,20 @@
 <script>
   (function () {
     var ctl = window.ctl || window.WebLectureKit;
+    var T = window.__ctlTheme;
     var cfg = window.__ctlSceneData();
     var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 5.0);
+
+    var cPrimary = T.color('BLUE', '--ctl-accent-primary');
+    var cPositive = T.color('GREEN', '--ctl-accent-positive');
+    var cWarning = T.color('YELLOW', '--ctl-accent-warning');
+    var cNegative = T.color('RED', '--ctl-accent-negative');
+    var cCanvasBg = T.surface('canvas_bg', '--ctl-bg-canvas');
+    var cBorder = T.surface('border', '--ctl-border');
+    var cInk = T.surface('text_primary', '--ctl-text-primary');
+    var cMuted = T.surface('text_muted', '--ctl-text-muted');
+    var monoFamily = T.fontMono();
+    var sansFamily = T.fontSans();
 
     var titleEl = document.getElementById('tsp-title');
     var metricNameEl = document.getElementById('tsp-metric-name');
@@ -256,20 +277,19 @@
       { id: 'T03', status: 'FAIL', excerpt: 'Omitted required exclusion criterion in final answer.', clash: 'Omitted required exclusion', raters: ['A: FAIL', 'B: FAIL'], score: 0.67 },
     ];
 
-    // Setup D3 semi-circular running metric gauge
     var svg = window.d3.select('#tsp-gauge-svg');
     var gaugeGroup = svg.append('g').attr('transform', 'translate(170, 175)');
-    var bgArc = window.d3.arc().innerRadius(104).outerRadius(136).startAngle(-Math.PI / 2).endAngle(Math.PI / 2).cornerRadius(8);
-    var fgArcGen = window.d3.arc().innerRadius(104).outerRadius(136).startAngle(-Math.PI / 2).cornerRadius(8);
+    var bgArc = window.d3.arc().innerRadius(104).outerRadius(136).startAngle(-Math.PI / 2).endAngle(Math.PI / 2).cornerRadius(2);
+    var fgArcGen = window.d3.arc().innerRadius(104).outerRadius(136).startAngle(-Math.PI / 2).cornerRadius(2);
 
-    gaugeGroup.append('path').attr('d', bgArc()).attr('fill', '#161B22').attr('stroke', '#30363D').attr('stroke-width', 1.5);
-    var fgArcPath = gaugeGroup.append('path').attr('fill', ctl.color('BLUE', '#58C4DD'));
+    gaugeGroup.append('path').attr('d', bgArc()).attr('fill', cCanvasBg).attr('stroke', cBorder).attr('stroke-width', 1.5);
+    var fgArcPath = gaugeGroup.append('path').attr('fill', cPrimary);
     var gaugeText = gaugeGroup
       .append('text')
       .attr('text-anchor', 'middle')
       .attr('y', -18)
-      .attr('fill', '#F0F6FC')
-      .attr('font-family', 'JetBrainsMonoNL, monospace')
+      .attr('fill', cInk)
+      .attr('font-family', monoFamily)
       .attr('font-size', '48px')
       .attr('font-weight', '700')
       .text('0.00');
@@ -277,8 +297,8 @@
       .append('text')
       .attr('text-anchor', 'middle')
       .attr('y', 18)
-      .attr('fill', '#9BA3B0')
-      .attr('font-family', 'Inter, sans-serif')
+      .attr('fill', cMuted)
+      .attr('font-family', sansFamily)
       .attr('font-size', '22px')
       .text('RUNNING SCORE');
 
@@ -341,7 +361,6 @@
       cntSplitEl.textContent = String(splitN);
       cntFailEl.textContent = String(failN);
 
-      // Sliding window of latest 3 cards prevents vertical overflow past 925px
       var windowCards = visibleList.slice(Math.max(0, visibleList.length - 3));
       cardsStackEl.innerHTML = '';
       for (var j = 0; j < windowCards.length; j++) {
@@ -387,7 +406,7 @@
       fgArcPath.attr('d', fgArcGen.endAngle(endAng)());
       fgArcPath.attr(
         'fill',
-        runningMetric >= 0.7 ? '#83C167' : runningMetric >= 0.45 ? '#F0AC5F' : '#FC6255'
+        runningMetric >= 0.7 ? cPositive : runningMetric >= 0.45 ? cWarning : cNegative
       );
       var dec = Number(cfg.metric_decimals != null ? cfg.metric_decimals : 2);
       gaugeText.text(runningMetric.toFixed(dec));

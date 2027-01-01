@@ -248,21 +248,168 @@
     return g.__ctlAnchors && typeof g.__ctlAnchors === "object" ? g.__ctlAnchors : {};
   }
 
+  var _SURFACE_CSS_MAP = {
+    canvas_bg: "--ctl-bg-canvas",
+    canvas_center: "--ctl-bg-center",
+    canvas_edge: "--ctl-bg-edge",
+    surface: "--ctl-surface",
+    surface_elevated: "--ctl-surface-elevated",
+    surface_code: "--ctl-surface-code",
+    surface_code_border: "--ctl-border-code",
+    border: "--ctl-border",
+    border_soft: "--ctl-border-soft",
+    scrim: "--ctl-scrim",
+    text_primary: "--ctl-text-primary",
+    code_ink: "--ctl-code-ink",
+    text_muted: "--ctl-text-muted",
+    text_on_accent: "--ctl-text-on-accent",
+    dark_ink: "--ctl-dark-ink",
+    dark_ink_guard: "--ctl-dark-ink",
+    card_bg: "--ctl-card-bg",
+    card_bg_elevated: "--ctl-card-bg-elevated",
+    card_border: "--ctl-card-border",
+  };
+
+  function _readCssVar(varName) {
+    if (!g.document || !g.document.documentElement || typeof g.getComputedStyle !== "function") {
+      return "";
+    }
+    try {
+      var val = g.getComputedStyle(g.documentElement).getPropertyValue(varName);
+      return typeof val === "string" ? val.trim() : "";
+    } catch (_err) {
+      return "";
+    }
+  }
+
+  function _readRootAttr(attrName) {
+    if (!g.document || !g.document.documentElement || typeof g.document.documentElement.getAttribute !== "function") {
+      return "";
+    }
+    var val = g.document.documentElement.getAttribute(attrName);
+    return typeof val === "string" ? val.trim() : "";
+  }
+
+  function cssVar(varName, fallbackVal) {
+    var key = String(varName || "").trim();
+    if (!key) return fallbackVal !== undefined ? String(fallbackVal) : "";
+    if (key.slice(0, 2) !== "--") {
+      key = "--" + key;
+    }
+    var val = _readCssVar(key);
+    return val || (fallbackVal !== undefined ? String(fallbackVal) : "");
+  }
+
+  function themeId() {
+    var tok = tokens();
+    if (typeof tok.theme_id === "string" && tok.theme_id.trim()) {
+      return tok.theme_id.trim();
+    }
+    var fromAttr = _readRootAttr("data-ctl-theme") || _readRootAttr("data-theme");
+    return fromAttr || "warm_chalkboard";
+  }
+
+  function polarity() {
+    var tok = tokens();
+    if (typeof tok.polarity === "string" && tok.polarity.trim()) {
+      return tok.polarity.trim();
+    }
+    var fromAttr = _readRootAttr("data-ctl-polarity") || _readRootAttr("data-polarity");
+    if (fromAttr) return fromAttr;
+    var fromCss = _readCssVar("--ctl-polarity");
+    return fromCss || "dark_matte";
+  }
+
+  function surface(name, fallbackHex) {
+    var tok = tokens();
+    var key = String(name || "").trim().toLowerCase();
+    if (key && tok.surfaces && typeof tok.surfaces[key] === "string") {
+      return tok.surfaces[key];
+    }
+    if (key && Object.prototype.hasOwnProperty.call(_SURFACE_CSS_MAP, key)) {
+      var mapped = _readCssVar(_SURFACE_CSS_MAP[key]);
+      if (mapped) return mapped;
+    }
+    if (key) {
+      var direct = _readCssVar("--ctl-" + key.replace(/_/g, "-"));
+      if (direct) return direct;
+    }
+    if (fallbackHex !== undefined) {
+      return fallbackHex;
+    }
+    return _readCssVar("--ctl-bg-canvas") || "#19231F";
+  }
+
+  function accent(name, fallbackHex) {
+    var tok = tokens();
+    var key = String(name || "").trim().toLowerCase();
+    if (key && tok.accents && typeof tok.accents[key] === "string") {
+      return tok.accents[key];
+    }
+    if (key) {
+      var cssKey = key === "warning_ink" ? "--ctl-accent-warning" : "--ctl-accent-" + key.replace(/_/g, "-");
+      var fromCss = _readCssVar(cssKey);
+      if (fromCss) return fromCss;
+    }
+    if (fallbackHex !== undefined) {
+      return fallbackHex;
+    }
+    return (
+      (tok.accents && typeof tok.accents.primary === "string" && tok.accents.primary) ||
+      (tok.palette && typeof tok.palette.BLUE === "string" && tok.palette.BLUE) ||
+      _readCssVar("--ctl-accent-primary") ||
+      "#93D2EC"
+    );
+  }
+
+  function font(slot, fallbackFont) {
+    var tok = tokens();
+    var key = String(slot || "").trim().toLowerCase();
+    if (key && tok.typography && typeof tok.typography[key] === "string") {
+      return tok.typography[key];
+    }
+    if (key) {
+      var fromCss = _readCssVar("--ctl-font-" + key.replace(/_/g, "-"));
+      if (fromCss) return fromCss;
+    }
+    return fallbackFont !== undefined ? String(fallbackFont) : "";
+  }
+
   function color(name, fallbackHex) {
     var tok = tokens();
-    var key = String(name || "");
-    if (tok.palette && typeof tok.palette[key] === "string") {
+    var key = String(name || "").trim();
+    if (key && tok.palette && typeof tok.palette[key] === "string") {
       return tok.palette[key];
     }
     var upper = key.toUpperCase();
-    if (tok.palette && typeof tok.palette[upper] === "string") {
+    if (upper && tok.palette && typeof tok.palette[upper] === "string") {
       return tok.palette[upper];
     }
     var lower = key.toLowerCase();
-    if (tok.surfaces && typeof tok.surfaces[lower] === "string") {
+    if (lower && tok.accents && typeof tok.accents[lower] === "string") {
+      return tok.accents[lower];
+    }
+    if (lower && tok.surfaces && typeof tok.surfaces[lower] === "string") {
       return tok.surfaces[lower];
     }
-    return fallbackHex || "#58C4DD";
+    if (lower) {
+      if (Object.prototype.hasOwnProperty.call(_SURFACE_CSS_MAP, lower)) {
+        var surfCss = _readCssVar(_SURFACE_CSS_MAP[lower]);
+        if (surfCss) return surfCss;
+      }
+      var slug = lower.replace(/_/g, "-");
+      var accentCss = _readCssVar(lower === "warning_ink" ? "--ctl-accent-warning" : "--ctl-accent-" + slug);
+      if (accentCss) return accentCss;
+      var palCss = _readCssVar("--ctl-" + slug);
+      if (palCss) return palCss;
+    }
+    return (
+      fallbackHex ||
+      (tok.accents && typeof tok.accents.primary === "string" && tok.accents.primary) ||
+      (tok.palette && typeof tok.palette.BLUE === "string" && tok.palette.BLUE) ||
+      _readCssVar("--ctl-accent-primary") ||
+      "#93D2EC"
+    );
   }
 
   function getFps(fpsOverride) {
@@ -798,6 +945,12 @@
     tokens: tokens,
     data: data,
     anchors: anchors,
+    themeId: themeId,
+    polarity: polarity,
+    surface: surface,
+    accent: accent,
+    font: font,
+    cssVar: cssVar,
     color: color,
     snap: snap,
     at: at,

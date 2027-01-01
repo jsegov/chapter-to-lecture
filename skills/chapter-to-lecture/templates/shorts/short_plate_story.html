@@ -8,7 +8,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    opacity: 0.34;
+    opacity: 0.28;
     pointer-events: none;
   }
 
@@ -16,7 +16,6 @@
     width: 1180px;
     height: 1180px;
     object-fit: cover;
-    filter: blur(2px) saturate(1.15);
   }
 
   .sps-stage-card {
@@ -34,9 +33,9 @@
     position: relative;
     flex: 1;
     min-height: 0;
-    border-radius: 14px;
-    background: radial-gradient(ellipse 75% 75% at 50% 48%, rgba(88, 196, 221, 0.14) 0%, rgba(11, 17, 28, 0.82) 72%, rgba(6, 9, 15, 0.94) 100%);
-    border: 1px solid #30363D;
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-bg-canvas);
+    border: 1px solid var(--ctl-border);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -66,7 +65,7 @@
     height: 168px;
     width: auto;
     object-fit: contain;
-    opacity: 0.92;
+    opacity: 0.94;
   }
 
   .sps-verdict-row {
@@ -80,9 +79,9 @@
   .sps-verdict-pill {
     flex: 1;
     padding: 12px 16px;
-    border-radius: 12px;
-    background: #161B22;
-    border: 1.5px solid #30363D;
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface-elevated);
+    border: 1.5px solid var(--ctl-border);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -91,19 +90,19 @@
   }
 
   .sps-verdict-label {
-    font-family: 'JetBrainsMonoNL', monospace;
+    font-family: var(--ctl-font-mono);
     font-size: 16px;
-    font-weight: 600;
+    font-weight: 500;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: #9BA3B0;
+    color: var(--ctl-text-muted);
   }
 
   .sps-verdict-val {
-    font-family: 'Inter', sans-serif;
+    font-family: var(--ctl-font-sans);
     font-size: 32px;
     font-weight: 700;
-    color: #F0F6FC;
+    color: var(--ctl-text-primary);
     line-height: 1.1;
   }
 
@@ -112,12 +111,19 @@
     height: 100%;
     display: block;
   }
+
+  .sps-fb-frame { fill: var(--ctl-surface); stroke: var(--ctl-border); stroke-width: 2; }
+  .sps-fb-top { fill: color-mix(in srgb, var(--ctl-accent-primary) 22%, var(--ctl-surface)); stroke: var(--ctl-accent-primary); stroke-width: 2.5; }
+  .sps-fb-left { fill: var(--ctl-surface-elevated); stroke: var(--ctl-accent-positive); stroke-width: 2; }
+  .sps-fb-right { fill: var(--ctl-bg-canvas); stroke: var(--ctl-accent-negative); stroke-width: 2; }
+  .sps-fb-node { fill: var(--ctl-accent-warning-fill); stroke: var(--ctl-accent-warning); stroke-width: 2; }
+  .sps-fb-rule { stroke: var(--ctl-border); stroke-width: 1.5; stroke-dasharray: 6 6; fill: none; }
 {% endblock %}
 
 {% block full_bleed_art %}
   <div class="sps-bg-plate-wrap" id="sps-bg-plate-wrap">
     {% if spec.plate_src %}
-      <img class="sps-bg-plate-img" id="sps-bg-plate-img" src="{{ spec.plate_src }}" alt="" />
+      <img class="sps-bg-plate-img ctl-plate-art" id="sps-bg-plate-img" src="{{ spec.plate_src }}" alt="" />
     {% endif %}
   </div>
 {% endblock %}
@@ -126,20 +132,16 @@
   <div class="short-panel sps-stage-card">
     <div class="sps-hero-viewport" id="sps-hero-viewport">
       {% if spec.plate_src %}
-        <img class="sps-hero-img" id="sps-hero-img" src="{{ spec.plate_src }}" alt="Focal concept plate" />
+        <img class="sps-hero-img ctl-plate-art" id="sps-hero-img" src="{{ spec.plate_src }}" alt="Focal concept plate" />
       {% else %}
         <svg class="sps-fallback-svg" id="sps-fallback-svg" viewBox="0 0 760 400" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <linearGradient id="sps-card-glow" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#58C4DD" stop-opacity="0.34" />
-              <stop offset="100%" stop-color="#9A72AC" stop-opacity="0.22" />
-            </linearGradient>
-          </defs>
-          <rect x="60" y="44" width="640" height="312" rx="22" fill="#0D1117" stroke="#30363D" stroke-width="2" />
-          <polygon id="sps-iso-block" points="380,96 540,176 380,256 220,176" fill="url(#sps-card-glow)" stroke="#58C4DD" stroke-width="3" />
-          <polygon points="220,176 380,256 380,316 220,236" fill="#131924" stroke="#83C167" stroke-width="2.5" />
-          <polygon points="540,176 380,256 380,316 540,236" fill="#161B22" stroke="#FC6255" stroke-width="2.5" />
-          <circle id="sps-orb" cx="380" cy="176" r="22" fill="#FFFF00" fill-opacity="0.88" />
+          <rect class="sps-fb-frame" x="60" y="44" width="640" height="312" rx="4" />
+          <line class="sps-fb-rule" x1="120" y1="200" x2="640" y2="200" />
+          <line class="sps-fb-rule" x1="380" y1="76" x2="380" y2="324" />
+          <polygon id="sps-diagram-top" class="sps-fb-top" points="380,96 540,176 380,256 220,176" />
+          <polygon class="sps-fb-left" points="220,176 380,256 380,316 220,236" />
+          <polygon class="sps-fb-right" points="540,176 380,256 380,316 540,236" />
+          <circle id="sps-orb" class="sps-fb-node" cx="380" cy="176" r="20" />
         </svg>
       {% endif %}
 
@@ -154,8 +156,13 @@
 <script>
   (function () {
     var ctl = window.ctl || window.WebLectureKit;
+    var T = window.__ctlTheme;
     var cfg = window.__ctlSceneData();
     var DURATION = Math.max(0.5, Number(cfg.duration_s || window.__ctlDefaultDuration) || 45.0);
+
+    var cPrimary = T.color("BLUE", "--ctl-accent-primary");
+    var cPositive = T.color("GREEN", "--ctl-accent-positive");
+    var cWarning = T.color("YELLOW", "--ctl-accent-warning");
 
     var bgImg = document.getElementById("sps-bg-plate-img");
     var heroImg = document.getElementById("sps-hero-img");
@@ -164,8 +171,8 @@
     var orbEl = document.getElementById("sps-orb");
 
     var defaultBadges = [
-      { label: "OBSERVED", value: "2 PASS · 1 FAIL", color: "#83C167" },
-      { label: "SIGNAL", value: "CRITERIA DRIFT", color: "#F0AC5F" },
+      { label: "OBSERVED", value: "2 PASS · 1 FAIL", color: cPositive },
+      { label: "SIGNAL", value: "CRITERIA DRIFT", color: cWarning },
     ];
     var badges = Array.isArray(cfg.verdict_badges) && cfg.verdict_badges.length > 0 ? cfg.verdict_badges : defaultBadges;
 
@@ -175,7 +182,7 @@
         var b = badges[i];
         var pill = document.createElement("div");
         pill.className = "sps-verdict-pill";
-        var col = String(b.color || "#58C4DD");
+        var col = String(b.color || cPrimary);
         pill.style.borderColor = col;
 
         var lbl = document.createElement("div");
@@ -198,7 +205,7 @@
       poseStrip.innerHTML = "";
       for (var p = 0; p < poseSrcs.length; p++) {
         var img = document.createElement("img");
-        img.className = "sps-pose-img";
+        img.className = "sps-pose-img ctl-plate-art";
         img.src = String(poseSrcs[p]);
         img.alt = "";
         poseStrip.appendChild(img);

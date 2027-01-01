@@ -173,13 +173,68 @@ def _inline_katex_css_offline(katex_dir: Path, *, embed_all_woff2: bool = False)
     return cleaned
 
 
-def _build_embedded_fonts_css(fonts_dir: Path) -> str:
-    """Embed compact upright Inter-Regular / Inter-Bold + JetBrainsMonoNL-Bold when ``--embed-fonts``."""
-    specs = [
-        ("Inter", 400, "Inter-Regular.ttf"),
-        ("Inter", 700, "Inter-Bold.ttf"),
-        ("JetBrainsMonoNL", 700, "JetBrainsMonoNL-Bold.ttf"),
-    ]
+_CSS_VAR_DECL_RE = re.compile(r"(--ctl-[a-z0-9-]+)\s*:\s*([^;]+);")
+
+
+def _extract_root_css_vars(tokens_css: str) -> dict[str, str]:
+    """Extract canonical ``--ctl-*`` custom properties from ``ctl_tokens.render_css_variables``."""
+    root_match = re.search(r":root\s*\{([^}]*)\}", tokens_css, re.DOTALL)
+    body = root_match.group(1) if root_match else tokens_css
+    return {m.group(1).strip(): m.group(2).strip() for m in _CSS_VAR_DECL_RE.finditer(body)}
+
+
+def _build_theme_switcher_presets(
+    plugin_root: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Build zero-CDN client-side 3-theme switcher presets from bundled V6 theme JSONs."""
+    presets: dict[str, dict[str, Any]] = {}
+    for tid in ctl_tokens.VALID_THEME_IDS:
+        t_dict = ctl_tokens.load_theme_dict(tid, plugin_root=plugin_root)
+        tok = ctl_tokens.compile_tokens_dict(t_dict)
+        css = ctl_tokens.render_css_variables(tok)
+        presets[tid] = {
+            "theme_id": str(t_dict["theme_id"]),
+            "polarity": str(t_dict["polarity"]),
+            "card_chrome": str(t_dict["sub_engines"]["card_chrome"]),
+            "vars": _extract_root_css_vars(css),
+        }
+    return presets
+
+
+def _build_embedded_fonts_css(
+    fonts_dir: Path,
+    *,
+    theme: Mapping[str, Any] | None = None,
+) -> str:
+    """Embed compact static OFL font faces for the active V6 theme when ``--embed-fonts`` is set."""
+    tid = str((theme or {}).get("theme_id", ctl_tokens.DEFAULT_THEME_ID))
+    if tid == "engineering_vellum":
+        specs = [
+            ("IBM Plex Sans", 400, "IBMPlexSans-Regular.ttf"),
+            ("IBM Plex Sans", 600, "IBMPlexSans-SemiBold.ttf"),
+            ("IBM Plex Sans", 700, "IBMPlexSans-Bold.ttf"),
+            ("IBMPlexMono", 400, "IBMPlexMono-Regular.ttf"),
+            ("IBMPlexMono", 700, "IBMPlexMono-Bold.ttf"),
+        ]
+    elif tid == "editorial_broadsheet":
+        specs = [
+            ("Source Serif 4", 400, "SourceSerif4-Regular.ttf"),
+            ("Source Serif 4", 600, "SourceSerif4-SemiBold.ttf"),
+            ("Source Serif 4", 700, "SourceSerif4-Bold.ttf"),
+            ("IBM Plex Sans", 400, "IBMPlexSans-Regular.ttf"),
+            ("IBM Plex Sans", 600, "IBMPlexSans-SemiBold.ttf"),
+            ("IBMPlexMono", 400, "IBMPlexMono-Regular.ttf"),
+            ("IBMPlexMono", 700, "IBMPlexMono-Bold.ttf"),
+        ]
+    else:
+        specs = [
+            ("Source Serif 4", 600, "SourceSerif4-SemiBold.ttf"),
+            ("Source Serif 4", 700, "SourceSerif4-Bold.ttf"),
+            ("Inter", 400, "Inter-Regular.ttf"),
+            ("Inter", 700, "Inter-Bold.ttf"),
+            ("JetBrainsMonoNL", 400, "JetBrainsMonoNL-Regular.ttf"),
+            ("JetBrainsMonoNL", 700, "JetBrainsMonoNL-Bold.ttf"),
+        ]
     rules: list[str] = []
     for fam, weight, fname in specs:
         fpath = fonts_dir / fname
@@ -763,6 +818,21 @@ def patch_youtube_id(
 # ---------------------------------------------------------------------------
 
 
+def _coerce_explorable_theme(
+    workspace: Path,
+    theme: Any | None = None,
+) -> dict[str, Any]:
+    """Resolve active V6 ``ThemeManifest`` dict for explorable export."""
+    if theme is not None:
+        if isinstance(theme, str):
+            return ctl_tokens.load_theme_dict(theme)
+        if hasattr(theme, "model_dump"):
+            return dict(theme.model_dump(mode="json"))
+        if isinstance(theme, Mapping) and "surfaces" in theme and "sub_engines" in theme:
+            return dict(theme)
+    return ctl_tokens.resolve_theme_dict(workspace)
+
+
 def export_explorable(
     workspace: str | Path,
     *,
@@ -773,6 +843,7 @@ def export_explorable(
     skip_qa: bool = False,
     explorable_url: str | None = None,
     renderer: render_assets.PlaywrightCardRenderer | None = None,
+    theme: Any | None = None,
 ) -> dict[str, Any]:
     """Compile a zero-dependency dual-mode interactive ``explorable.html`` and run Playwright QA."""
     ws = Path(workspace).expanduser().resolve()
@@ -780,6 +851,11 @@ def export_explorable(
     if not sb_path.is_file():
         raise ExplorableExportError(f"director_storyboard.json not found at {sb_path}")
     storyboard = schemas.DirectorStoryboard.model_validate_json(sb_path.read_text(encoding="utf-8"))
+
+    resolved_theme = _coerce_explorable_theme(ws, theme=theme)
+    resolved_theme_id = str(resolved_theme["theme_id"])
+    resolved_polarity = str(resolved_theme["polarity"])
+    plate_blend_mode = "multiply" if resolved_polarity == "light_paper" else "normal"
 
     # Load and SHA-256 verify all frozen ExperimentArtifact JSONs
     experiments = _load_and_verify_workspace_experiments(ws, storyboard)
@@ -799,8 +875,9 @@ def export_explorable(
 
     required_libs = select_required_vendor_libs(mounted_widgets)
     vendor_dir = ctl_tokens.resolve_vendor_dir()
-    tokens_dict = ctl_tokens.load_ctl_tokens()
+    tokens_dict = ctl_tokens.compile_tokens_dict(resolved_theme)
     tokens_css = ctl_tokens.render_css_variables(tokens_dict)
+    theme_presets = _build_theme_switcher_presets()
 
     disclosure_notes: list[str] = []
     for exp in experiments:
@@ -830,6 +907,9 @@ def export_explorable(
         "title": storyboard.title,
         "running_example": storyboard.running_example,
         "youtube_id": youtube_id,
+        "theme_id": resolved_theme_id,
+        "polarity": resolved_polarity,
+        "available_themes": list(ctl_tokens.VALID_THEME_IDS),
         "mounted_widgets": mounted_widgets,
         "chapters": chapters,
         "symbol_palette": {
@@ -852,7 +932,9 @@ def export_explorable(
         embed_fonts=embed_fonts,
     )
     embedded_fonts_css = (
-        _build_embedded_fonts_css(render_assets.resolve_fonts_dir()) if embed_fonts else ""
+        _build_embedded_fonts_css(render_assets.resolve_fonts_dir(), theme=resolved_theme)
+        if embed_fonts
+        else ""
     )
 
     static_mode = static_dir is not None
@@ -885,6 +967,10 @@ def export_explorable(
         title=storyboard.title,
         running_example=storyboard.running_example,
         youtube_id=youtube_id,
+        theme=resolved_theme,
+        theme_id=resolved_theme_id,
+        polarity=resolved_polarity,
+        plate_blend_mode=plate_blend_mode,
         chapters=chapters,
         kappa_chapter_s=kappa_chapter_s,
         kappa_chapter_ts=kappa_chapter_ts,
@@ -893,6 +979,7 @@ def export_explorable(
         plate_scrubber=plate_scrubber,
         explorable_data_json=_escape_json_for_script(explorable_payload),
         tokens_json=_escape_json_for_script(tokens_dict),
+        all_themes_json=_escape_json_for_script(theme_presets),
         tokens_css=tokens_css,
         inline_vendor_css=inline_css,
         inline_vendor_js=inline_js,
@@ -941,6 +1028,9 @@ def export_explorable(
     return {
         "workspace": str(ws),
         "out_path": str(target_html),
+        "theme_id": resolved_theme_id,
+        "polarity": resolved_polarity,
+        "available_themes": list(ctl_tokens.VALID_THEME_IDS),
         "static_mode": static_mode,
         "size_bytes": size_bytes,
         "within_2_5mb_cap": size_bytes <= MAX_SINGLE_FILE_BYTES,
@@ -982,9 +1072,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Optional public URL of hosted explorable.html to insert into youtube_publish_pack.md",
     )
     p.add_argument(
+        "--theme",
+        choices=ctl_tokens.VALID_THEME_IDS,
+        default=None,
+        help="Override default initial V6 theme (client-side switcher still toggles all 3 themes).",
+    )
+    p.add_argument(
         "--embed-fonts",
         action="store_true",
-        help="Embed TTF font faces inline (default uses lean system sans/mono fallbacks)",
+        help="Embed active theme static TTF font faces inline (default uses lean system fallbacks)",
     )
     p.add_argument(
         "--static-dir",
@@ -1021,6 +1117,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 out_path=args.out,
                 skip_qa=bool(args.skip_qa),
                 explorable_url=args.explorable_url,
+                theme=args.theme,
             )
     except Exception as exc:  # noqa: BLE001
         if args.json_output:

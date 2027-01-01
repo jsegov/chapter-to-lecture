@@ -19,11 +19,11 @@
     align-items: center;
     gap: 10px;
     padding: 8px 18px;
-    border-radius: 999px;
-    background: rgba(240, 172, 95, 0.16);
-    border: 1.5px solid var(--ctl-gold, #F0AC5F);
-    color: var(--ctl-gold, #F0AC5F);
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface-elevated);
+    border: 1.5px solid var(--ctl-accent-warning);
+    color: var(--ctl-accent-warning);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
     font-weight: 700;
     letter-spacing: 0.05em;
@@ -34,7 +34,7 @@
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    background: var(--ctl-gold, #F0AC5F);
+    background: var(--ctl-accent-warning);
     flex-shrink: 0;
   }
 
@@ -97,7 +97,7 @@
     height: 158px;
     flex-shrink: 0;
     overflow: hidden;
-    border-left: 4px solid var(--ctl-gold, #F0AC5F);
+    border-left: 4px solid var(--ctl-accent-warning);
   }
 
   .ehr-metrics-panel {
@@ -137,20 +137,24 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 18px;
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--ctl-blue, #58C4DD);
+    color: var(--ctl-accent-primary);
     flex-shrink: 0;
   }
 
+  .ehr-subhead-warn {
+    color: var(--ctl-accent-warning);
+  }
+
   .ehr-subhead-muted {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
-    font-weight: 600;
-    color: var(--ctl-text-muted, #9BA3B0);
+    font-weight: 500;
+    color: var(--ctl-text-muted);
   }
 
   .ehr-cards-stack {
@@ -164,9 +168,9 @@
 
   .ehr-trace-card {
     padding: 14px 18px;
-    border-radius: 12px;
-    background: var(--ctl-card-bg, #0D1117);
-    border: 1.5px solid var(--ctl-card-border, #30363D);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-bg-canvas);
+    border: 1.5px solid var(--ctl-border);
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -174,13 +178,13 @@
   }
 
   .ehr-trace-card.is-latest {
-    background: var(--ctl-card-bg-elevated, #161B22);
-    border-color: var(--ctl-blue, #58C4DD);
+    background: var(--ctl-surface-elevated);
+    border-color: var(--ctl-accent-primary);
   }
 
-  .ehr-trace-card.status-pass { border-left: 5px solid #83C167; }
-  .ehr-trace-card.status-fail { border-left: 5px solid #FC6255; }
-  .ehr-trace-card.status-split { border-left: 5px solid #F0AC5F; }
+  .ehr-trace-card.status-pass { border-left: 5px solid var(--ctl-accent-positive); }
+  .ehr-trace-card.status-fail { border-left: 5px solid var(--ctl-accent-negative); }
+  .ehr-trace-card.status-split { border-left: 5px solid var(--ctl-accent-warning); }
 
   .ehr-trace-top {
     display: flex;
@@ -190,30 +194,34 @@
   }
 
   .ehr-trace-id {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 19px;
     font-weight: 700;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
 
   .ehr-status-badge {
     padding: 4px 13px;
-    border-radius: 999px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    border-radius: var(--ctl-card-radius, 2px);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
     font-weight: 700;
-    color: #010101;
+    color: var(--ctl-text-on-accent);
     text-transform: uppercase;
   }
 
-  .ehr-status-badge.status-pass { background: #83C167; }
-  .ehr-status-badge.status-fail { background: #FC6255; }
-  .ehr-status-badge.status-split { background: #F0AC5F; }
+  .ehr-status-badge.status-pass { background: var(--ctl-accent-positive); }
+  .ehr-status-badge.status-fail { background: var(--ctl-accent-negative); }
+  .ehr-status-badge.status-split { background: var(--ctl-accent-warning-fill); }
+
+  [data-polarity="light_paper"] .ehr-status-badge.status-split {
+    color: var(--ctl-text-primary);
+  }
 
   .ehr-excerpt {
     font-size: 24px;
     line-height: 1.32;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -221,11 +229,12 @@
   }
 
   .ehr-clash-mark {
-    background: rgba(240, 172, 95, 0.24);
-    color: #FFFF00;
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-warning);
+    border-bottom: 2px solid var(--ctl-accent-warning);
     padding: 1px 6px;
-    border-radius: 5px;
-    font-weight: 600;
+    border-radius: var(--ctl-card-radius, 2px);
+    font-weight: 700;
   }
 
   .ehr-raters {
@@ -233,15 +242,15 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 12px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
   }
 
   .ehr-clash-body {
     font-size: 24px;
     line-height: 1.34;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -274,15 +283,15 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
   }
 
   .ehr-band-swatch {
     width: 12px;
     height: 12px;
-    border-radius: 3px;
+    border-radius: var(--ctl-card-radius, 2px);
     flex-shrink: 0;
   }
 
@@ -292,7 +301,7 @@
     align-items: center;
     justify-content: center;
     font-size: 26px;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
 
   .ehr-kpi-row {
@@ -304,26 +313,32 @@
 
   .ehr-kpi-box {
     padding: 10px 12px;
-    border-radius: 10px;
-    background: var(--ctl-card-bg-elevated, #161B22);
-    border: 1px solid var(--ctl-card-border, #30363D);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface-elevated);
+    border: 1px solid var(--ctl-border);
     text-align: center;
   }
 
   .ehr-kpi-label {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
     letter-spacing: 0.05em;
   }
 
   .ehr-kpi-num {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 30px;
     font-weight: 700;
     margin-top: 2px;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
+
+  .ehr-tone-primary { color: var(--ctl-accent-primary); }
+  .ehr-tone-positive { color: var(--ctl-accent-positive); }
+  .ehr-tone-warning { color: var(--ctl-accent-warning); }
+  .ehr-tone-negative { color: var(--ctl-accent-negative); }
+  .ehr-tone-secondary { color: var(--ctl-accent-secondary); }
 
   .ehr-tally-row {
     width: 100%;
@@ -334,20 +349,20 @@
 
   .ehr-tally-box {
     padding: 8px 8px;
-    border-radius: 10px;
-    background: var(--ctl-card-bg, #0D1117);
-    border: 1px solid var(--ctl-card-border, #30363D);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-bg-canvas);
+    border: 1px solid var(--ctl-border);
     text-align: center;
   }
 
   .ehr-tally-label {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
   }
 
   .ehr-tally-num {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 24px;
     font-weight: 700;
     margin-top: 2px;
@@ -355,29 +370,29 @@
 
   .ehr-band-pill {
     padding: 4px 12px;
-    border-radius: 999px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    border-radius: var(--ctl-card-radius, 2px);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
     font-weight: 700;
-    color: #010101;
-    background: var(--ctl-blue, #58C4DD);
+    color: var(--ctl-text-on-accent);
+    background: var(--ctl-accent-primary);
     white-space: nowrap;
   }
 
   .ehr-ctrl-btn {
     padding: 6px 14px;
-    border-radius: 8px;
-    border: 1px solid var(--ctl-card-border, #30363D);
-    background: var(--ctl-card-bg, #0D1117);
-    color: var(--ctl-text-primary, #F0F6FC);
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    border-radius: var(--ctl-card-radius, 2px);
+    border: 1px solid var(--ctl-border);
+    background: var(--ctl-surface);
+    color: var(--ctl-text-primary);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
     cursor: pointer;
   }
 
   .ehr-ctrl-slider {
     width: 190px;
-    accent-color: var(--ctl-blue, #58C4DD);
+    accent-color: var(--ctl-accent-primary);
   }
 {% endblock %}
 
@@ -385,7 +400,7 @@
   <div class="ctl-hud-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
     <div class="ctl-hud-title-wrap">
       <div class="ctl-kicker" id="ehr-kicker">
-        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('shield-check'), color=spec.accent_hex | default('#58C4DD'), size=22) }}{% endif %}
+        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('shield-check'), color=spec.accent_hex | default('currentColor'), size=22) }}{% endif %}
         <span id="ehr-kicker-text">{{ spec.kicker | default('COMPUTED-TRUTH EVAL HARNESS') }}</span>
       </div>
       <h1 class="ctl-title" id="ehr-title">{{ spec.title | default('Multi-Model Evaluation Replay') }}</h1>
@@ -395,7 +410,7 @@
         <span class="ehr-disclosure-dot" aria-hidden="true"></span>
         <span id="ehr-disclosure-text">{{ spec.disclosure_label | default('Simulated Multi-Model Eval') }}</span>
       </div>
-      <div class="ctl-pill" id="ehr-counter-pill" style="background: rgba(88, 196, 221, 0.16); color: #58C4DD; border: 1px solid #58C4DD;">
+      <div class="ctl-pill ctl-pill-primary" id="ehr-counter-pill">
         0 / 0 TRACES
       </div>
     </div>
@@ -414,7 +429,7 @@
 
       <div class="ctl-panel ehr-clash-panel" data-no-overlap="true" data-anchor="clash_spotlight">
         <div class="ehr-subhead">
-          <span style="color: #F0AC5F;">QUOTE-CLASH SPOTLIGHT</span>
+          <span class="ehr-subhead-warn">QUOTE-CLASH SPOTLIGHT</span>
           <span class="ehr-subhead-muted" id="ehr-clash-trace-id">AWAITING TRACE</span>
         </div>
         <p class="ehr-clash-body" id="ehr-clash-body">Streaming evaluation trace verdicts from frozen experiment artifact.</p>
@@ -437,34 +452,34 @@
       <div class="ehr-kpi-row">
         <div class="ehr-kpi-box">
           <div class="ehr-kpi-label" id="ehr-kpi-primary-lbl">KAPPA</div>
-          <div class="ehr-kpi-num" id="ehr-kpi-kappa" style="color: #58C4DD;">0.00</div>
+          <div class="ehr-kpi-num ehr-tone-primary" id="ehr-kpi-kappa">0.00</div>
         </div>
         <div class="ehr-kpi-box">
           <div class="ehr-kpi-label">PRECISION</div>
-          <div class="ehr-kpi-num" id="ehr-kpi-precision" style="color: #83C167;">0.0%</div>
+          <div class="ehr-kpi-num ehr-tone-positive" id="ehr-kpi-precision">0.0%</div>
         </div>
         <div class="ehr-kpi-box">
           <div class="ehr-kpi-label">FPR</div>
-          <div class="ehr-kpi-num" id="ehr-kpi-fpr" style="color: #FC6255;">0.0%</div>
+          <div class="ehr-kpi-num ehr-tone-negative" id="ehr-kpi-fpr">0.0%</div>
         </div>
       </div>
 
       <div class="ehr-tally-row">
         <div class="ehr-tally-box">
           <div class="ehr-tally-label">PASS</div>
-          <div class="ehr-tally-num" id="ehr-cnt-pass" style="color: #83C167;">0</div>
+          <div class="ehr-tally-num ehr-tone-positive" id="ehr-cnt-pass">0</div>
         </div>
         <div class="ehr-tally-box">
           <div class="ehr-tally-label">SPLIT</div>
-          <div class="ehr-tally-num" id="ehr-cnt-split" style="color: #F0AC5F;">0</div>
+          <div class="ehr-tally-num ehr-tone-warning" id="ehr-cnt-split">0</div>
         </div>
         <div class="ehr-tally-box">
           <div class="ehr-tally-label">FAIL</div>
-          <div class="ehr-tally-num" id="ehr-cnt-fail" style="color: #FC6255;">0</div>
+          <div class="ehr-tally-num ehr-tone-negative" id="ehr-cnt-fail">0</div>
         </div>
         <div class="ehr-tally-box">
           <div class="ehr-tally-label">AGREE</div>
-          <div class="ehr-tally-num" id="ehr-cnt-agree" style="color: #5CD0B3;">0%</div>
+          <div class="ehr-tally-num ehr-tone-secondary" id="ehr-cnt-agree">0%</div>
         </div>
       </div>
     </div>
@@ -480,8 +495,19 @@
 <script>
   (function () {
     var ctl = window.ctl || window.WebLectureKit;
+    var T = window.__ctlTheme;
     var cfg = window.__ctlSceneData();
     var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 6.0);
+
+    var cPrimary = T.color('BLUE', '--ctl-accent-primary');
+    var cPositive = T.color('GREEN', '--ctl-accent-positive');
+    var cWarning = T.color('YELLOW', '--ctl-accent-warning');
+    var cWarningFill = T.color('GOLD', '--ctl-accent-warning-fill');
+    var cNegative = T.color('RED', '--ctl-accent-negative');
+    var cInk = T.surface('text_primary', '--ctl-text-primary');
+    var cMuted = T.surface('text_muted', '--ctl-text-muted');
+    var cOnAccent = T.surface('text_on_accent', '--ctl-text-on-accent');
+    var monoFamily = T.fontMono();
 
     var titleEl = document.getElementById('ehr-title');
     var kickerTextEl = document.getElementById('ehr-kicker-text');
@@ -509,7 +535,6 @@
     if (cfg.metric_name && metricNameEl) metricNameEl.textContent = String(cfg.metric_name);
     if (cfg.metric_label && kpiPrimaryLblEl) kpiPrimaryLblEl.textContent = String(cfg.metric_label);
 
-    // Mandatory epistemic disclosure badge (storyboard disclosure_label or ExperimentArtifact fallback)
     var resolvedDisclosure = String(
       cfg.disclosure_label ||
         (cfg.disclosure_note && String(cfg.disclosure_note).length <= 44 ? cfg.disclosure_note : '') ||
@@ -520,12 +545,11 @@
     var formulaTex = String(cfg.formula_tex || '\\kappa = \\frac{P_o - P_e}{1 - P_e}');
     ctl.renderMath(katexBoxEl, formulaTex, { displayMode: false });
 
-    // Storyboard-parameterized operational gauge bands (never hardcoded domain constants when supplied)
     var defaultBands = [
-      { label: 'Draft', short_label: 'DRAFT', min: 0.0, max: 0.5, color: ctl.color('RED', '#FC6255') },
-      { label: 'Floor', short_label: 'FLOOR', min: 0.5, max: 0.65, color: ctl.color('GOLD', '#F0AC5F') },
-      { label: 'Aligned', short_label: 'ALIGNED', min: 0.65, max: 0.8, color: ctl.color('BLUE', '#58C4DD') },
-      { label: 'High Stakes', short_label: 'HIGH', min: 0.8, max: 1.0, color: ctl.color('GREEN', '#83C167') },
+      { label: 'Draft', short_label: 'DRAFT', min: 0.0, max: 0.5, color: cNegative },
+      { label: 'Floor', short_label: 'FLOOR', min: 0.5, max: 0.65, color: cWarning },
+      { label: 'Aligned', short_label: 'ALIGNED', min: 0.65, max: 0.8, color: cPrimary },
+      { label: 'High Stakes', short_label: 'HIGH', min: 0.8, max: 1.0, color: cPositive },
     ];
     var rawBands =
       (Array.isArray(cfg.bands) && cfg.bands.length > 0 && cfg.bands) ||
@@ -581,7 +605,6 @@
     var traces = Array.isArray(cfg.traces) && cfg.traces.length > 0 ? cfg.traces : defaultTraces;
     var frozenMetrics = cfg.metrics && typeof cfg.metrics === 'object' ? cfg.metrics : {};
 
-    // Build D3 segmented operational-band semi-circular gauge
     var svg = window.d3.select('#ehr-gauge-svg');
     var gaugeG = svg.append('g').attr('transform', 'translate(210, 178)');
     var innerR = 112;
@@ -592,11 +615,10 @@
       return -Math.PI / 2 + Math.PI * u;
     }
 
-    // Background band segments
     bandLegendEl.innerHTML = '';
     for (var bi = 0; bi < rawBands.length; bi++) {
       var b = rawBands[bi];
-      var bCol = String(b.color || ctl.color('BLUE', '#58C4DD'));
+      var bCol = String(b.color || cPrimary);
       var segArc = window.d3
         .arc()
         .innerRadius(innerR)
@@ -604,12 +626,12 @@
         .startAngle(_valToAngle(b.min))
         .endAngle(_valToAngle(b.max))
         .padAngle(0.014)
-        .cornerRadius(4);
+        .cornerRadius(2);
       gaugeG
         .append('path')
         .attr('d', segArc())
         .attr('fill', bCol)
-        .attr('fill-opacity', 0.24)
+        .attr('fill-opacity', 0.22)
         .attr('stroke', bCol)
         .attr('stroke-width', 1.5);
 
@@ -622,8 +644,8 @@
           .attr('x', tx.toFixed(1))
           .attr('y', (ty + 5).toFixed(1))
           .attr('text-anchor', 'middle')
-          .attr('fill', '#9BA3B0')
-          .attr('font-family', 'JetBrainsMonoNL, monospace')
+          .attr('fill', cMuted)
+          .attr('font-family', monoFamily)
           .attr('font-size', '17px')
           .text(Number(b.max).toFixed(2));
       }
@@ -645,8 +667,8 @@
       .innerRadius(innerR + 6)
       .outerRadius(outerR - 6)
       .startAngle(-Math.PI / 2)
-      .cornerRadius(6);
-    var fgArcPath = gaugeG.append('path').attr('fill', ctl.color('BLUE', '#58C4DD'));
+      .cornerRadius(2);
+    var fgArcPath = gaugeG.append('path').attr('fill', cPrimary);
 
     var needleLine = gaugeG
       .append('line')
@@ -654,7 +676,7 @@
       .attr('y1', -(innerR - 6))
       .attr('x2', 0)
       .attr('y2', -(outerR + 10))
-      .attr('stroke', '#F0F6FC')
+      .attr('stroke', cInk)
       .attr('stroke-width', 4.5)
       .attr('stroke-linecap', 'round');
 
@@ -662,8 +684,8 @@
       .append('text')
       .attr('text-anchor', 'middle')
       .attr('y', -36)
-      .attr('fill', '#F0F6FC')
-      .attr('font-family', 'JetBrainsMonoNL, monospace')
+      .attr('fill', cInk)
+      .attr('font-family', monoFamily)
       .attr('font-size', '46px')
       .attr('font-weight', '700')
       .text('0.00');
@@ -672,8 +694,8 @@
       .append('text')
       .attr('text-anchor', 'middle')
       .attr('y', -6)
-      .attr('fill', '#9BA3B0')
-      .attr('font-family', 'JetBrainsMonoNL, monospace')
+      .attr('fill', cMuted)
+      .attr('font-family', monoFamily)
       .attr('font-size', '18px')
       .text(String(cfg.gauge_caption || 'RUNNING KAPPA'));
 
@@ -825,7 +847,6 @@
         cardsStackEl.appendChild(card);
       }
 
-      // Update quote-clash spotlight panel
       if (latestClashTrace) {
         clashIdEl.textContent =
           String(latestClashTrace.id || latestClashTrace.trace_id || 'TRACE') +
@@ -847,7 +868,6 @@
         );
       }
 
-      // Compute running kappa, precision, FPR strictly from frozen payload (no hardcoded constants)
       var frac = traces.length > 0 ? visibleCount / traces.length : 0;
       var runKappa = gaugeMin;
       var runPrec = 0.0;
@@ -888,7 +908,7 @@
 
       var clampedK = ctl.clamp(runKappa, gaugeMin, gaugeMax);
       var activeBand = _findBand(clampedK);
-      var bandColor = String((activeBand && activeBand.color) || ctl.color('BLUE', '#58C4DD'));
+      var bandColor = String((activeBand && activeBand.color) || cPrimary);
 
       fgArcPath.attr('d', fgArcGen.endAngle(_valToAngle(clampedK))()).attr('fill', bandColor);
       var needleAng = _valToAngle(clampedK) - Math.PI / 2;
@@ -897,17 +917,19 @@
         .attr('y1', (Math.sin(needleAng) * (innerR - 6)).toFixed(1))
         .attr('x2', (Math.cos(needleAng) * (outerR + 10)).toFixed(1))
         .attr('y2', (Math.sin(needleAng) * (outerR + 10)).toFixed(1))
-        .attr('stroke', '#F0F6FC');
+        .attr('stroke', cInk);
 
       gaugeValueText.text(clampedK.toFixed(decimals));
       bandPillEl.textContent = String((activeBand && activeBand.label) || 'BAND').toUpperCase();
       bandPillEl.style.background = bandColor;
+      bandPillEl.style.color =
+        T.isLight() && bandColor.toUpperCase() === cWarningFill.toUpperCase() ? cInk : cOnAccent;
 
       kpiKappaEl.textContent = clampedK.toFixed(decimals);
       kpiKappaEl.style.color = bandColor;
       kpiPrecEl.textContent = (ctl.clamp01(runPrec) * 100).toFixed(1) + '%';
       kpiFprEl.textContent = (ctl.clamp01(runFpr) * 100).toFixed(1) + '%';
-      kpiFprEl.style.color = runFpr > 0.25 ? '#FC6255' : runFpr > 0.12 ? '#F0AC5F' : '#83C167';
+      kpiFprEl.style.color = runFpr > 0.25 ? cNegative : runFpr > 0.12 ? cWarning : cPositive;
       return true;
     }
 

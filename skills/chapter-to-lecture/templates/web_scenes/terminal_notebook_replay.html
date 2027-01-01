@@ -53,20 +53,26 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 18px;
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--ctl-blue, #58C4DD);
+    color: var(--ctl-accent-primary);
   }
 
+  /* F11: Code inset styled strictly via surface_code / border_code / code_ink / syntax-* */
   .tnr-diff-list {
     display: flex;
     flex-direction: column;
     gap: 6px;
     overflow: hidden;
     flex: 1;
+    padding: 12px;
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface-code);
+    border: 1px solid var(--ctl-border-code);
+    color: var(--ctl-code-ink);
   }
 
   .tnr-diff-row {
@@ -74,44 +80,44 @@
     align-items: baseline;
     gap: 12px;
     padding: 6px 12px;
-    border-radius: 6px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    border-radius: var(--ctl-card-radius, 2px);
+    font-family: var(--ctl-font-mono);
     font-size: 18px;
     line-height: 1.4;
     white-space: pre;
     overflow: hidden;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-code-ink);
   }
 
   .tnr-diff-row.kind-removed {
-    background: rgba(252, 98, 85, 0.14);
-    border-left: 3px solid var(--ctl-red, #FC6255);
+    background: var(--ctl-syntax-diff-del-bg);
+    border-left: 3px solid var(--ctl-syntax-operator);
   }
 
   .tnr-diff-row.kind-added {
-    background: rgba(131, 193, 103, 0.16);
-    border-left: 3px solid var(--ctl-green, #83C167);
+    background: var(--ctl-syntax-diff-add-bg);
+    border-left: 3px solid var(--ctl-syntax-string);
   }
 
   .tnr-diff-row.kind-context {
-    background: rgba(13, 17, 23, 0.65);
-    border-left: 3px solid var(--ctl-card-border, #30363D);
+    background: transparent;
+    border-left: 3px solid var(--ctl-border-code);
   }
 
-  .tnr-diff-row .k, .tnr-diff-row .kd, .tnr-diff-row .kn, .tnr-diff-row .kc { color: #58C4DD; font-weight: 600; }
-  .tnr-diff-row .nf, .tnr-diff-row .nc { color: #FFFF00; font-weight: 600; }
-  .tnr-diff-row .nb, .tnr-diff-row .bp { color: #5CD0B3; }
-  .tnr-diff-row .s, .tnr-diff-row .s1, .tnr-diff-row .s2 { color: #83C167; }
-  .tnr-diff-row .c, .tnr-diff-row .c1 { color: #9BA3B0; font-style: italic; }
-  .tnr-diff-row .mi, .tnr-diff-row .mf { color: #F0AC5F; }
-  .tnr-diff-row .o, .tnr-diff-row .ow { color: #FF862F; }
+  .tnr-diff-row .k, .tnr-diff-row .kd, .tnr-diff-row .kn, .tnr-diff-row .kc { color: var(--ctl-syntax-keyword); font-weight: 700; }
+  .tnr-diff-row .nf, .tnr-diff-row .nc { color: var(--ctl-syntax-function); font-weight: 700; }
+  .tnr-diff-row .nb, .tnr-diff-row .bp { color: var(--ctl-syntax-type-name); }
+  .tnr-diff-row .s, .tnr-diff-row .s1, .tnr-diff-row .s2 { color: var(--ctl-syntax-string); }
+  .tnr-diff-row .c, .tnr-diff-row .c1 { color: var(--ctl-syntax-comment); font-style: italic; }
+  .tnr-diff-row .mi, .tnr-diff-row .mf { color: var(--ctl-syntax-number); }
+  .tnr-diff-row .o, .tnr-diff-row .ow { color: var(--ctl-syntax-operator); }
 
   #xterm-container {
     width: 100%;
     height: 344px;
-    border-radius: 10px;
-    background: var(--ctl-card-bg-bottom, #0B0F17);
-    border: 1px solid var(--ctl-card-border, #30363D);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface-code);
+    border: 1px solid var(--ctl-border-code);
     padding: 8px 10px;
     overflow: hidden;
   }
@@ -134,10 +140,10 @@
   }
 
   .tnr-cell {
-    border-radius: 10px;
+    border-radius: var(--ctl-card-radius, 2px);
     padding: 12px 14px;
-    background: var(--ctl-card-bg, #0D1117);
-    border: 1px solid var(--ctl-card-border, #30363D);
+    background: var(--ctl-bg-canvas);
+    border: 1px solid var(--ctl-border);
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -145,16 +151,16 @@
   }
 
   .tnr-cell-tag {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
   }
 
   .tnr-cell-val {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 30px;
     font-weight: 700;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
 
   .tnr-kpi-col {
@@ -166,9 +172,9 @@
 
   .tnr-kpi-card {
     padding: 12px 16px;
-    border-radius: 10px;
-    background: var(--ctl-card-bg-elevated, #161B22);
-    border: 1px solid var(--ctl-card-border, #30363D);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-bg-canvas);
+    border: 1px solid var(--ctl-border);
     display: flex;
     align-items: baseline;
     justify-content: space-between;
@@ -177,14 +183,14 @@
 
   .tnr-kpi-label {
     font-size: 24px;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
   }
 
   .tnr-kpi-num {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 30px;
     font-weight: 700;
-    color: var(--ctl-green, #83C167);
+    color: var(--ctl-accent-positive);
   }
 {% endblock %}
 
@@ -194,7 +200,7 @@
       <div class="ctl-kicker" id="tnr-kicker">{{ spec.kicker | default('NOTEBOOK EXECUTION REPLAY') }}</div>
       <h1 class="ctl-title" id="tnr-title">{{ spec.title | default('Judge Calibration Run') }}</h1>
     </div>
-    <div class="ctl-pill" id="tnr-status-pill" style="background: rgba(240, 172, 95, 0.16); color: #F0AC5F; border: 1px solid #F0AC5F;">
+    <div class="ctl-pill ctl-pill-warning" id="tnr-status-pill">
       EDITING
     </div>
   </div>
@@ -205,7 +211,7 @@
         <span id="tnr-cell-title">{{ spec.cell_title | default('CELL DIFF') }}</span>
         <span>{{ spec.language | default('python') }}</span>
       </div>
-      <div class="tnr-diff-list" id="tnr-diff-list">
+      <div class="tnr-diff-list" id="tnr-diff-list" data-code-inset="true">
         {% if spec.rendered_diff_lines is defined and spec.rendered_diff_lines %}
           {% for ln in spec.rendered_diff_lines %}
             <div class="tnr-diff-row kind-{{ ln.kind }}" data-diff-row="true">
@@ -223,7 +229,7 @@
           <span>EXECUTION TERMINAL</span>
           <span id="tnr-term-meta">ANSI · 58×13</span>
         </div>
-        <div id="xterm-container"></div>
+        <div id="xterm-container" data-code-inset="true"></div>
       </div>
 
       <div class="ctl-panel tnr-metrics-panel" data-no-overlap="true" data-anchor="confusion_panel">
@@ -245,8 +251,17 @@
 <script>
   (function () {
     var ctl = window.ctl || window.WebLectureKit;
+    var T = window.__ctlTheme;
     var cfg = window.__ctlSceneData();
     var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 5.0);
+
+    var cPrimary = T.color('BLUE', '--ctl-accent-primary');
+    var cPositive = T.color('GREEN', '--ctl-accent-positive');
+    var cWarning = T.color('YELLOW', '--ctl-accent-warning');
+    var cNegative = T.color('RED', '--ctl-accent-negative');
+    var cCodeBg = T.surface('surface_code', '--ctl-surface-code');
+    var cCodeInk = T.surface('code_ink', '--ctl-code-ink');
+    var monoFamily = T.fontMono();
 
     var titleEl = document.getElementById('tnr-title');
     var kickerEl = document.getElementById('tnr-kicker');
@@ -258,7 +273,6 @@
     if (cfg.title && titleEl) titleEl.textContent = String(cfg.title);
     if (cfg.kicker && kickerEl) kickerEl.textContent = String(cfg.kicker);
 
-    // Populate fallback diff rows from Seam B data if compile-time Pygments rows were absent
     if (diffListEl.children.length === 0) {
       var fallbackLines = Array.isArray(cfg.diff_lines) && cfg.diff_lines.length > 0
         ? cfg.diff_lines
@@ -284,29 +298,40 @@
     }
     var diffRows = Array.from(diffListEl.querySelectorAll('[data-diff-row]'));
 
-    // Mount real @xterm/xterm 6.0.0 terminal (>= 18px mono, <= 66x24)
+    // Mount real @xterm/xterm 6.0.0 terminal calibrated to surface_code + syntax tokens (F11)
+    var xtermTheme = {
+      background: cCodeBg,
+      foreground: cCodeInk,
+      cursor: T.syntax('function', '--ctl-syntax-function'),
+      black: cCodeBg,
+      red: T.syntax('operator', '--ctl-syntax-operator'),
+      green: T.syntax('string', '--ctl-syntax-string'),
+      yellow: T.syntax('number', '--ctl-syntax-number'),
+      blue: T.syntax('function', '--ctl-syntax-function'),
+      magenta: T.syntax('keyword', '--ctl-syntax-keyword'),
+      cyan: T.syntax('type_name', '--ctl-syntax-type-name'),
+      white: cCodeInk,
+      brightBlack: T.syntax('comment', '--ctl-syntax-comment'),
+      brightRed: T.syntax('operator', '--ctl-syntax-operator'),
+      brightGreen: T.syntax('string', '--ctl-syntax-string'),
+      brightYellow: T.syntax('number', '--ctl-syntax-number'),
+      brightBlue: T.syntax('function', '--ctl-syntax-function'),
+      brightMagenta: T.syntax('keyword', '--ctl-syntax-keyword'),
+      brightCyan: T.syntax('type_name', '--ctl-syntax-type-name'),
+      brightWhite: cCodeInk,
+    };
+
     var TerminalCtor = window.Terminal || (window.xterm && window.xterm.Terminal);
     var term = new TerminalCtor({
       cols: 58,
       rows: 13,
-      fontFamily: 'JetBrainsMonoNL, monospace',
+      fontFamily: monoFamily,
       fontSize: 18,
       lineHeight: 1.24,
       cursorBlink: false,
       disableStdin: true,
       scrollback: 0,
-      theme: {
-        background: '#0B0F17',
-        foreground: '#F0F6FC',
-        black: '#06090F',
-        red: '#FC6255',
-        green: '#83C167',
-        yellow: '#F0AC5F',
-        blue: '#58C4DD',
-        magenta: '#9A72AC',
-        cyan: '#5CD0B3',
-        white: '#F0F6FC',
-      },
+      theme: xtermTheme,
     });
     term.open(document.getElementById('xterm-container'));
 
@@ -319,7 +344,6 @@
           { at_ratio: 0.78, text: '\x1b[32mDONE\x1b[0m metrics persisted to report' },
         ];
 
-    // Live 2x2 Confusion Matrix + KPI Cards formatted directly from frozen __ctlData floats
     var cmRaw = cfg.confusion_matrix || [[0, 0], [0, 0]];
     var cmLabels = Array.isArray(cfg.matrix_labels) && cfg.matrix_labels.length === 4
       ? cfg.matrix_labels
@@ -330,7 +354,7 @@
       Number((cmRaw[1] && cmRaw[1][0]) || 0),
       Number((cmRaw[1] && cmRaw[1][1]) || 0),
     ];
-    var cmColors = ['#83C167', '#FC6255', '#F0AC5F', '#58C4DD'];
+    var cmColors = [cPositive, cNegative, cWarning, cPrimary];
     var cmValNodes = [];
     for (var ci = 0; ci < 4; ci++) {
       var cell = document.createElement('div');
@@ -351,8 +375,8 @@
     var kpis = Array.isArray(cfg.kpis) && cfg.kpis.length > 0
       ? cfg.kpis
       : [
-          { label: 'Score A', value: 0.0, decimals: 2, suffix: '', color: '#58C4DD' },
-          { label: 'Score B', value: 0.0, decimals: 2, suffix: '', color: '#83C167' },
+          { label: 'Score A', value: 0.0, decimals: 2, suffix: '', color: cPrimary },
+          { label: 'Score B', value: 0.0, decimals: 2, suffix: '', color: cPositive },
         ];
     var kpiValNodes = [];
     for (var ki = 0; ki < kpis.length; ki++) {
@@ -364,7 +388,7 @@
       kl.textContent = String(kSpec.label || ('Metric ' + (ki + 1)));
       var kv = document.createElement('span');
       kv.className = 'tnr-kpi-num';
-      kv.style.color = String(kSpec.color || '#83C167');
+      kv.style.color = String(kSpec.color || cPositive);
       kv.textContent = '0.00';
       card.appendChild(kl);
       card.appendChild(kv);
@@ -394,22 +418,20 @@
       var t = ctl.clamp(Number(tSeconds) || 0, 0, DURATION);
       var u = ctl.clamp01(t / DURATION);
 
-      // Update status pill deterministically
       if (u < 0.25) {
         statusPillEl.textContent = 'EDITING';
-        statusPillEl.style.color = '#F0AC5F';
-        statusPillEl.style.borderColor = '#F0AC5F';
+        statusPillEl.style.color = cWarning;
+        statusPillEl.style.borderColor = cWarning;
       } else if (u < 0.75) {
         statusPillEl.textContent = 'RUNNING';
-        statusPillEl.style.color = '#58C4DD';
-        statusPillEl.style.borderColor = '#58C4DD';
+        statusPillEl.style.color = cPrimary;
+        statusPillEl.style.borderColor = cPrimary;
       } else {
         statusPillEl.textContent = 'PASSED';
-        statusPillEl.style.color = '#83C167';
-        statusPillEl.style.borderColor = '#83C167';
+        statusPillEl.style.color = cPositive;
+        statusPillEl.style.borderColor = cPositive;
       }
 
-      // Reveal code diff lines smoothly
       var nRows = Math.max(1, diffRows.length);
       for (var ri = 0; ri < diffRows.length; ri++) {
         var rStart = (ri / nRows) * 0.24;
@@ -417,7 +439,6 @@
         diffRows[ri].style.opacity = String(rP.toFixed(4));
       }
 
-      // Compute visible terminal lines for timestamp t
       var linesOut = [];
       for (var ti = 0; ti < termSteps.length; ti++) {
         var st = termSteps[ti];
@@ -433,7 +454,6 @@
         await ctl.flush();
       }
 
-      // Interpolate confusion matrix & KPI numbers directly from frozen __ctlData floats
       var mP = ctl.progress(u, 0.55, 0.88, 'out_cubic');
       for (var mi = 0; mi < 4; mi++) {
         cmValNodes[mi].textContent = String(Math.round(cmFlat[mi] * mP));

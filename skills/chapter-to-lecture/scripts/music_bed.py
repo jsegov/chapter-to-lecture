@@ -55,6 +55,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+import ctl_tokens
 import schemas
 
 logger = logging.getLogger("chapter_to_lecture.music_bed")
@@ -112,6 +113,35 @@ STEM_PROMPTS: dict[str, str] = {
         "chamber strings and a clean natural fade-out. Strictly instrumental, no vocals, no drums."
     ),
 }
+
+# V6 optional studio acoustic timbre hints for fresh stem generation (opt-in only;
+# default prompts and <BOOK_DIR>/music_vertical/ caches stay 100% unchanged for $0 reuse).
+THEME_MUSIC_MOOD_NOTES: dict[str, str] = {
+    "warm_chalkboard": (
+        "Intimate late-evening university seminar room warmth; dry close-mic felt piano "
+        "and mellow chamber cello."
+    ),
+    "engineering_vellum": (
+        "Crisp, focused studio workshop clarity; articulate felt piano, clean muted marimba "
+        "pulse, and light chamber strings."
+    ),
+    "editorial_broadsheet": (
+        "Refined print-essay chamber acoustics; expressive felt piano and warm resonant cello."
+    ),
+}
+
+
+def resolve_theme_music_mood_note(theme_mood_hint: str | None) -> str | None:
+    """Resolve an optional V6 theme ID into its opt-in studio acoustic timbre hint."""
+    if theme_mood_hint is None or not str(theme_mood_hint).strip():
+        return None
+    cleaned = str(theme_mood_hint).strip()
+    ctl_tokens.check_not_removed_obsidian_theme(cleaned, source="music_bed.theme_mood_hint")
+    if cleaned not in THEME_MUSIC_MOOD_NOTES:
+        valid = ", ".join(sorted(THEME_MUSIC_MOOD_NOTES))
+        raise ValueError(f"Unsupported theme_mood_hint {cleaned!r}; expected one of: {valid}")
+    return THEME_MUSIC_MOOD_NOTES[cleaned]
+
 
 # ---------------------------------------------------------------------------
 # V5 Milestone 2C: Phase-Locked Vertical `lyria-4` Stem Kit Constants
@@ -614,9 +644,13 @@ def build_lyria_request_kwargs(
     mood: str,
     *,
     curiosity_ref_wav_bytes: bytes | None = None,
+    theme_mood_hint: str | None = None,
 ) -> dict[str, Any]:
     """Construct verified ``lyria-4`` ``interactions.create`` kwargs (NO system_instruction)."""
     prompt = STEM_PROMPTS[mood]
+    mood_note = resolve_theme_music_mood_note(theme_mood_hint)
+    if mood_note:
+        prompt = f"{prompt} {mood_note}"
     if mood == "curiosity" or curiosity_ref_wav_bytes is None:
         req_input: Any = prompt
     else:
@@ -644,6 +678,7 @@ def ensure_cached_lyria_stems(
     force_regenerate: bool = False,
     dry_run: bool = False,
     client: Any | None = None,
+    theme_mood_hint: str | None = None,
 ) -> tuple[dict[str, Path], int]:
     """Ensure all 4 ``lyria-4`` stems exist in persistent local app-data cache.
 
@@ -698,6 +733,7 @@ def ensure_cached_lyria_stems(
         kwargs = build_lyria_request_kwargs(
             mood,
             curiosity_ref_wav_bytes=None if mood == "curiosity" else curiosity_bytes,
+            theme_mood_hint=theme_mood_hint,
         )
         interaction = api_client.interactions.create(**kwargs)
         payload = _extract_audio_payload(interaction)
@@ -1108,6 +1144,7 @@ def build_vertical_lyria_request_kwargs(
     parent_wav_bytes: bytes | None = None,
     stem_spec: VerticalStemSpec | None = None,
     parent_spec: VerticalStemSpec | None = None,
+    theme_mood_hint: str | None = None,
 ) -> dict[str, Any]:
     """Construct verified ``lyria-4`` kwargs for the 1-stem-per-turn vertical kit.
 
@@ -1123,9 +1160,13 @@ def build_vertical_lyria_request_kwargs(
     if spec.edit_operation == "master":
         if spec.parent_stem is not None or parent_interaction_id is not None:
             raise ValueError(f"Master stem {spec.stem_key!r} must not reference a parent stem.")
+        prompt = spec.prompt
+        mood_note = resolve_theme_music_mood_note(theme_mood_hint)
+        if mood_note:
+            prompt = f"{prompt} {mood_note}"
         return {
             "model": LYRIA_MODEL,
-            "input": spec.prompt,
+            "input": prompt,
             "store": True,
             "response_format": {"type": "audio", "mime_type": "audio/wav"},
         }
@@ -1196,6 +1237,7 @@ def ensure_cached_vertical_lyria_stems(
     force_regenerate: bool = False,
     dry_run: bool = False,
     client: Any | None = None,
+    theme_mood_hint: str | None = None,
 ) -> tuple[dict[str, Path], int, dict[str, dict[str, Any]]]:
     """Ensure all 4 phase-locked vertical ``lyria-4`` stems exist in book cache.
 
@@ -1272,6 +1314,7 @@ def ensure_cached_vertical_lyria_stems(
             stem_key,
             parent_interaction_id=parent_id,
             parent_wav_bytes=parent_bytes,
+            theme_mood_hint=theme_mood_hint,
         )
         interaction = api_client.interactions.create(**kwargs)
         payload = _extract_audio_payload(interaction)
@@ -2289,6 +2332,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Inspect cache and plan spans without API calls or audio writes.",
     )
+    parser.add_argument(
+        "--theme-mood-hint",
+        choices=schemas.VALID_THEME_IDS,
+        default=None,
+        help=(
+            "Optional V6 theme timbre cue appended only during fresh stem creation "
+            "(omitted by default so existing D-minor stems reuse at $0.00 across all 3 themes)."
+        ),
+    )
     return parser
 
 
@@ -2382,6 +2434,7 @@ def _run_vertical_stems_pipeline(
             force_regenerate=args.force_regenerate,
             dry_run=args.dry_run,
             client=client,
+            theme_mood_hint=getattr(args, "theme_mood_hint", None),
         )
 
     if args.dry_run:
@@ -2541,6 +2594,7 @@ def main(argv: list[str] | None = None, *, client: Any | None = None) -> int:
                 force_regenerate=args.force_regenerate,
                 dry_run=args.dry_run,
                 client=client,
+                theme_mood_hint=getattr(args, "theme_mood_hint", None),
             )
 
         if args.dry_run:

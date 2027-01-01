@@ -7,7 +7,7 @@
   ],
   "max_total_bytes": 3145728,
   "total_files": 38,
-  "total_bytes": 2420903,
+  "total_bytes": 2426109,
   "libraries": [
     {
       "id": "d3",
@@ -266,7 +266,7 @@
       "version": "1.0.0",
       "license": "MIT",
       "license_file": "ctl/LICENSE.txt",
-      "total_bytes": 25902,
+      "total_bytes": 31108,
       "files": [
         {
           "path": "ctl/LICENSE.txt",
@@ -275,8 +275,8 @@
         },
         {
           "path": "ctl/web_lecture_kit.js",
-          "bytes": 24814,
-          "sha256": "8ffab73e37763f7c3154b5ca31c291db3569f6ce7c27efca40fa39f93f31d332"
+          "bytes": 30020,
+          "sha256": "6652e959d473d55761479bbefc38bbabdbcba336d49e7f165f4f8940f0ac908e"
         }
       ]
     }
@@ -297,8 +297,8 @@
       "package": "chapter-to-lecture/web_lecture_kit",
       "version": "1.0.0",
       "license": "MIT",
-      "bytes": 24814,
-      "sha256": "8ffab73e37763f7c3154b5ca31c291db3569f6ce7c27efca40fa39f93f31d332"
+      "bytes": 30020,
+      "sha256": "6652e959d473d55761479bbefc38bbabdbcba336d49e7f165f4f8940f0ac908e"
     },
     {
       "path": "d3/LICENSE.txt",

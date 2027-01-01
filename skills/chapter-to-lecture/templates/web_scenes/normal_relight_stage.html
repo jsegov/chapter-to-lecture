@@ -28,8 +28,16 @@
     pointer-events: none;
     background: radial-gradient(
       ellipse 78% 72% at 50% 48%,
-      rgba(6, 9, 15, 0.0) 46%,
-      rgba(3, 5, 9, 0.74) 100%
+      transparent 48%,
+      color-mix(in srgb, var(--ctl-bg-edge) 56%, transparent) 100%
+    );
+  }
+
+  [data-polarity="light_paper"] .nrs-vignette {
+    background: radial-gradient(
+      ellipse 80% 74% at 50% 48%,
+      transparent 56%,
+      color-mix(in srgb, var(--ctl-bg-edge) 28%, transparent) 100%
     );
   }
 
@@ -49,16 +57,22 @@
   .nrs-title-card {
     max-width: 960px;
     padding: 16px 24px;
-    border-radius: 14px;
-    background: rgba(11, 15, 23, 0.86);
-    border: 1.5px solid rgba(48, 54, 61, 0.90);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: color-mix(in srgb, var(--ctl-surface) 92%, transparent);
+    border: 1.5px solid var(--ctl-border);
+  }
+
+  [data-polarity="light_paper"] .nrs-title-card,
+  [data-polarity="light_paper"] .nrs-light-hud,
+  [data-polarity="light_paper"] .nrs-callout-strip {
+    background: color-mix(in srgb, var(--ctl-surface-elevated) 94%, transparent);
   }
 
   .nrs-light-hud {
     padding: 14px 22px;
-    border-radius: 14px;
-    background: rgba(13, 17, 23, 0.90);
-    border: 1.5px solid rgba(88, 196, 221, 0.55);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: color-mix(in srgb, var(--ctl-surface) 92%, transparent);
+    border: 1.5px solid color-mix(in srgb, var(--ctl-accent-primary) 55%, var(--ctl-border));
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -70,24 +84,24 @@
     display: inline-flex;
     align-items: center;
     gap: 10px;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 18px;
     font-weight: 700;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
 
   .nrs-hud-sub {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
   }
 
   .nrs-swatch {
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    border: 1.5px solid #F0F6FC;
-    background: #58C4DD;
+    border: 1.5px solid var(--ctl-text-primary);
+    background: var(--ctl-accent-primary);
     flex-shrink: 0;
   }
 
@@ -100,9 +114,9 @@
 
   .nrs-callout-strip {
     padding: 16px 24px;
-    border-radius: 14px;
-    background: rgba(11, 15, 23, 0.88);
-    border: 1.5px solid rgba(48, 54, 61, 0.92);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: color-mix(in srgb, var(--ctl-surface) 92%, transparent);
+    border: 1.5px solid var(--ctl-border);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -118,35 +132,35 @@
   }
 
   .nrs-callout-tag {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--ctl-blue, #58C4DD);
+    color: var(--ctl-accent-primary);
   }
 
   .nrs-callout-body {
     font-size: 24px;
     line-height: 1.35;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
 
   #nrs-katex-box {
     font-size: 26px;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
     flex-shrink: 0;
   }
 
   .nrs-ctrl-label {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
 
   .nrs-ctrl-slider {
     width: 170px;
-    accent-color: var(--ctl-blue, #58C4DD);
+    accent-color: var(--ctl-accent-primary);
   }
 {% endblock %}
 
@@ -159,10 +173,10 @@
   <div class="nrs-hud-top">
     <div class="nrs-title-card" id="nrs-header" data-hud="true" data-no-overlap="true" data-anchor="scene_header">
       <div class="ctl-kicker" id="nrs-kicker">
-        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('sparkles'), color=spec.accent_hex | default('#58C4DD'), size=22) }}{% endif %}
-        <span id="nrs-kicker-text">{{ spec.kicker | default('3D NORMAL SPOTLIGHT STAGE') }}</span>
+        {% if icon is defined and icon is callable %}{{ icon(spec.icon | default('sparkles'), color=spec.accent_hex | default('currentColor'), size=22) }}{% endif %}
+        <span id="nrs-kicker-text">{{ spec.kicker | default('3D NORMAL STUDIO STAGE') }}</span>
       </div>
-      <h1 class="ctl-title" id="nrs-title">{{ spec.title | default('Virtual Spotlight Surface Relighting') }}</h1>
+      <h1 class="ctl-title" id="nrs-title">{{ spec.title | default('Virtual Studio Surface Relighting') }}</h1>
     </div>
 
     <div class="nrs-light-hud" id="nrs-light-hud" data-hud="true" data-no-overlap="true" data-anchor="light_hud">
@@ -170,15 +184,15 @@
         <span class="nrs-swatch" id="nrs-tint-swatch"></span>
         <span id="nrs-light-vec">L = (0.00, 0.50, 0.87)</span>
       </div>
-      <span class="nrs-hud-sub" id="nrs-ambient-readout">AMB FLOOR 0.80 · SPECULAR ACTIVE</span>
+      <span class="nrs-hud-sub" id="nrs-ambient-readout">AMB FLOOR 0.84 · MATTE STUDIO</span>
     </div>
   </div>
 
   <div class="nrs-bottom-wrap">
     <div class="nrs-callout-strip" id="nrs-callout-strip" data-no-overlap="true" data-anchor="relight_callout">
       <div class="nrs-callout-left">
-        <span class="nrs-callout-tag" id="nrs-callout-tag">SPOTLIGHT FOCUS</span>
-        <p class="nrs-callout-body" id="nrs-callout-body">Deterministic camera-space normal map relighting with preserved obsidian floor.</p>
+        <span class="nrs-callout-tag" id="nrs-callout-tag">STUDIO LIGHT FOCUS</span>
+        <p class="nrs-callout-body" id="nrs-callout-body">Deterministic camera-space normal map relighting with preserved matte tonal floor.</p>
       </div>
       <div id="nrs-katex-box"></div>
     </div>
@@ -194,9 +208,22 @@
 <script>
   (function () {
     var ctl = window.ctl || window.WebLectureKit;
+    var T = window.__ctlTheme;
+    var tok = T.tokens();
+    var sub = tok.sub_engines && typeof tok.sub_engines === 'object' ? tok.sub_engines : {};
+    var isLight = T.isLight();
     var cfg = window.__ctlSceneData();
     var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 5.0);
-    var MIN_AMBIENT_FLOOR = 0.78;
+    var MIN_AMBIENT_FLOOR = Number(sub.relight_ambient_floor != null ? sub.relight_ambient_floor : isLight ? 0.90 : 0.84);
+    var DEFAULT_LIGHT_HEX = String(sub.relight_light_hex || T.surface('text_primary', '--ctl-text-primary'));
+    var CANVAS_BG_HEX = T.surface('canvas_bg', '--ctl-bg-canvas');
+    var SURFACE_HEX = T.surface('surface', '--ctl-surface');
+    var ELEVATED_HEX = T.surface('surface_elevated', '--ctl-surface-elevated');
+    var BORDER_HEX = T.surface('border', '--ctl-border');
+    var PRIMARY_HEX = T.color('BLUE', '--ctl-accent-primary');
+    var WARNING_HEX = T.color('YELLOW', '--ctl-accent-warning');
+    var POSITIVE_HEX = T.color('GREEN', '--ctl-accent-positive');
+    var PEAK_CAP = Number(isLight ? 0.99 : 0.90) * 255.0;
 
     var rootEl = document.getElementById('scene-root');
     var canvas = document.getElementById('nrs-canvas');
@@ -218,6 +245,24 @@
         'I = \\max(a_0,\\, a_0 + k_d(\\mathbf{N}\\cdot\\mathbf{L})) + k_s(\\mathbf{N}\\cdot\\mathbf{H})^\\alpha'
     );
     ctl.renderMath(katexBoxEl, formulaTex, { displayMode: false });
+
+    function _parseHexRgb01(hexStr) {
+      var clean = String(hexStr || DEFAULT_LIGHT_HEX).replace('#', '').trim();
+      if (clean.length === 3) {
+        clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
+      }
+      if (clean.length !== 6) return [0.95, 0.93, 0.89];
+      return [
+        parseInt(clean.slice(0, 2), 16) / 255.0,
+        parseInt(clean.slice(2, 4), 16) / 255.0,
+        parseInt(clean.slice(4, 6), 16) / 255.0,
+      ];
+    }
+
+    function _parseHexRgb255(hexStr) {
+      var f = _parseHexRgb01(hexStr);
+      return [f[0] * 255.0, f[1] * 255.0, f[2] * 255.0];
+    }
 
     var W = canvas.width;
     var H = canvas.height;
@@ -265,10 +310,17 @@
       }
     }
 
-    // Crisp deterministic procedural obsidian normal-sphere + twin angled monoliths fallback
+    // Crisp deterministic procedural theme-matched matte plaster/slate study sphere + twin blocks
     function _buildProceduralNormalStage() {
       var baseRgba = new Uint8ClampedArray(PIXEL_COUNT * 4);
       var normRgba = new Uint8ClampedArray(PIXEL_COUNT * 4);
+
+      var bgRgb = _parseHexRgb255(CANVAS_BG_HEX);
+      var surfRgb = _parseHexRgb255(SURFACE_HEX);
+      var elevRgb = _parseHexRgb255(ELEVATED_HEX);
+      var bordRgb = _parseHexRgb255(BORDER_HEX);
+      var acc1Rgb = _parseHexRgb255(PRIMARY_HEX);
+      var acc2Rgb = _parseHexRgb255(WARNING_HEX);
 
       var cx = W * 0.50;
       var cy = H * 0.46;
@@ -285,15 +337,19 @@
           var idx = py * W + px;
           var o = idx * 4;
 
-          // Subtle obsidian studio backdrop with deterministic grid
           var dxCenter = (px - cx) / (W * 0.55);
           var dyCenter = (py - cy) / (H * 0.55);
-          var radFade = ctl.clamp01(1.0 - Math.hypot(dxCenter, dyCenter) * 0.75);
+          var radFade = ctl.clamp01(1.0 - Math.hypot(dxCenter, dyCenter) * 0.72);
           var gridHit = px % 48 === 0 || py % 48 === 0 ? 1 : 0;
+          var gridMix = gridHit * (isLight ? 0.12 : 0.08);
 
-          var bgR = 6 + radFade * 9 + gridHit * 4;
-          var bgG = 9 + radFade * 13 + gridHit * 6;
-          var bgB = 15 + radFade * 20 + gridHit * 9;
+          var bgR = ctl.lerp(bgRgb[0], elevRgb[0], radFade * 0.45);
+          var bgG = ctl.lerp(bgRgb[1], elevRgb[1], radFade * 0.45);
+          var bgB = ctl.lerp(bgRgb[2], elevRgb[2], radFade * 0.45);
+          bgR = ctl.lerp(bgR, bordRgb[0], gridMix);
+          bgG = ctl.lerp(bgG, bordRgb[1], gridMix);
+          bgB = ctl.lerp(bgB, bordRgb[2], gridMix);
+
           var br = bgR;
           var bg = bgG;
           var bb = bgB;
@@ -301,7 +357,7 @@
           var ny = 0.0;
           var nz = 1.0;
 
-          // Center frosted obsidian geodesic sphere with smooth analytic anti-aliasing
+          // Center matte geometric study sphere with smooth analytic anti-aliasing
           var sx = (px - cx) / sphereR;
           var sy = -(py - cy) / sphereR;
           var rDist = Math.hypot(sx, sy);
@@ -312,8 +368,8 @@
             var sxc = sx * scaleBack;
             var syc = sy * scaleBack;
             var sz = Math.sqrt(Math.max(0.0, 1.0 - rClamped * rClamped));
-            var latBand = Math.sin(syc * 10.0) * 0.05;
-            var lonBand = Math.sin(Math.atan2(sxc, sz) * 8.0) * 0.05;
+            var latBand = Math.sin(syc * 10.0) * 0.04;
+            var lonBand = Math.sin(Math.atan2(sxc, sz) * 8.0) * 0.04;
             var magS = Math.hypot(sxc + lonBand, syc + latBand, sz);
             var snx = (sxc + lonBand) / magS;
             var sny = (syc + latBand) / magS;
@@ -323,37 +379,35 @@
             nz = ctl.lerp(1.0, snz, cov);
 
             var eqBand = Math.exp(-Math.pow(syc * 8.5, 2.0));
-            var rim = Math.pow(1.0 - sz, 2.3);
-            var sR = 24 + rim * 30 + eqBand * 44;
-            var sG = 34 + rim * 58 + eqBand * 116;
-            var sB = 48 + rim * 84 + eqBand * 132;
+            var rim = Math.pow(1.0 - sz, 2.2);
+            var sR = ctl.lerp(surfRgb[0], acc1Rgb[0], clampMix(eqBand * 0.36 + rim * 0.24));
+            var sG = ctl.lerp(surfRgb[1], acc1Rgb[1], clampMix(eqBand * 0.36 + rim * 0.24));
+            var sB = ctl.lerp(surfRgb[2], acc1Rgb[2], clampMix(eqBand * 0.36 + rim * 0.24));
             br = ctl.lerp(bgR, sR, cov);
             bg = ctl.lerp(bgG, sG, cov);
             bb = ctl.lerp(bgB, sB, cov);
           } else if (px >= leftX0 && px <= leftX1 && py >= monoY0 && py <= monoY1) {
-            // Left beveled architectural obsidian monolith
             var uL = (px - leftX0) / (leftX1 - leftX0);
             var bevelL = uL < 0.5 ? -0.68 : 0.42;
             var magL = Math.hypot(bevelL, 0.24, 0.72);
             nx = bevelL / magL;
             ny = 0.24 / magL;
             nz = 0.72 / magL;
-            var edgeL = Math.abs(uL - 0.5) < 0.035 ? 1.0 : 0.0;
-            br = 20 + edgeL * 45;
-            bg = 28 + edgeL * 110;
-            bb = 40 + edgeL * 125;
+            var edgeL = Math.abs(uL - 0.5) < 0.035 ? 0.55 : 0.0;
+            br = ctl.lerp(surfRgb[0], acc1Rgb[0], edgeL);
+            bg = ctl.lerp(surfRgb[1], acc1Rgb[1], edgeL);
+            bb = ctl.lerp(surfRgb[2], acc1Rgb[2], edgeL);
           } else if (px >= rightX0 && px <= rightX1 && py >= monoY0 && py <= monoY1) {
-            // Right beveled architectural obsidian monolith
             var uR = (px - rightX0) / (rightX1 - rightX0);
             var bevelR = uR < 0.5 ? -0.42 : 0.68;
             var magR = Math.hypot(bevelR, 0.24, 0.72);
             nx = bevelR / magR;
             ny = 0.24 / magR;
             nz = 0.72 / magR;
-            var edgeR = Math.abs(uR - 0.5) < 0.035 ? 1.0 : 0.0;
-            br = 20 + edgeR * 120;
-            bg = 28 + edgeR * 96;
-            bb = 40 + edgeR * 32;
+            var edgeR = Math.abs(uR - 0.5) < 0.035 ? 0.55 : 0.0;
+            br = ctl.lerp(surfRgb[0], acc2Rgb[0], edgeR);
+            bg = ctl.lerp(surfRgb[1], acc2Rgb[1], edgeR);
+            bb = ctl.lerp(surfRgb[2], acc2Rgb[2], edgeR);
           }
 
           baseRgba[o] = ctl.clamp(Math.round(br), 0, 255);
@@ -361,7 +415,6 @@
           baseRgba[o + 2] = ctl.clamp(Math.round(bb), 0, 255);
           baseRgba[o + 3] = 255;
 
-          // Encode into canonical NB3 camera-space normal map RGB: R=(1-nx)/2, G=(1+ny)/2, B=(1+nz)/2
           normRgba[o] = ctl.clamp(Math.round((1.0 - nx) * 0.5 * 255.0), 0, 255);
           normRgba[o + 1] = ctl.clamp(Math.round((1.0 + ny) * 0.5 * 255.0), 0, 255);
           normRgba[o + 2] = ctl.clamp(Math.round((1.0 + nz) * 0.5 * 255.0), 0, 255);
@@ -374,6 +427,10 @@
       sourceMode = 'procedural_sphere';
     }
 
+    function clampMix(v) {
+      return v < 0 ? 0 : v > 0.75 ? 0.75 : v;
+    }
+
     _buildProceduralNormalStage();
 
     function _loadImageToRgba(url) {
@@ -384,7 +441,7 @@
           off.width = W;
           off.height = H;
           var octx = off.getContext('2d', { alpha: false, willReadFrequently: true });
-          octx.fillStyle = '#06090F';
+          octx.fillStyle = CANVAS_BG_HEX;
           octx.fillRect(0, 0, W, H);
           octx.drawImage(img, 0, 0, W, H);
           resolve(octx.getImageData(0, 0, W, H).data);
@@ -414,19 +471,6 @@
         });
     }
 
-    function _parseHexRgb(hexStr) {
-      var clean = String(hexStr || '#58C4DD').replace('#', '').trim();
-      if (clean.length === 3) {
-        clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
-      }
-      if (clean.length !== 6) return [88 / 255, 196 / 255, 221 / 255];
-      return [
-        parseInt(clean.slice(0, 2), 16) / 255.0,
-        parseInt(clean.slice(2, 4), 16) / 255.0,
-        parseInt(clean.slice(4, 6), 16) / 255.0,
-      ];
-    }
-
     function _rgbToHex(rgb01) {
       var r = ctl.clamp(Math.round(rgb01[0] * 255), 0, 255).toString(16).padStart(2, '0');
       var g = ctl.clamp(Math.round(rgb01[1] * 255), 0, 255).toString(16).padStart(2, '0');
@@ -442,40 +486,39 @@
         if (r > 1 || g > 1 || b > 1) return [r / 255, g / 255, b / 255];
         return [ctl.clamp01(r), ctl.clamp01(g), ctl.clamp01(b)];
       }
-      return _parseHexRgb(kf.color || kf.tint_hex || '#58C4DD');
+      return _parseHexRgb01(kf.color || kf.tint_hex || DEFAULT_LIGHT_HEX);
     }
 
-    // Parse light_keyframes strictly from window.__ctlData + window.__ctlAnchors
     var defaultKeyframes = [
       {
         at_ratio: 0.0,
         lx: -0.76,
         ly: 0.42,
         lz: 0.64,
-        color: '#58C4DD',
+        color: DEFAULT_LIGHT_HEX,
         intensity: 1.0,
-        ambient: 0.80,
-        callout: 'Cyan key spotlight sweeps across left architectural bevel and obsidian sphere.',
+        ambient: MIN_AMBIENT_FLOOR,
+        callout: 'Warm matte studio key light rakes across the left architectural study bevel.',
       },
       {
         at_ratio: 0.5,
         lx: 0.04,
         ly: 0.66,
         lz: 0.82,
-        color: '#F0AC5F',
-        intensity: 1.12,
-        ambient: 0.82,
-        callout: 'Zenith amber highlight illuminates top geodesic contours at zero AI flicker.',
+        color: WARNING_HEX,
+        intensity: 1.06,
+        ambient: MIN_AMBIENT_FLOOR,
+        callout: 'Zenith studio lamp illuminates central study contours with zero AI flicker.',
       },
       {
         at_ratio: 1.0,
         lx: 0.78,
         ly: 0.34,
         lz: 0.60,
-        color: '#83C167',
-        intensity: 1.05,
-        ambient: 0.80,
-        callout: 'Emerald spotlight locks onto right facade while ambient stays clamped above 0.78.',
+        color: POSITIVE_HEX,
+        intensity: 1.02,
+        ambient: MIN_AMBIENT_FLOOR,
+        callout: 'Soft directional light settles on the right study facet above matte ambient floor.',
       },
     ];
 
@@ -508,7 +551,7 @@
           lz: lz,
           rgb: _normalizeColorRgb(kf),
           intensity: Math.max(0.0, Number(kf.intensity != null ? kf.intensity : 1.0)),
-          ambient: Math.max(MIN_AMBIENT_FLOOR, Number(kf.ambient != null ? kf.ambient : cfg.ambient_floor != null ? cfg.ambient_floor : 0.80)),
+          ambient: Math.max(MIN_AMBIENT_FLOOR, Number(kf.ambient != null ? kf.ambient : cfg.ambient_floor != null ? cfg.ambient_floor : MIN_AMBIENT_FLOOR)),
           callout: String(kf.callout || kf.caption || cfg.callout || 'Deterministic camera-space normal map relighting.'),
         };
       })
@@ -516,9 +559,9 @@
         return a.at_s - b.at_s;
       });
 
-    var diffGain = Number(cfg.diffuse_strength != null ? cfg.diffuse_strength : 0.62);
-    var specGain = Number(cfg.specular_strength != null ? cfg.specular_strength : 0.34);
-    var shininess = Math.max(4.0, Number(cfg.shininess != null ? cfg.shininess : 28.0));
+    var diffGain = Number(cfg.diffuse_strength != null ? cfg.diffuse_strength : isLight ? 0.16 : 0.24);
+    var specGain = Number(cfg.specular_strength != null ? cfg.specular_strength : sub.relight_specular != null ? sub.relight_specular : isLight ? 0.04 : 0.08);
+    var shininess = Math.max(4.0, Number(cfg.shininess != null ? cfg.shininess : isLight ? 10.0 : 14.0));
 
     ctl.sfx('whoosh_in', 0.05, -2.0);
     if (keyframes.length > 1) {
@@ -568,18 +611,16 @@
       var ly = rawLy / lMag;
       var lz = rawLz / lMag;
 
-      // Hard clamp ambient >= 0.78 so dark obsidian never crushes to unreadable black
       var ambient = Math.max(
         MIN_AMBIENT_FLOOR,
-        Number(state.ambient != null ? state.ambient : cfg.ambient_floor != null ? cfg.ambient_floor : 0.80)
+        Number(state.ambient != null ? state.ambient : cfg.ambient_floor != null ? cfg.ambient_floor : MIN_AMBIENT_FLOOR)
       );
       var intensity = Math.max(0.0, Number(state.intensity != null ? state.intensity : 1.0));
-      var rgb = Array.isArray(state.rgb) ? state.rgb : _parseHexRgb(state.color || '#58C4DD');
+      var rgb = Array.isArray(state.rgb) ? state.rgb : _parseHexRgb01(state.color || DEFAULT_LIGHT_HEX);
       var tr = ctl.clamp01(rgb[0]);
       var tg = ctl.clamp01(rgb[1]);
       var tb = ctl.clamp01(rgb[2]);
 
-      // Blinn-Phong half-vector H = normalize(L + V), V = (0, 0, 1)
       var hxRaw = lx;
       var hyRaw = ly;
       var hzRaw = lz + 1.0;
@@ -588,25 +629,23 @@
       var hy = hyRaw / hMag;
       var hz = hzRaw / hMag;
 
-      // Screen-space spotlight focal point matching light vector (lx, ly)
       var spotCx = (0.5 + lx * 0.42) * W;
       var spotCy = (0.5 - ly * 0.38) * H;
       var invTwoSigma2 = 1.0 / (2.0 * (W * 0.42) * (W * 0.42));
 
       var kDiff = diffGain * intensity;
       var kSpec = specGain * intensity;
-      var tintMixR = 0.45 + 0.55 * tr;
-      var tintMixG = 0.45 + 0.55 * tg;
-      var tintMixB = 0.45 + 0.55 * tb;
+      var tintMixR = 0.55 + 0.45 * tr;
+      var tintMixG = 0.55 + 0.45 * tg;
+      var tintMixB = 0.55 + 0.45 * tb;
 
-      // Deterministic 2D Canvas pixel-shader loop (zero randomness, zero flicker)
       for (var py = 0; py < H; py++) {
         var dyS = py - spotCy;
         var rowOffset = py * W;
         for (var px = 0; px < W; px++) {
           var i = rowOffset + px;
           var dxS = px - spotCx;
-          var spotCone = 0.42 + 0.58 * Math.exp(-(dxS * dxS + dyS * dyS) * invTwoSigma2);
+          var spotCone = 0.48 + 0.52 * Math.exp(-(dxS * dxS + dyS * dyS) * invTwoSigma2);
 
           var nx = normX[i];
           var ny = normY[i];
@@ -624,9 +663,9 @@
           var bOut = baseB[i] * (ambient + diffFactor * tintMixB) + 255.0 * spec * tb;
 
           var o = i * 4;
-          outBytes[o] = rOut >= 255.0 ? 255 : rOut <= 0.0 ? 0 : (rOut + 0.5) | 0;
-          outBytes[o + 1] = gOut >= 255.0 ? 255 : gOut <= 0.0 ? 0 : (gOut + 0.5) | 0;
-          outBytes[o + 2] = bOut >= 255.0 ? 255 : bOut <= 0.0 ? 0 : (bOut + 0.5) | 0;
+          outBytes[o] = rOut >= PEAK_CAP ? PEAK_CAP | 0 : rOut <= 0.0 ? 0 : (rOut + 0.5) | 0;
+          outBytes[o + 1] = gOut >= PEAK_CAP ? PEAK_CAP | 0 : gOut <= 0.0 ? 0 : (gOut + 0.5) | 0;
+          outBytes[o + 2] = bOut >= PEAK_CAP ? PEAK_CAP | 0 : bOut <= 0.0 ? 0 : (bOut + 0.5) | 0;
           outBytes[o + 3] = 255;
         }
       }
@@ -646,7 +685,7 @@
         tintSwatchEl.style.background = tintHex;
       }
       if (calloutTagEl) {
-        calloutTagEl.style.color = tintHex;
+        calloutTagEl.style.color = PRIMARY_HEX;
       }
       if (calloutBodyEl && state.callout) {
         calloutBodyEl.textContent = String(state.callout);

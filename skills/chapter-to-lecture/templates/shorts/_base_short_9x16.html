@@ -1,23 +1,48 @@
 <!DOCTYPE html>
-<html lang="en">
+<html
+  lang="en"
+  data-theme="{{ theme.theme_id if theme is defined and theme and theme.theme_id is defined else 'warm_chalkboard' }}"
+  data-polarity="{{ theme.polarity if theme is defined and theme and theme.polarity is defined else 'dark_matte' }}"
+  data-chrome="{{ theme.sub_engines.card_chrome if theme is defined and theme and theme.sub_engines is defined and theme.sub_engines.card_chrome is defined else 'chalk_outline' }}"
+>
 <head>
 <meta charset="utf-8" />
 {% set w_px = width_px | default(1080) %}
 {% set h_px = height_px | default(1920) %}
-{% set accent = spec.accent_hex | default('#58C4DD') %}
-{% set secondary_accent = spec.secondary_accent_hex | default('#5CD0B3') %}
+{% set accent = spec.accent_hex | default('var(--ctl-accent-primary)') %}
+{% set secondary_accent = spec.secondary_accent_hex | default('var(--ctl-accent-secondary)') %}
 {% set dur_s = spec.duration_s | default(45.0) %}
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="stylesheet" href="https://ctl.local/tokens.css" />
+{% if tokens_css is defined and tokens_css %}
+<style id="ctl-tokens-css">
+{{ tokens_css | safe }}
+</style>
+{% endif %}
 {% block vendor_styles %}{% endblock %}
 <style>
+  /* Bundled offline SIL-OFL static .ttf fonts (mobile-legible upright/editorial stack; zero remote requests) */
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('https://ctl.local/fonts/IBMPlexMono-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('https://ctl.local/fonts/IBMPlexMono-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('https://ctl.local/fonts/IBMPlexMono-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
   @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
   @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
   @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
   @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Black.ttf') format('truetype'); font-weight: 900; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
   @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
   @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
   @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
 
   :root {
     --ctl-vp-w: {{ w_px }}px;
@@ -37,9 +62,9 @@
     width: var(--ctl-vp-w);
     height: var(--ctl-vp-h);
     overflow: hidden;
-    background: var(--ctl-bg-void, #06090F);
-    color: var(--ctl-text-primary, #F0F6FC);
-    font-family: 'Inter', 'Noto Sans CJK JP', 'Noto Sans CJK SC', sans-serif;
+    background: var(--ctl-bg-canvas);
+    color: var(--ctl-text-primary);
+    font-family: var(--ctl-font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: geometricPrecision;
   }
@@ -49,7 +74,7 @@
     width: var(--ctl-vp-w);
     height: var(--ctl-vp-h);
     overflow: hidden;
-    background: var(--ctl-bg-void, #06090F);
+    background: var(--ctl-bg-canvas);
   }
 
   .short-stage {
@@ -61,34 +86,51 @@
     transform-origin: top left;
     transform: scale(var(--short-scale));
     overflow: hidden;
-    background: var(--ctl-bg-void, #06090F);
+    background: var(--ctl-bg-canvas);
   }
 
-  /* Layer 0 (z=0): Full-bleed atmospheric obsidian canvas + multi-anchor nebula glows + dot grid */
+  /* Layer 0 (z=0): Theme-dispatched tactile substrate canvas */
   #short-layer-bg {
     position: absolute;
     inset: 0;
     z-index: 0;
     background:
-      radial-gradient(ellipse 82% 34% at 78% 12%, rgba(88, 196, 221, 0.24) 0%, rgba(11, 17, 28, 0.08) 54%, transparent 100%),
-      radial-gradient(ellipse 68% 42% at 94% 48%, rgba(92, 208, 179, 0.20) 0%, rgba(11, 17, 28, 0.06) 56%, transparent 100%),
-      radial-gradient(ellipse 88% 44% at 46% 86%, rgba(154, 114, 172, 0.22) 0%, rgba(88, 196, 221, 0.10) 48%, transparent 100%),
-      linear-gradient(162deg, #0B111C 0%, #06090F 44%, #131924 76%, #0B111C 100%);
+      radial-gradient(ellipse 76% 36% at 46% 32%, var(--ctl-bg-center) 0%, var(--ctl-bg-canvas) 62%, var(--ctl-bg-edge) 100%);
   }
 
-  .short-dot-grid {
+  .short-substrate-overlay {
     position: absolute;
     inset: 0;
-    background-image:
-      radial-gradient(rgba(221, 221, 221, 0.14) 1.6px, transparent 1.6px),
-      linear-gradient(90deg, rgba(88, 196, 221, 0.045) 1px, transparent 1px),
-      linear-gradient(180deg, rgba(88, 196, 221, 0.045) 1px, transparent 1px);
-    background-size: 48px 48px, 96px 96px, 96px 96px;
-    background-position: 12px 12px, 0 0, 0 0;
     pointer-events: none;
+    background-image:
+      radial-gradient(ellipse 68% 30% at 78% 12%, color-mix(in srgb, var(--ctl-accent-primary) 12%, transparent) 0%, transparent 72%),
+      radial-gradient(ellipse 64% 34% at 18% 86%, color-mix(in srgb, var(--ctl-accent-warning-fill) 10%, transparent) 0%, transparent 74%);
   }
 
-  /* Layer 1 (z=10): Edge-to-edge full-bleed art layer */
+  [data-theme="engineering_vellum"] .short-substrate-overlay {
+    background-image:
+      linear-gradient(to right, color-mix(in srgb, var(--ctl-text-primary) 3.4%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--ctl-text-primary) 3.4%, transparent) 1px, transparent 1px),
+      linear-gradient(to right, color-mix(in srgb, var(--ctl-text-primary) 5.6%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--ctl-text-primary) 5.6%, transparent) 1px, transparent 1px);
+    background-size: 24px 24px, 24px 24px, 120px 120px, 120px 120px;
+  }
+
+  [data-theme="editorial_broadsheet"] .short-substrate-overlay {
+    background-image:
+      radial-gradient(ellipse 76% 36% at 24% 12%, color-mix(in srgb, var(--ctl-surface-elevated) 85%, transparent) 0%, transparent 74%),
+      linear-gradient(180deg, color-mix(in srgb, var(--ctl-border-soft) 28%, transparent) 0%, transparent 18%, transparent 82%, color-mix(in srgb, var(--ctl-border-soft) 36%, transparent) 100%);
+  }
+
+  [data-polarity="light_paper"] .ctl-plate-art {
+    mix-blend-mode: multiply;
+  }
+
+  [data-polarity="dark_matte"] .ctl-plate-art {
+    mix-blend-mode: normal;
+  }
+
+  /* Layer 1 (z=10): Edge-to-edge full-bleed editorial geometry outside safe box */
   #short-layer-art {
     position: absolute;
     inset: 0;
@@ -105,7 +147,17 @@
     display: block;
   }
 
-  /* Layer 2 (z=20): Contrast scrims for YouTube Shorts top & bottom chrome */
+  .bleed-stroke-primary { stroke: var(--ctl-accent-primary); fill: none; }
+  .bleed-stroke-secondary { stroke: var(--ctl-accent-secondary); fill: none; }
+  .bleed-stroke-tertiary { stroke: var(--ctl-accent-tertiary); fill: none; }
+  .bleed-stroke-warning { stroke: var(--ctl-accent-warning); fill: none; }
+  .bleed-stroke-border { stroke: var(--ctl-border); fill: none; }
+  .bleed-fill-primary { fill: var(--ctl-accent-primary); stroke: var(--ctl-accent-primary); }
+  .bleed-fill-secondary { fill: var(--ctl-accent-secondary); stroke: var(--ctl-accent-secondary); }
+  .bleed-fill-tertiary { fill: var(--ctl-accent-tertiary); stroke: var(--ctl-accent-tertiary); }
+  .bleed-fill-warning { fill: var(--ctl-accent-warning-fill); stroke: var(--ctl-accent-warning); }
+
+  /* Layer 2 (z=20): Theme-matched contrast scrims for YouTube Shorts top & bottom chrome */
   #short-layer-scrim {
     position: absolute;
     inset: 0;
@@ -119,7 +171,12 @@
     top: 0;
     width: 1080px;
     height: 288px;
-    background: linear-gradient(180deg, rgba(3, 5, 9, 0.72) 0%, rgba(3, 5, 9, 0.24) 64%, rgba(3, 5, 9, 0.0) 100%);
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--ctl-bg-edge) 84%, transparent) 0%,
+      color-mix(in srgb, var(--ctl-bg-edge) 28%, transparent) 64%,
+      transparent 100%
+    );
   }
 
   .short-scrim-bottom {
@@ -128,7 +185,12 @@
     top: 1200px;
     width: 1080px;
     height: 720px;
-    background: linear-gradient(180deg, rgba(3, 5, 9, 0.0) 0%, rgba(3, 5, 9, 0.56) 36%, rgba(3, 5, 9, 0.92) 100%);
+    background: linear-gradient(
+      180deg,
+      transparent 0%,
+      color-mix(in srgb, var(--ctl-bg-edge) 54%, transparent) 38%,
+      color-mix(in srgb, var(--ctl-bg-edge) 88%, transparent) 100%
+    );
   }
 
   /* Layer 3 (z=30): LOCKED UI-Clear Safe Box x: 48..888 (840px), y: 288..1248 (960px) */
@@ -165,11 +227,11 @@
     display: inline-flex;
     align-items: center;
     padding: 4px 14px;
-    border-radius: 999px;
-    background: rgba(88, 196, 221, 0.16);
-    border: 1.5px solid var(--short-accent, #58C4DD);
-    color: var(--short-accent, #58C4DD);
-    font-family: 'JetBrainsMonoNL', monospace;
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-surface-elevated);
+    border: 1.5px solid var(--short-accent);
+    color: var(--short-accent);
+    font-family: var(--ctl-font-mono);
     font-size: 18px;
     font-weight: 700;
     letter-spacing: 0.08em;
@@ -178,13 +240,13 @@
   }
 
   .short-hook-title {
-    font-family: 'Inter', 'Noto Sans CJK JP', 'Noto Sans CJK SC', sans-serif;
+    font-family: var(--ctl-font-display);
     font-size: 38px;
     font-weight: 700;
     font-style: normal;
     line-height: 1.12;
     letter-spacing: -0.015em;
-    color: #F0F6FC;
+    color: var(--ctl-text-primary);
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -204,10 +266,13 @@
   }
 
   .short-panel {
-    background: linear-gradient(180deg, rgba(19, 25, 36, 0.92) 0%, rgba(11, 15, 23, 0.92) 100%);
-    border: 1.5px solid #30363D;
-    border-radius: 18px;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    background: color-mix(in srgb, var(--ctl-surface) 95%, transparent);
+    border: 1.5px solid var(--ctl-border);
+    border-radius: var(--ctl-card-radius, 2px);
+  }
+
+  [data-polarity="light_paper"] .short-panel {
+    background: color-mix(in srgb, var(--ctl-surface-elevated) 96%, transparent);
   }
 
   /* Lower Band: y 1030..1236 -> local left 16px, top 742px, width 808px, height 206px */
@@ -227,9 +292,9 @@
     max-width: 800px;
     max-height: 198px;
     padding: 14px 24px;
-    border-radius: 18px;
-    background: rgba(6, 9, 15, 0.90);
-    border: 1.5px solid #30363D;
+    border-radius: var(--ctl-card-radius, 2px);
+    background: color-mix(in srgb, var(--ctl-surface) 94%, transparent);
+    border: 1.5px solid var(--ctl-border);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -237,6 +302,10 @@
     gap: 6px;
     text-align: center;
     overflow: hidden;
+  }
+
+  [data-polarity="light_paper"] .short-karaoke-pill {
+    background: color-mix(in srgb, var(--ctl-surface-elevated) 96%, transparent);
   }
 
   .short-karaoke-pill.is-empty {
@@ -249,13 +318,13 @@
     align-items: center;
     justify-content: center;
     gap: 10px;
-    font-family: 'Inter', 'Noto Sans CJK JP', 'Noto Sans CJK SC', sans-serif;
+    font-family: var(--ctl-font-sans);
     font-size: 48px;
     font-weight: 700;
     font-style: normal;
     line-height: 1.18;
     letter-spacing: -0.01em;
-    color: #F0F6FC;
+    color: var(--ctl-text-primary);
     white-space: nowrap;
   }
 
@@ -267,18 +336,25 @@
   .short-kw {
     display: inline-block;
     padding: 0 5px;
-    border-radius: 8px;
-    color: #DDDDDD;
+    border-radius: var(--ctl-card-radius, 2px);
+    color: var(--ctl-text-muted);
   }
 
   .short-kw.is-spoken {
-    color: #F0F6FC;
+    color: var(--ctl-text-primary);
   }
 
+  /* Polarity-aware active karaoke word (butter chalk on dark_matte, Mildliner/ochre wash on light_paper) */
   .short-kw.is-active {
-    color: #FFFF00;
-    background: rgba(88, 196, 221, 0.22);
-    box-shadow: inset 0 -3px 0 #58C4DD;
+    color: var(--ctl-accent-warning);
+    background: var(--ctl-surface-elevated);
+    box-shadow: inset 0 -4px 0 var(--ctl-accent-warning);
+  }
+
+  [data-polarity="light_paper"] .short-kw.is-active {
+    color: var(--ctl-dark-ink);
+    background: var(--ctl-accent-warning-fill);
+    box-shadow: inset 0 -4px 0 var(--ctl-accent-warning);
   }
 
   {% block extra_css %}{% endblock %}
@@ -293,45 +369,43 @@
   >
     <div class="short-stage" id="short-stage">
       <div id="short-layer-bg">
-        <div class="short-dot-grid" aria-hidden="true"></div>
+        <div class="short-substrate-overlay" aria-hidden="true"></div>
       </div>
 
       <div id="short-layer-art">
         <svg class="short-ambient-svg" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <defs>
-            <linearGradient id="short-bleed-arc-a" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#58C4DD" stop-opacity="0.34" />
-              <stop offset="55%" stop-color="#5CD0B3" stop-opacity="0.18" />
-              <stop offset="100%" stop-color="#9A72AC" stop-opacity="0.28" />
-            </linearGradient>
-            <linearGradient id="short-bleed-arc-b" x1="1" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#F0AC5F" stop-opacity="0.26" />
-              <stop offset="100%" stop-color="#58C4DD" stop-opacity="0.22" />
-            </linearGradient>
-          </defs>
-          <!-- Top bleed architectural arcs (y: 0..288) -->
-          <path d="M -60 220 Q 340 40 760 150 T 1140 90" fill="none" stroke="url(#short-bleed-arc-a)" stroke-width="2.5" />
-          <path d="M -40 120 Q 420 260 880 70 T 1140 240" fill="none" stroke="url(#short-bleed-arc-b)" stroke-width="2" stroke-dasharray="10 12" />
-          <circle cx="890" cy="140" r="145" fill="none" stroke="#58C4DD" stroke-opacity="0.22" stroke-width="2" />
-          <circle cx="890" cy="140" r="96" fill="#58C4DD" fill-opacity="0.06" stroke="#5CD0B3" stroke-opacity="0.24" stroke-width="1.5" />
-          <circle cx="190" cy="110" r="88" fill="#9A72AC" fill-opacity="0.07" stroke="#9A72AC" stroke-opacity="0.22" stroke-width="1.5" />
-          <!-- Right rail bleed telemetry lines (x: 888..1080) -->
-          <g id="short-bleed-right" opacity="0.72">
-            <line x1="936" y1="260" x2="936" y2="1340" stroke="#58C4DD" stroke-opacity="0.20" stroke-width="1.5" stroke-dasharray="6 10" />
-            <line x1="996" y1="220" x2="996" y2="1420" stroke="#5CD0B3" stroke-opacity="0.16" stroke-width="1.5" />
-            <circle cx="964" cy="460" r="68" fill="#58C4DD" fill-opacity="0.08" stroke="#58C4DD" stroke-opacity="0.24" stroke-width="1.5" />
-            <circle cx="1012" cy="790" r="92" fill="#9A72AC" fill-opacity="0.08" stroke="#9A72AC" stroke-opacity="0.22" stroke-width="1.5" />
-            <circle cx="954" cy="1090" r="56" fill="#F0AC5F" fill-opacity="0.08" stroke="#F0AC5F" stroke-opacity="0.24" stroke-width="1.5" />
+          <!-- Top bleed editorial margin geometry (y: 0..288) -->
+          <path class="bleed-stroke-primary" d="M -60 220 Q 340 40 760 150 T 1140 90" stroke-opacity="0.44" stroke-width="3.5" />
+          <path class="bleed-stroke-warning" d="M -40 120 Q 420 260 880 70 T 1140 240" stroke-opacity="0.38" stroke-width="3" stroke-dasharray="12 10" />
+          <path class="bleed-stroke-secondary" d="M -40 55 Q 310 175 660 65 T 1120 180" stroke-opacity="0.34" stroke-width="2.5" />
+          <circle class="bleed-stroke-primary" cx="890" cy="140" r="145" stroke-opacity="0.34" stroke-width="3" />
+          <circle class="bleed-fill-secondary" cx="890" cy="140" r="96" fill-opacity="0.14" stroke-opacity="0.36" stroke-width="2.5" />
+          <circle class="bleed-fill-tertiary" cx="190" cy="110" r="88" fill-opacity="0.14" stroke-opacity="0.34" stroke-width="2.5" />
+          <!-- Left margin subtle editorial rule (x: 0..48) -->
+          <g id="short-bleed-left" opacity="0.82">
+            <line class="bleed-stroke-primary" x1="22" y1="260" x2="22" y2="1280" stroke-opacity="0.36" stroke-width="3" stroke-dasharray="14 10" />
+            <circle class="bleed-fill-secondary" cx="22" cy="520" r="16" fill-opacity="0.20" stroke-opacity="0.42" stroke-width="2.5" />
+            <circle class="bleed-fill-warning" cx="22" cy="940" r="14" fill-opacity="0.20" stroke-opacity="0.42" stroke-width="2.5" />
           </g>
-          <!-- Bottom bleed horizon lattice (y: 1248..1920) -->
-          <g id="short-bleed-bottom" opacity="0.88">
-            <path d="M -40 1340 Q 320 1480 680 1360 T 1140 1460" fill="none" stroke="url(#short-bleed-arc-a)" stroke-width="2.5" />
-            <path d="M -40 1560 Q 410 1420 790 1620 T 1140 1520" fill="none" stroke="url(#short-bleed-arc-b)" stroke-width="2.2" />
-            <path d="M -40 1760 Q 360 1660 720 1790 T 1140 1710" fill="none" stroke="#58C4DD" stroke-opacity="0.22" stroke-width="1.8" stroke-dasharray="8 10" />
-            <polygon points="140,1450 280,1380 420,1450 280,1520" fill="#58C4DD" fill-opacity="0.07" stroke="#58C4DD" stroke-opacity="0.24" stroke-width="1.5" />
-            <polygon points="640,1580 820,1490 1000,1580 820,1670" fill="#5CD0B3" fill-opacity="0.07" stroke="#5CD0B3" stroke-opacity="0.24" stroke-width="1.5" />
-            <polygon points="260,1740 440,1650 620,1740 440,1830" fill="#9A72AC" fill-opacity="0.08" stroke="#9A72AC" stroke-opacity="0.24" stroke-width="1.5" />
-            <circle cx="860" cy="1790" r="110" fill="#58C4DD" fill-opacity="0.07" stroke="#58C4DD" stroke-opacity="0.20" stroke-width="1.5" />
+          <!-- Right rail bleed drafting rules (x: 888..1080) -->
+          <g id="short-bleed-right" opacity="0.84">
+            <line class="bleed-stroke-primary" x1="936" y1="260" x2="936" y2="1340" stroke-opacity="0.38" stroke-width="3" stroke-dasharray="10 10" />
+            <line class="bleed-stroke-secondary" x1="996" y1="220" x2="996" y2="1420" stroke-opacity="0.34" stroke-width="2.5" />
+            <line class="bleed-stroke-tertiary" x1="1044" y1="280" x2="1044" y2="1320" stroke-opacity="0.30" stroke-width="2.5" stroke-dasharray="6 12" />
+            <circle class="bleed-fill-primary" cx="964" cy="460" r="68" fill-opacity="0.16" stroke-opacity="0.38" stroke-width="2.5" />
+            <circle class="bleed-fill-tertiary" cx="1012" cy="790" r="92" fill-opacity="0.16" stroke-opacity="0.36" stroke-width="2.5" />
+            <circle class="bleed-fill-warning" cx="954" cy="1090" r="56" fill-opacity="0.18" stroke-opacity="0.38" stroke-width="2.5" />
+          </g>
+          <!-- Bottom bleed architectural curves & drafting shapes (y: 1248..1920) -->
+          <g id="short-bleed-bottom" opacity="0.90">
+            <path class="bleed-stroke-primary" d="M -40 1340 Q 320 1480 680 1360 T 1140 1460" stroke-opacity="0.42" stroke-width="3.5" />
+            <path class="bleed-stroke-warning" d="M -40 1560 Q 410 1420 790 1620 T 1140 1520" stroke-opacity="0.38" stroke-width="3.2" />
+            <path class="bleed-stroke-secondary" d="M -40 1760 Q 360 1660 720 1790 T 1140 1710" stroke-opacity="0.36" stroke-width="2.8" stroke-dasharray="10 10" />
+            <path class="bleed-stroke-tertiary" d="M -40 1855 Q 390 1730 780 1870 T 1140 1825" stroke-opacity="0.34" stroke-width="2.5" />
+            <polygon class="bleed-fill-primary" points="140,1450 280,1380 420,1450 280,1520" fill-opacity="0.15" stroke-opacity="0.38" stroke-width="2.5" />
+            <polygon class="bleed-fill-secondary" points="640,1580 820,1490 1000,1580 820,1670" fill-opacity="0.15" stroke-opacity="0.38" stroke-width="2.5" />
+            <polygon class="bleed-fill-tertiary" points="260,1740 440,1650 620,1740 440,1830" fill-opacity="0.16" stroke-opacity="0.36" stroke-width="2.5" />
+            <circle class="bleed-fill-warning" cx="860" cy="1790" r="110" fill-opacity="0.16" stroke-opacity="0.34" stroke-width="2.5" />
           </g>
         </svg>
         {% block full_bleed_art %}{% endblock %}
@@ -369,6 +443,64 @@
   <script>
     (function () {
       var ctl = window.ctl || window.WebLectureKit;
+      var root = document.documentElement;
+      var tok = ctl && typeof ctl.tokens === "function" ? ctl.tokens() : {};
+
+      if (tok && typeof tok === "object") {
+        if (tok.theme_id) root.setAttribute("data-theme", String(tok.theme_id));
+        if (tok.polarity) root.setAttribute("data-polarity", String(tok.polarity));
+        if (tok.sub_engines && tok.sub_engines.card_chrome) {
+          root.setAttribute("data-chrome", String(tok.sub_engines.card_chrome));
+        }
+      }
+
+      function _cssVar(name) {
+        if (!name || typeof getComputedStyle !== "function") return "";
+        return String(getComputedStyle(root).getPropertyValue(name) || "").trim();
+      }
+
+      window.__ctlTheme = {
+        cssVar: _cssVar,
+        tokens: function () {
+          return ctl && typeof ctl.tokens === "function" ? ctl.tokens() : {};
+        },
+        polarity: function () {
+          if (ctl && typeof ctl.polarity === "function") return ctl.polarity();
+          var t = window.__ctlTheme.tokens();
+          return String(t.polarity || root.getAttribute("data-polarity") || "dark_matte");
+        },
+        isLight: function () {
+          return window.__ctlTheme.polarity() === "light_paper";
+        },
+        surface: function (key, cssVarName) {
+          if (ctl && typeof ctl.surface === "function") {
+            var sv = ctl.surface(key, "");
+            if (sv) return sv;
+          }
+          var t = window.__ctlTheme.tokens();
+          if (t.surfaces && typeof t.surfaces[key] === "string" && t.surfaces[key]) {
+            return t.surfaces[key];
+          }
+          return _cssVar(cssVarName || ("--ctl-" + String(key || "").replace(/_/g, "-")));
+        },
+        color: function (key, cssVarName) {
+          var t = window.__ctlTheme.tokens();
+          var k = String(key || "");
+          var up = k.toUpperCase();
+          var lo = k.toLowerCase();
+          if (t.palette && typeof t.palette[up] === "string") return t.palette[up];
+          if (t.accents && typeof t.accents[lo] === "string") return t.accents[lo];
+          var fromCss = _cssVar(cssVarName || ("--ctl-" + lo.replace(/_/g, "-")));
+          if (fromCss) return fromCss;
+          return ctl && typeof ctl.color === "function" ? ctl.color(key) : "";
+        },
+        fontMono: function () {
+          var t = window.__ctlTheme.tokens();
+          if (t.typography && t.typography.mono) return String(t.typography.mono) + ", monospace";
+          return _cssVar("--ctl-font-mono") || "JetBrainsMonoNL, monospace";
+        },
+      };
+
       window.__ctlSpecFallback = {{ spec | tojson }};
       window.__ctlDefaultDuration = Math.max(0.5, Number({{ dur_s | tojson }}) || 45.0);
 
@@ -393,7 +525,6 @@
         tagEl.textContent = String(cfg.kicker);
       }
 
-      // Word-synced karaoke renderer driven by cfg.karaoke_cues[]
       var karaokePill = document.getElementById("short-karaoke-pill");
       var line1El = document.getElementById("short-karaoke-line-1");
       var line2El = document.getElementById("short-karaoke-line-2");

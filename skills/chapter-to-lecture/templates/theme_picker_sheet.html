@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+{% set fallback_themes = [
+  {
+    "theme_id": "warm_chalkboard",
+    "display_name": "Warm Chalkboard",
+    "lineage": "Princeton Seminar x 3B1B Without Sci-Fi — Matte Heritage Green-Slate & Dry Hagoromo Chalk",
+    "polarity": "dark_matte",
+    "compositing_mode": "chalk_key",
+    "is_recommended": (recommended_theme | default('warm_chalkboard')) == 'warm_chalkboard',
+    "rank": 1,
+    "surfaces": {
+      "canvas_bg": "#19231F", "canvas_center": "#202D28", "canvas_edge": "#121A17",
+      "surface": "#202D28", "surface_elevated": "#25342E", "surface_code": "#131B18",
+      "surface_code_border": "#34463E", "border": "#465C52", "border_soft": "#34463E",
+      "text_primary": "#F2EDE2", "code_ink": "#F0EBE0", "text_muted": "#BCC2B7",
+      "text_on_accent": "#19231F", "thumb_glow_center": "#2C4038", "thumb_glow_edge": "#161F1C"
+    },
+    "accents": {
+      "primary": "#93D2EC", "secondary": "#7AD8C5", "positive": "#8DD4A0",
+      "warning_ink": "#F2CF6D", "warning_fill": "#F2CF6D", "negative": "#FAA99B", "tertiary": "#CBB3EB"
+    },
+    "syntax": {
+      "keyword": "#CBB3EB", "function": "#93D2EC", "string": "#8DD4A0",
+      "number": "#F2CF6D", "comment": "#BCC2B7", "operator": "#FAA99B", "type_name": "#7AD8C5"
+    },
+    "typography": {
+      "display_serif": "Source Serif 4", "body_sans": "Inter",
+      "mono": "JetBrains Mono NL", "mono_css_family": "JetBrainsMonoNL"
+    },
+    "sub_engines": {
+      "card_chrome": "chalk_outline", "code_polarity": "match_theme",
+      "card_radius_px": 2, "thumbnail_strategy": "natural_luminescence"
+    },
+    "thumbnail": { "strategy": "natural_luminescence", "keyline_px": 0, "keyline_hex": none }
+  },
+  {
+    "theme_id": "engineering_vellum",
+    "display_name": "Engineering Vellum",
+    "lineage": "Architectural Drafting x Staff Engineer's Notebook — 5mm Grid, Rotring Pen & Mildliner Wash",
+    "polarity": "light_paper",
+    "compositing_mode": "multiply",
+    "is_recommended": (recommended_theme | default('warm_chalkboard')) == 'engineering_vellum',
+    "rank": 2,
+    "surfaces": {
+      "canvas_bg": "#F3EFE6", "canvas_center": "#F8F5EE", "canvas_edge": "#E6DFD0",
+      "surface": "#EAE4D7", "surface_elevated": "#F9F6F0", "surface_code": "#1C2126",
+      "surface_code_border": "#36404A", "border": "#C7BFB0", "border_soft": "#DDD6C8",
+      "text_primary": "#1A222D", "code_ink": "#EFECE4", "text_muted": "#525C6B",
+      "text_on_accent": "#FAF8F3", "thumb_glow_center": none, "thumb_glow_edge": none
+    },
+    "accents": {
+      "primary": "#1C4D87", "secondary": "#1A6070", "positive": "#1B6B4A",
+      "warning_ink": "#825600", "warning_fill": "#E5B72E", "negative": "#AC2B21", "tertiary": "#783554"
+    },
+    "syntax": {
+      "keyword": "#CBB3EB", "function": "#93D2EC", "string": "#8DD4A0",
+      "number": "#F2CF6D", "comment": "#B4BDC6", "operator": "#FAA99B", "type_name": "#7AD8C5"
+    },
+    "typography": {
+      "display_serif": "IBM Plex Sans", "body_sans": "IBM Plex Sans",
+      "mono": "IBM Plex Mono", "mono_css_family": "IBMPlexMono"
+    },
+    "sub_engines": {
+      "card_chrome": "vellum_drafting", "code_polarity": "dark_inset",
+      "card_radius_px": 2, "thumbnail_strategy": "print_card_keyline"
+    },
+    "thumbnail": { "strategy": "print_card_keyline", "keyline_px": 6, "keyline_hex": "#1A222D" }
+  },
+  {
+    "theme_id": "editorial_broadsheet",
+    "display_name": "Editorial Broadsheet",
+    "lineage": "Quanta x Stripe Press x The New Yorker — Archival Cotton Paper, Dip-Pen & Matte Gouache",
+    "polarity": "light_paper",
+    "compositing_mode": "multiply",
+    "is_recommended": (recommended_theme | default('warm_chalkboard')) == 'editorial_broadsheet',
+    "rank": 3,
+    "surfaces": {
+      "canvas_bg": "#F6F3EC", "canvas_center": "#FAF8F3", "canvas_edge": "#EAE4D7",
+      "surface": "#EDE8DC", "surface_elevated": "#FAF8F3", "surface_code": "#EFEBE1",
+      "surface_code_border": "#D5CEC0", "border": "#D5CEC0", "border_soft": "#E3DDD0",
+      "text_primary": "#1B1917", "code_ink": "#1B1917", "text_muted": "#5C564D",
+      "text_on_accent": "#FAF8F3", "thumb_glow_center": none, "thumb_glow_edge": none
+    },
+    "accents": {
+      "primary": "#1E4D7B", "secondary": "#1B6068", "positive": "#236B48",
+      "warning_ink": "#885404", "warning_fill": "#E8BB4A", "negative": "#B53626", "tertiary": "#6D3F6B"
+    },
+    "syntax": {
+      "keyword": "#6D3F6B", "function": "#1E4D7B", "string": "#236B48",
+      "number": "#885404", "comment": "#5C564D", "operator": "#B53626", "type_name": "#1B6068"
+    },
+    "typography": {
+      "display_serif": "Source Serif 4", "body_sans": "IBM Plex Sans",
+      "mono": "IBM Plex Mono", "mono_css_family": "IBMPlexMono"
+    },
+    "sub_engines": {
+      "card_chrome": "editorial_paper", "code_polarity": "match_theme",
+      "card_radius_px": 2, "thumbnail_strategy": "print_card_keyline"
+    },
+    "thumbnail": { "strategy": "print_card_keyline", "keyline_px": 6, "keyline_hex": "#1B1917" }
+  }
+] %}
+{% set theme_list = themes if themes is defined and themes else fallback_themes %}
+{% set rec_id = recommended_theme | default('warm_chalkboard') %}
+{% set eq_tex = sample_equation | default('\\kappa = \\frac{P_o - P_e}{1 - P_e}') %}
+{% set disp_title = book_title | default(book_id | default('Book Visual Theme Specimen')) %}
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CP-0.5 Theme Picker — {{ disp_title }}</title>
+<link rel="stylesheet" href="https://ctl.local/vendor/katex/katex.min.css" />
+<style>
+  /* Bundled offline SIL-OFL static .ttf fonts (exact 25-file bundle; zero remote requests) */
+  @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunrm.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunbx.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunti.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'CMU Serif'; src: url('https://ctl.local/fonts/cmunbi.ttf') format('truetype'); font-weight: 700; font-style: italic; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Source Serif 4'; src: url('https://ctl.local/fonts/SourceSerif4-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'IBM Plex Sans'; src: url('https://ctl.local/fonts/IBMPlexSans-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('https://ctl.local/fonts/IBMPlexMono-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('https://ctl.local/fonts/IBMPlexMono-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'IBMPlexMono'; src: url('https://ctl.local/fonts/IBMPlexMono-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Black.ttf') format('truetype'); font-weight: 900; font-style: normal; }
+  @font-face { font-family: 'Inter'; src: url('https://ctl.local/fonts/Inter-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('https://ctl.local/fonts/JetBrainsMonoNL-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: {{ width_px ~ 'px' if width_px is defined and width_px else '100vw' }};
+    height: {{ height_px ~ 'px' if height_px is defined and height_px else '100vh' }};
+    overflow: hidden;
+    background: #141C19;
+    color: #F2EDE2;
+    font-family: 'Inter', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  .picker-shell {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: 18px 22px 20px;
+    gap: 14px;
+    background: #141C19;
+  }
+
+  .picker-masthead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 12px 18px;
+    background: #19231F;
+    border: 1.5px solid #465C52;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }
+
+  .mast-left {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .mast-kicker {
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: #93D2EC;
+  }
+
+  .mast-title {
+    font-family: 'Source Serif 4', serif;
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: #F2EDE2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mast-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    max-width: 48%;
+    text-align: right;
+  }
+
+  .mast-rec-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    background: #F2CF6D;
+    color: #19231F;
+    border-radius: 2px;
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .mast-rationale {
+    font-size: 13px;
+    line-height: 1.3;
+    color: #BCC2B7;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .picker-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .theme-col {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 20px;
+    border-radius: 2px;
+    border: 2px solid var(--col-border);
+    background-color: var(--col-canvas);
+    color: var(--col-ink);
+    font-family: var(--col-sans);
+    overflow: hidden;
+  }
+
+  .theme-col.is-recommended {
+    border-width: 3px;
+    border-color: var(--col-primary);
+  }
+
+  /* Procedural substrate overlays per locked V6 theme */
+  .theme-col[data-theme-id="warm_chalkboard"] {
+    background-image:
+      radial-gradient(ellipse 74% 58% at 44% 34%, var(--col-center) 0%, var(--col-canvas) 62%, var(--col-edge) 100%);
+  }
+
+  .theme-col[data-theme-id="engineering_vellum"] {
+    background-image:
+      linear-gradient(to right, color-mix(in srgb, var(--col-ink) 3.4%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--col-ink) 3.4%, transparent) 1px, transparent 1px),
+      linear-gradient(to right, color-mix(in srgb, var(--col-ink) 5.4%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--col-ink) 5.4%, transparent) 1px, transparent 1px);
+    background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
+  }
+
+  .theme-col[data-theme-id="editorial_broadsheet"] {
+    background-image:
+      radial-gradient(ellipse 72% 52% at 22% 14%, var(--col-elevated) 0%, transparent 72%);
+  }
+
+  .col-top-head {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-bottom: 10px;
+    border-bottom: 1.5px solid var(--col-border);
+  }
+
+  .col-badge-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .col-tag-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .col-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 8px;
+    border-radius: 2px;
+    font-family: var(--col-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .col-badge-rec {
+    background: var(--col-primary);
+    color: var(--col-on-accent);
+  }
+
+  .col-badge-default {
+    background: var(--col-warning-fill);
+    color: var(--col-warning-on-fill);
+  }
+
+  .col-badge-meta {
+    background: var(--col-surface);
+    color: var(--col-muted);
+    border: 1px solid var(--col-border);
+  }
+
+  .col-name {
+    font-family: var(--col-display);
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.12;
+    letter-spacing: -0.015em;
+    color: var(--col-ink);
+  }
+
+  .col-lineage {
+    font-size: 12.5px;
+    line-height: 1.35;
+    color: var(--col-muted);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  /* Specimen Card: Typography + Equation + Semantic Pills + 3-Bar Chart */
+  .spec-card {
+    padding: 13px 15px;
+    border-radius: var(--col-radius);
+    background: var(--col-card-fill);
+    border: 1.5px solid var(--col-border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .theme-col[data-chrome="editorial_paper"] .spec-card {
+    border-top: 3px solid var(--col-primary);
+  }
+
+  .spec-eyebrow-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--col-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--col-primary);
+  }
+
+  .spec-type-sample {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .spec-display-line {
+    font-family: var(--col-display);
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--col-ink);
+  }
+
+  .spec-body-line {
+    font-family: var(--col-sans);
+    font-size: 13px;
+    line-height: 1.38;
+    color: var(--col-muted);
+  }
+
+  .spec-math-row {
+    display: grid;
+    grid-template-columns: 1.25fr 0.75fr;
+    gap: 10px;
+    align-items: center;
+    padding: 8px 10px;
+    background: var(--col-canvas);
+    border: 1px solid var(--col-border-soft);
+    border-radius: var(--col-radius);
+  }
+
+  .spec-katex {
+    font-size: 19px;
+    color: var(--col-ink);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 46px;
+    overflow: hidden;
+  }
+
+  .spec-micro-chart {
+    width: 100%;
+    height: 52px;
+    display: block;
+  }
+
+  .spec-pill-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .sem-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    border-radius: var(--col-radius);
+    font-family: var(--col-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+
+  .sem-pass { background: var(--col-positive); color: var(--col-on-accent); }
+  .sem-warn-fill { background: var(--col-warning-fill); color: var(--col-warning-on-fill); }
+  .sem-warn-ink {
+    background: color-mix(in srgb, var(--col-warning-fill) 18%, transparent);
+    border: 1px solid var(--col-warning-ink);
+    color: var(--col-warning-ink);
+  }
+  .sem-fail { background: var(--col-negative); color: var(--col-on-accent); }
+
+  /* Code Polarity Inset (F11) */
+  .spec-code-inset {
+    padding: 10px 12px;
+    border-radius: var(--col-radius);
+    background: var(--col-code-bg);
+    border: 1px solid var(--col-code-border);
+    color: var(--col-code-ink);
+    font-family: var(--col-mono);
+    font-size: 12px;
+    line-height: 1.48;
+  }
+
+  .spec-code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--col-syn-comment);
+    margin-bottom: 5px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--col-code-border);
+  }
+
+  .spec-code-line {
+    white-space: pre;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .syn-kw { color: var(--col-syn-kw); font-weight: 700; }
+  .syn-fn { color: var(--col-syn-fn); font-weight: 700; }
+  .syn-str { color: var(--col-syn-str); }
+  .syn-num { color: var(--col-syn-num); }
+  .syn-op { color: var(--col-syn-op); }
+  .syn-com { color: var(--col-syn-comment); font-style: italic; }
+
+  /* Accent Swatch Strip */
+  .swatch-strip {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .swatch-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .swatch-bar {
+    height: 18px;
+    border-radius: var(--col-radius);
+    border: 1px solid color-mix(in srgb, var(--col-ink) 16%, transparent);
+  }
+
+  .swatch-hex {
+    font-family: var(--col-mono);
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--col-muted);
+    text-align: center;
+  }
+
+  /* Simulated 168x94px Dual-Mode YouTube Feed Squint Strip (#0F0F0F dark & #FFFFFF light) */
+  .squint-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--col-border-soft);
+  }
+
+  .squint-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--col-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--col-muted);
+  }
+
+  .squint-feeds {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .feed-chip {
+    padding: 8px;
+    border-radius: 2px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .feed-chip.feed-dark {
+    background: #0F0F0F;
+    border: 1px solid #2A2A2A;
+    color: #E2E2E2;
+  }
+
+  .feed-chip.feed-light {
+    background: #FFFFFF;
+    border: 1px solid #D8D8D8;
+    color: #1F1F1F;
+  }
+
+  .feed-lbl {
+    font-family: 'JetBrainsMonoNL', monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    opacity: 0.85;
+  }
+
+  .mini-thumb {
+    width: 168px;
+    height: 94px;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 11px;
+    background: var(--col-canvas);
+  }
+
+  .mini-thumb.strategy-luminescence {
+    background: radial-gradient(ellipse 84% 76% at 68% 48%, var(--col-glow-center) 0%, var(--col-glow-edge) 100%);
+  }
+
+  .mini-thumb.strategy-keyline {
+    border: 3px solid var(--col-keyline);
+  }
+
+  .mini-thumb-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 2;
+    max-width: 92px;
+  }
+
+  .mini-thumb-kicker {
+    font-family: 'Inter', sans-serif;
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--col-primary);
+  }
+
+  .mini-thumb-hl {
+    font-family: 'Inter', sans-serif;
+    font-size: 16px;
+    font-weight: 900;
+    line-height: 0.98;
+    letter-spacing: -0.02em;
+    color: var(--col-ink);
+  }
+
+  .mini-thumb-art {
+    width: 56px;
+    height: 62px;
+    flex-shrink: 0;
+  }
+</style>
+</head>
+<body>
+  <div class="picker-shell" id="theme-picker-root">
+    <header class="picker-masthead">
+      <div class="mast-left">
+        <span class="mast-kicker">STAGE 0.5 · CP-0.5 ZERO-COST 3-THEME SPECIMEN SHEET ($0.00)</span>
+        <h1 class="mast-title">{{ disp_title }}</h1>
+      </div>
+      <div class="mast-right">
+        <span class="mast-rec-pill">RECOMMENDED: {{ rec_id | replace('_', ' ') }}</span>
+        <p class="mast-rationale">{{ recommendation_rationale | default('Deterministic domain-signal routing across the 3 locked V6 archival & seminar themes.') }}</p>
+      </div>
+    </header>
+
+    <main class="picker-grid">
+      {% for t in theme_list %}
+        {% set is_rec = t.is_recommended if t.is_recommended is defined else (t.theme_id == rec_id) %}
+        {% set is_light = (t.polarity == 'light_paper') %}
+        {% set card_fill = t.surfaces.surface_elevated if is_light else t.surfaces.surface %}
+        {% set warn_on_fill = t.surfaces.text_primary if is_light else t.surfaces.text_on_accent %}
+        {% set disp_fam = "'" ~ t.typography.display_serif ~ "', " ~ ('serif' if t.typography.display_serif in ['Source Serif 4', 'CMU Serif'] else 'sans-serif') %}
+        {% set sans_fam = "'" ~ t.typography.body_sans ~ "', sans-serif" %}
+        {% set mono_fam = "'" ~ (t.typography.mono_css_family | default('JetBrainsMonoNL')) ~ "', monospace" %}
+        {% set thumb_strat = t.sub_engines.thumbnail_strategy if t.sub_engines is defined and t.sub_engines.thumbnail_strategy is defined else ('natural_luminescence' if not is_light else 'print_card_keyline') %}
+        {% set keyline_hex = (t.thumbnail.keyline_hex if t.thumbnail is defined and t.thumbnail and t.thumbnail.keyline_hex else t.surfaces.text_primary) %}
+        <section
+          class="theme-col {% if is_rec %}is-recommended{% endif %}"
+          data-theme-id="{{ t.theme_id }}"
+          data-polarity="{{ t.polarity }}"
+          data-chrome="{{ t.sub_engines.card_chrome if t.sub_engines is defined else 'chalk_outline' }}"
+          style="
+            --col-canvas: {{ t.surfaces.canvas_bg }};
+            --col-center: {{ t.surfaces.canvas_center }};
+            --col-edge: {{ t.surfaces.canvas_edge }};
+            --col-surface: {{ t.surfaces.surface }};
+            --col-elevated: {{ t.surfaces.surface_elevated }};
+            --col-card-fill: {{ card_fill }};
+            --col-border: {{ t.surfaces.border }};
+            --col-border-soft: {{ t.surfaces.border_soft }};
+            --col-ink: {{ t.surfaces.text_primary }};
+            --col-muted: {{ t.surfaces.text_muted }};
+            --col-on-accent: {{ t.surfaces.text_on_accent }};
+            --col-code-bg: {{ t.surfaces.surface_code }};
+            --col-code-border: {{ t.surfaces.surface_code_border }};
+            --col-code-ink: {{ t.surfaces.code_ink }};
+            --col-primary: {{ t.accents.primary }};
+            --col-secondary: {{ t.accents.secondary }};
+            --col-positive: {{ t.accents.positive }};
+            --col-warning-ink: {{ t.accents.warning_ink }};
+            --col-warning-fill: {{ t.accents.warning_fill }};
+            --col-warning-on-fill: {{ warn_on_fill }};
+            --col-negative: {{ t.accents.negative }};
+            --col-tertiary: {{ t.accents.tertiary }};
+            --col-syn-kw: {{ t.syntax.keyword }};
+            --col-syn-fn: {{ t.syntax.function }};
+            --col-syn-str: {{ t.syntax.string }};
+            --col-syn-num: {{ t.syntax.number }};
+            --col-syn-comment: {{ t.syntax.comment }};
+            --col-syn-op: {{ t.syntax.operator }};
+            --col-display: {{ disp_fam }};
+            --col-sans: {{ sans_fam }};
+            --col-mono: {{ mono_fam }};
+            --col-radius: {{ t.sub_engines.card_radius_px | default(2) }}px;
+            --col-glow-center: {{ t.surfaces.thumb_glow_center or t.surfaces.canvas_center }};
+            --col-glow-edge: {{ t.surfaces.thumb_glow_edge or t.surfaces.canvas_edge }};
+            --col-keyline: {{ keyline_hex }};
+          "
+        >
+          <div class="col-top-head">
+            <div class="col-badge-row">
+              <div class="col-tag-group">
+                {% if is_rec %}
+                <span class="col-badge col-badge-rec">RECOMMENDED</span>
+                {% endif %}
+                {% if t.theme_id == 'warm_chalkboard' %}
+                <span class="col-badge col-badge-default">PRIMARY DEFAULT</span>
+                {% endif %}
+              </div>
+              <span class="col-badge col-badge-meta">{{ t.polarity }} · {{ t.compositing_mode }}</span>
+            </div>
+            <h2 class="col-name">{{ t.display_name }}</h2>
+            <p class="col-lineage">{{ t.lineage }}</p>
+          </div>
+
+          <div class="spec-card">
+            <div class="spec-eyebrow-row">
+              <span>TYPOGRAPHY &amp; LIVE MATH</span>
+              <span>WCAG AA/AAA · APCA PASS</span>
+            </div>
+            <div class="spec-type-sample">
+              <div class="spec-display-line">{{ t.typography.display_serif }} Display</div>
+              <div class="spec-body-line">{{ t.typography.body_sans }} body prose paired with {{ t.typography.mono }} readouts.</div>
+            </div>
+            <div class="spec-math-row">
+              <div class="spec-katex" data-katex-eq="{{ eq_tex }}"></div>
+              <svg class="spec-micro-chart" viewBox="0 0 120 52" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <line x1="6" y1="46" x2="114" y2="46" stroke="{{ t.surfaces.border }}" stroke-width="1.5" />
+                <rect x="14" y="24" width="22" height="22" rx="1" fill="{{ t.accents.negative }}" />
+                <rect x="49" y="14" width="22" height="32" rx="1" fill="{{ t.accents.warning_fill }}" />
+                <rect x="84" y="6" width="22" height="40" rx="1" fill="{{ t.accents.positive }}" />
+              </svg>
+            </div>
+            <div class="spec-pill-row">
+              <span class="sem-pill sem-pass">PASS 0.84</span>
+              <span class="sem-pill sem-warn-fill">WASH FILL</span>
+              <span class="sem-pill sem-warn-ink">WARN INK</span>
+              <span class="sem-pill sem-fail">FAIL DRIFT</span>
+            </div>
+          </div>
+
+          <div class="spec-code-inset">
+            <div class="spec-code-head">
+              <span>CODE POLARITY: {{ t.sub_engines.code_polarity | default('match_theme') }}</span>
+              <span>{{ t.surfaces.surface_code }}</span>
+            </div>
+            <div class="spec-code-line"><span class="syn-kw">def</span> <span class="syn-fn">cohens_kappa</span>(po, pe):</div>
+            <div class="spec-code-line">    <span class="syn-com"># calibrated to {{ t.theme_id }}</span></div>
+            <div class="spec-code-line">    <span class="syn-kw">return</span> (po <span class="syn-op">-</span> pe) <span class="syn-op">/</span> (<span class="syn-num">1.0</span> <span class="syn-op">-</span> pe)</div>
+          </div>
+
+          <div class="swatch-strip" aria-label="Semantic color swatches">
+            <div class="swatch-cell">
+              <div class="swatch-bar" style="background: {{ t.accents.primary }};"></div>
+              <span class="swatch-hex">{{ t.accents.primary }}</span>
+            </div>
+            <div class="swatch-cell">
+              <div class="swatch-bar" style="background: {{ t.accents.secondary }};"></div>
+              <span class="swatch-hex">{{ t.accents.secondary }}</span>
+            </div>
+            <div class="swatch-cell">
+              <div class="swatch-bar" style="background: {{ t.accents.positive }};"></div>
+              <span class="swatch-hex">{{ t.accents.positive }}</span>
+            </div>
+            <div class="swatch-cell">
+              <div class="swatch-bar" style="background: {{ t.accents.warning_ink }};"></div>
+              <span class="swatch-hex">{{ t.accents.warning_ink }}</span>
+            </div>
+            <div class="swatch-cell">
+              <div class="swatch-bar" style="background: {{ t.accents.negative }};"></div>
+              <span class="swatch-hex">{{ t.accents.negative }}</span>
+            </div>
+            <div class="swatch-cell">
+              <div class="swatch-bar" style="background: {{ t.accents.tertiary }};"></div>
+              <span class="swatch-hex">{{ t.accents.tertiary }}</span>
+            </div>
+          </div>
+
+          <div class="squint-box">
+            <div class="squint-header">
+              <span>168×94 YOUTUBE FEED SQUINT</span>
+              <span>{{ thumb_strat | replace('_', ' ') }}</span>
+            </div>
+            <div class="squint-feeds">
+              <div class="feed-chip feed-dark">
+                <div class="mini-thumb {% if thumb_strat == 'natural_luminescence' %}strategy-luminescence{% else %}strategy-keyline{% endif %}">
+                  <div class="mini-thumb-text">
+                    <span class="mini-thumb-kicker">CH. 04</span>
+                    <span class="mini-thumb-hl">KAPPA TRAP</span>
+                  </div>
+                  <svg class="mini-thumb-art" viewBox="0 0 60 66" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                    <rect x="4" y="34" width="14" height="26" fill="{{ t.accents.negative }}" />
+                    <rect x="23" y="20" width="14" height="40" fill="{{ t.accents.warning_fill }}" />
+                    <rect x="42" y="8" width="14" height="52" fill="{{ t.accents.primary }}" />
+                  </svg>
+                </div>
+                <span class="feed-lbl">DARK FEED (#0F0F0F)</span>
+              </div>
+              <div class="feed-chip feed-light">
+                <div class="mini-thumb {% if thumb_strat == 'natural_luminescence' %}strategy-luminescence{% else %}strategy-keyline{% endif %}">
+                  <div class="mini-thumb-text">
+                    <span class="mini-thumb-kicker">CH. 04</span>
+                    <span class="mini-thumb-hl">KAPPA TRAP</span>
+                  </div>
+                  <svg class="mini-thumb-art" viewBox="0 0 60 66" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                    <rect x="4" y="34" width="14" height="26" fill="{{ t.accents.negative }}" />
+                    <rect x="23" y="20" width="14" height="40" fill="{{ t.accents.warning_fill }}" />
+                    <rect x="42" y="8" width="14" height="52" fill="{{ t.accents.primary }}" />
+                  </svg>
+                </div>
+                <span class="feed-lbl">LIGHT FEED (#FFFFFF)</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      {% endfor %}
+    </main>
+  </div>
+
+  <script src="https://ctl.local/vendor/katex/katex.min.js"></script>
+  <script>
+    (function () {
+      var nodes = document.querySelectorAll('[data-katex-eq]');
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        var tex = el.getAttribute('data-katex-eq') || '';
+        if (window.katex && typeof window.katex.render === 'function') {
+          try {
+            window.katex.render(tex, el, { displayMode: false, throwOnError: false });
+          } catch (_err) {
+            el.textContent = tex;
+          }
+        } else {
+          el.textContent = tex;
+        }
+      }
+      window.__ctlReady = Promise.resolve(true);
+    })();
+  </script>
+</body>
+</html>

@@ -3,16 +3,17 @@
 {% block uses_webgl %}false{% endblock %}
 
 {% block extra_css %}
-  .stinger-v2-glow {
+  .stinger-v2-wash {
     position: absolute;
     left: 50%;
-    top: 45%;
-    width: 1220px;
-    height: 600px;
+    top: 46%;
+    width: 1180px;
+    height: 540px;
     border-radius: 50%;
-    background: radial-gradient(ellipse at center, var(--ctl-accent) 0%, transparent 70%);
-    filter: blur(84px);
-    transform: translate(-50%, -50%) scale(0.92);
+    background: radial-gradient(ellipse at center, color-mix(in srgb, var(--ctl-accent) 10%, transparent) 0%, transparent 72%);
+    transform: translate3d(-50%, -50%, 0) scale(0.94);
+    will-change: transform, opacity;
+    backface-visibility: hidden;
     opacity: 0;
     pointer-events: none;
     z-index: 2;
@@ -33,7 +34,7 @@
     display: inline-flex;
     align-items: center;
     gap: 16px;
-    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-family: var(--ctl-font-sans);
     font-size: 24px;
     font-weight: 700;
     letter-spacing: 0.20em;
@@ -46,19 +47,18 @@
     width: 100%;
     max-width: 1260px;
     height: 2px;
-    background: linear-gradient(90deg, var(--ctl-accent) 0%, rgba(255, 255, 255, 0.45) 42%, transparent 100%);
+    background: linear-gradient(90deg, var(--ctl-accent) 0%, var(--ctl-border) 48%, transparent 100%);
     transform-origin: left center;
     transform: scaleX(0);
-    box-shadow: 0 0 20px var(--ctl-accent);
   }
 
   .stinger-v2-title {
-    font-family: var(--ctl-font-serif, 'CMU Serif', serif);
+    font-family: var(--ctl-font-display);
     font-size: 76px;
     font-weight: 700;
     line-height: 1.14;
     letter-spacing: -0.015em;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
     max-width: 1520px;
     display: flex;
     flex-wrap: wrap;
@@ -73,11 +73,11 @@
   }
 
   .stinger-v2-subtitle {
-    font-family: var(--ctl-font-sans, 'Inter', sans-serif);
+    font-family: var(--ctl-font-sans);
     font-size: 30px;
     font-weight: 400;
     line-height: 1.44;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
     max-width: 1240px;
     opacity: 0;
     transform: translateY(20px);
@@ -86,7 +86,7 @@
   .stinger-v2-exit {
     position: absolute;
     inset: 0;
-    background: var(--ctl-bg-edge, #030509);
+    background: var(--ctl-bg-edge);
     opacity: 0;
     pointer-events: none;
     z-index: 25;
@@ -94,14 +94,14 @@
 {% endblock %}
 
 {% block stage_backdrop %}
-  <div class="stinger-v2-glow" id="stinger-v2-glow" aria-hidden="true"></div>
+  <div class="stinger-v2-wash" id="stinger-v2-glow" aria-hidden="true"></div>
 {% endblock %}
 
 {% block content %}
   <div class="stinger-v2-wrap">
     <div class="stinger-v2-kicker" id="stinger-v2-kicker" data-no-overlap="true" data-anchor="act_kicker">
       {% if icon is defined and icon is callable %}
-        {{ icon(spec.icon | default('sparkles'), color=spec.accent_hex | default(spec.accent_color | default('#58C4DD')), size=30, stroke_width=2.0) }}
+        {{ icon(spec.icon | default('sparkles'), color=spec.accent_hex | default(spec.accent_color | default('currentColor')), size=30, stroke_width=2.0) }}
       {% endif %}
       <span id="stinger-v2-kicker-text">{{ spec.act_label | default(spec.kicker | default('ACT')) }}</span>
     </div>
@@ -177,9 +177,9 @@
       var exitStart = Math.max(DURATION * 0.72, DURATION - 0.32);
       var pExit = ctl.progress(t, exitStart, DURATION, 'in_cubic');
 
-      var pGlow = ctl.progress(t, 0.04, DURATION * 0.45, 'out_cubic');
-      glowEl.style.opacity = String((0.18 * pGlow * (1 - pExit)).toFixed(4));
-      glowEl.style.transform = 'translate(-50%, -50%) scale(' + (0.92 + 0.14 * pGlow).toFixed(4) + ')';
+      var pWash = ctl.progress(t, 0.04, DURATION * 0.45, 'out_cubic');
+      glowEl.style.opacity = String((0.55 * pWash * (1 - pExit)).toFixed(4));
+      glowEl.style.transform = 'translate3d(-50%, -50%, 0) scale(' + (0.94 + 0.08 * pWash).toFixed(4) + ')';
 
       var pKicker = ctl.progress(t, 0.02, Math.min(0.38, DURATION * 0.28), 'out_cubic');
       kickerEl.style.opacity = String(pKicker.toFixed(4));

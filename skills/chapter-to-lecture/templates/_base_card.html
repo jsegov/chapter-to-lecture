@@ -1,114 +1,181 @@
 <!DOCTYPE html>
-<html lang="en">
+<html
+  lang="en"
+  data-theme="{{ theme.theme_id if theme is defined and theme and theme.theme_id is defined else 'warm_chalkboard' }}"
+  data-polarity="{{ theme.polarity if theme is defined and theme and theme.polarity is defined else 'dark_matte' }}"
+  data-chrome="{{ theme.sub_engines.card_chrome if theme is defined and theme and theme.sub_engines is defined and theme.sub_engines.card_chrome is defined else 'chalk_outline' }}"
+>
 <head>
 <meta charset="utf-8" />
+{% if tokens_css is defined and tokens_css %}
+<style id="ctl-tokens-css">
+{{ tokens_css | safe }}
+</style>
+{% else %}
+<style id="ctl-tokens-css">
+  /* Canonical V6 fallback tokens (warm_chalkboard primary default) */
+  :root {
+    --ctl-bg-canvas: #19231F;
+    --ctl-bg-center: #202D28;
+    --ctl-bg-edge: #121A17;
+    --ctl-surface: #202D28;
+    --ctl-surface-elevated: #25342E;
+    --ctl-surface-code: #131B18;
+    --ctl-border: #465C52;
+    --ctl-border-soft: #34463E;
+    --ctl-border-code: #34463E;
+    --ctl-scrim: #111815;
+    --ctl-dark-ink: #010101;
+    --ctl-text-primary: #F2EDE2;
+    --ctl-code-ink: #F0EBE0;
+    --ctl-text-muted: #BCC2B7;
+    --ctl-text-on-accent: #19231F;
+    --ctl-card-bg: #202D28;
+    --ctl-card-bg-elevated: #25342E;
+    --ctl-card-border: #465C52;
+    --ctl-accent-primary: #93D2EC;
+    --ctl-accent-secondary: #7AD8C5;
+    --ctl-accent-positive: #8DD4A0;
+    --ctl-accent-warning: #F2CF6D;
+    --ctl-accent-warning-fill: #F2CF6D;
+    --ctl-accent-negative: #FAA99B;
+    --ctl-accent-tertiary: #CBB3EB;
+    --ctl-accent-orange: #F5B878;
+    --ctl-accent-pink: #EFA9CE;
+    --ctl-syntax-keyword: #CBB3EB;
+    --ctl-syntax-function: #93D2EC;
+    --ctl-syntax-string: #8DD4A0;
+    --ctl-syntax-number: #F2CF6D;
+    --ctl-syntax-comment: #BCC2B7;
+    --ctl-syntax-operator: #FAA99B;
+    --ctl-syntax-type-name: #7AD8C5;
+    --ctl-syntax-diff-add-bg: #1D3529;
+    --ctl-syntax-diff-del-bg: #3A2322;
+    --ctl-font-display: 'Source Serif 4', serif;
+    --ctl-font-serif: 'Source Serif 4', serif;
+    --ctl-font-sans: 'Inter', sans-serif;
+    --ctl-font-mono: 'JetBrainsMonoNL', monospace;
+    --ctl-card-radius: 2px;
+    --ctl-polarity: dark_matte;
+    --ctl-compositing-mode: chalk_key;
+  }
+  [data-polarity="light_paper"] .ctl-plate-art {
+    mix-blend-mode: multiply;
+  }
+  [data-polarity="dark_matte"] .ctl-plate-art {
+    mix-blend-mode: normal;
+  }
+</style>
+{% endif %}
 <style>
-  /* Bundled offline SIL-OFL static .ttf fonts (zero remote requests) */
-  @font-face {
-    font-family: 'CMU Serif';
-    src: url('{{ font_uris["cmunrm.ttf"] }}') format('truetype');
-    font-weight: 400;
-    font-style: normal;
-  }
-  @font-face {
-    font-family: 'CMU Serif';
-    src: url('{{ font_uris["cmunbx.ttf"] }}') format('truetype');
-    font-weight: 700;
-    font-style: normal;
-  }
-  @font-face {
-    font-family: 'CMU Serif';
-    src: url('{{ font_uris["cmunti.ttf"] }}') format('truetype');
-    font-weight: 400;
-    font-style: italic;
-  }
-  @font-face {
-    font-family: 'CMU Serif';
-    src: url('{{ font_uris["cmunbi.ttf"] }}') format('truetype');
-    font-weight: 700;
-    font-style: italic;
-  }
-  @font-face {
-    font-family: 'Inter';
-    src: url('{{ font_uris["Inter-Regular.ttf"] }}') format('truetype');
-    font-weight: 400;
-    font-style: normal;
-  }
-  @font-face {
-    font-family: 'Inter';
-    src: url('{{ font_uris["Inter-Medium.ttf"] }}') format('truetype');
-    font-weight: 500;
-    font-style: normal;
-  }
-  @font-face {
-    font-family: 'Inter';
-    src: url('{{ font_uris["Inter-SemiBold.ttf"] }}') format('truetype');
-    font-weight: 600;
-    font-style: normal;
-  }
-  @font-face {
-    font-family: 'Inter';
-    src: url('{{ font_uris["Inter-Bold.ttf"] }}') format('truetype');
-    font-weight: 700;
-    font-style: normal;
-  }
-  @font-face {
-    font-family: 'Inter';
-    src: url('{{ font_uris["Inter-Italic.ttf"] }}') format('truetype');
-    font-weight: 400;
-    font-style: italic;
-  }
-  @font-face {
-    font-family: 'JetBrainsMonoNL';
-    src: url('{{ font_uris["JetBrainsMonoNL-Regular.ttf"] }}') format('truetype');
-    font-weight: 400;
-    font-style: normal;
-  }
-  @font-face {
-    font-family: 'JetBrainsMonoNL';
-    src: url('{{ font_uris["JetBrainsMonoNL-Medium.ttf"] }}') format('truetype');
-    font-weight: 500;
-    font-style: normal;
-  }
-  @font-face {
-    font-family: 'JetBrainsMonoNL';
-    src: url('{{ font_uris["JetBrainsMonoNL-Bold.ttf"] }}') format('truetype');
-    font-weight: 700;
-    font-style: normal;
-  }
-  @font-face {
-    font-family: 'JetBrainsMonoNL';
-    src: url('{{ font_uris["JetBrainsMonoNL-Italic.ttf"] }}') format('truetype');
-    font-weight: 400;
-    font-style: italic;
-  }
+  /* Bundled offline SIL-OFL static .ttf fonts (exact 25-file bundle; zero remote requests) */
+  {% if font_uris is defined %}
+  {% if "cmunrm.ttf" in font_uris %}
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunrm.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
+  {% endif %}
+  {% if "cmunbx.ttf" in font_uris %}
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunbx.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
+  {% endif %}
+  {% if "cmunti.ttf" in font_uris %}
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunti.ttf"] }}') format('truetype'); font-weight: 400; font-style: italic; }
+  {% endif %}
+  {% if "cmunbi.ttf" in font_uris %}
+  @font-face { font-family: 'CMU Serif'; src: url('{{ font_uris["cmunbi.ttf"] }}') format('truetype'); font-weight: 700; font-style: italic; }
+  {% endif %}
+  {% if "SourceSerif4-Regular.ttf" in font_uris %}
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_uris["SourceSerif4-Regular.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
+  {% endif %}
+  {% if "SourceSerif4-SemiBold.ttf" in font_uris %}
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_uris["SourceSerif4-SemiBold.ttf"] }}') format('truetype'); font-weight: 600; font-style: normal; }
+  {% endif %}
+  {% if "SourceSerif4-Bold.ttf" in font_uris %}
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_uris["SourceSerif4-Bold.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
+  {% endif %}
+  {% if "SourceSerif4-Italic.ttf" in font_uris %}
+  @font-face { font-family: 'Source Serif 4'; src: url('{{ font_uris["SourceSerif4-Italic.ttf"] }}') format('truetype'); font-weight: 400; font-style: italic; }
+  {% endif %}
+  {% if "IBMPlexSans-Regular.ttf" in font_uris %}
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_uris["IBMPlexSans-Regular.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
+  {% endif %}
+  {% if "IBMPlexSans-Medium.ttf" in font_uris %}
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_uris["IBMPlexSans-Medium.ttf"] }}') format('truetype'); font-weight: 500; font-style: normal; }
+  {% endif %}
+  {% if "IBMPlexSans-SemiBold.ttf" in font_uris %}
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_uris["IBMPlexSans-SemiBold.ttf"] }}') format('truetype'); font-weight: 600; font-style: normal; }
+  {% endif %}
+  {% if "IBMPlexSans-Bold.ttf" in font_uris %}
+  @font-face { font-family: 'IBM Plex Sans'; src: url('{{ font_uris["IBMPlexSans-Bold.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
+  {% endif %}
+  {% if "IBMPlexMono-Regular.ttf" in font_uris %}
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_uris["IBMPlexMono-Regular.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
+  {% endif %}
+  {% if "IBMPlexMono-Medium.ttf" in font_uris %}
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_uris["IBMPlexMono-Medium.ttf"] }}') format('truetype'); font-weight: 500; font-style: normal; }
+  {% endif %}
+  {% if "IBMPlexMono-Bold.ttf" in font_uris %}
+  @font-face { font-family: 'IBMPlexMono'; src: url('{{ font_uris["IBMPlexMono-Bold.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
+  {% endif %}
+  {% if "Inter-Regular.ttf" in font_uris %}
+  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Regular.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
+  {% endif %}
+  {% if "Inter-Medium.ttf" in font_uris %}
+  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Medium.ttf"] }}') format('truetype'); font-weight: 500; font-style: normal; }
+  {% endif %}
+  {% if "Inter-SemiBold.ttf" in font_uris %}
+  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-SemiBold.ttf"] }}') format('truetype'); font-weight: 600; font-style: normal; }
+  {% endif %}
+  {% if "Inter-Bold.ttf" in font_uris %}
+  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Bold.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
+  {% endif %}
+  {% if "Inter-Black.ttf" in font_uris %}
+  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Black.ttf"] }}') format('truetype'); font-weight: 900; font-style: normal; }
+  {% endif %}
+  {% if "Inter-Italic.ttf" in font_uris %}
+  @font-face { font-family: 'Inter'; src: url('{{ font_uris["Inter-Italic.ttf"] }}') format('truetype'); font-weight: 400; font-style: italic; }
+  {% endif %}
+  {% if "JetBrainsMonoNL-Regular.ttf" in font_uris %}
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_uris["JetBrainsMonoNL-Regular.ttf"] }}') format('truetype'); font-weight: 400; font-style: normal; }
+  {% endif %}
+  {% if "JetBrainsMonoNL-Medium.ttf" in font_uris %}
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_uris["JetBrainsMonoNL-Medium.ttf"] }}') format('truetype'); font-weight: 500; font-style: normal; }
+  {% endif %}
+  {% if "JetBrainsMonoNL-Bold.ttf" in font_uris %}
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_uris["JetBrainsMonoNL-Bold.ttf"] }}') format('truetype'); font-weight: 700; font-style: normal; }
+  {% endif %}
+  {% if "JetBrainsMonoNL-Italic.ttf" in font_uris %}
+  @font-face { font-family: 'JetBrainsMonoNL'; src: url('{{ font_uris["JetBrainsMonoNL-Italic.ttf"] }}') format('truetype'); font-weight: 400; font-style: italic; }
+  {% endif %}
+  {% endif %}
 
   :root {
-    --bg-canvas: #000000;
-    --bg-card: #0D1117;
-    --bg-card-top: #131924;
-    --bg-card-bottom: #0B0F17;
-    --bg-elevated: #161B22;
-    --border: #30363D;
-    --specular-rim: rgba(255, 255, 255, 0.10);
-    --card-accent: {{ spec.accent_color | default('#58C4DD') }};
-    --text: #F0F6FC;
-    --muted: #9BA3B0;
-    --dark-ink: #010101;
-    --blue: #58C4DD;
-    --yellow: #FFFF00;
-    --teal: #5CD0B3;
-    --green: #83C167;
-    --red: #FC6255;
-    --orange: #FF862F;
-    --gold: #F0AC5F;
-    --purple: #9A72AC;
-    --pink: #D147BD;
-    --grey-b: #BBBBBB;
-    --grey-d: #444444;
-    --font-sans: 'Inter', sans-serif;
-    --font-serif: 'CMU Serif', serif;
-    --font-mono: 'JetBrainsMonoNL', monospace;
+    --bg-canvas: var(--ctl-bg-canvas);
+    --bg-card: var(--ctl-surface);
+    --bg-elevated: var(--ctl-surface-elevated);
+    --bg-code: var(--ctl-surface-code);
+    --border: var(--ctl-border);
+    --border-soft: var(--ctl-border-soft);
+    --border-code: var(--ctl-border-code);
+    --card-accent: {{ spec.accent_color | default('var(--ctl-accent-primary)') }};
+    --text: var(--ctl-text-primary);
+    --code-ink: var(--ctl-code-ink);
+    --muted: var(--ctl-text-muted);
+    --text-on-accent: var(--ctl-text-on-accent);
+    --dark-ink: var(--ctl-dark-ink);
+    --blue: var(--ctl-accent-primary);
+    --teal: var(--ctl-accent-secondary);
+    --green: var(--ctl-accent-positive);
+    --yellow: var(--ctl-accent-warning);
+    --gold: var(--ctl-accent-warning-fill);
+    --red: var(--ctl-accent-negative);
+    --orange: var(--ctl-accent-orange);
+    --purple: var(--ctl-accent-tertiary);
+    --pink: var(--ctl-accent-pink);
+    --grey-b: var(--ctl-text-muted);
+    --grey-d: var(--ctl-border);
+    --font-display: var(--ctl-font-display);
+    --font-serif: var(--ctl-font-serif);
+    --font-sans: var(--ctl-font-sans);
+    --font-mono: var(--ctl-font-mono);
   }
 
   * {
@@ -119,30 +186,34 @@
     margin: 0;
     padding: 0;
     background: transparent;
-    color: var(--text);
-    font-family: var(--font-sans);
+    color: var(--ctl-text-primary);
+    font-family: var(--ctl-font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: geometricPrecision;
   }
 
   #card-root {
     width: {{ width_px }}px;
-    background: linear-gradient(180deg, var(--bg-card-top) 0%, var(--bg-card-bottom) 100%);
-    border: 1.5px solid var(--border);
-    border-radius: 14px;
+    background: var(--ctl-surface);
+    border: 1.5px solid var(--ctl-border);
+    /* F10 invariant: keep >= 2px radius so (0, 0) stays alpha == 0 under omit_background=True */
+    border-radius: max(var(--ctl-card-radius, 2px), 2px);
     padding: 24px 28px;
     position: relative;
-    /* Strictly INSET shadows on #card-root so outer (0, 0) corner stays alpha == 0 */
-    box-shadow:
-      inset 0 1px 0 var(--specular-rim),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.45),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ctl-border-soft) 55%, transparent);
+  }
+
+  [data-polarity="light_paper"] #card-root {
+    background: var(--ctl-surface-elevated);
+  }
+
+  [data-chrome="editorial_paper"] #card-root {
+    border-top: 3px solid var(--card-accent);
   }
 
   .elevated-panel {
-    box-shadow:
-      0 8px 24px rgba(0, 0, 0, 0.35),
-      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    background: var(--ctl-surface-elevated);
+    border: 1px solid var(--ctl-border);
   }
 
   .ctl-icon {
@@ -158,28 +229,30 @@
     gap: 16px;
     padding-bottom: 16px;
     margin-bottom: 18px;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--ctl-border);
   }
 
   .card-title {
     margin: 0;
+    font-family: var(--ctl-font-display);
     font-size: 24px;
     font-weight: 700;
-    letter-spacing: -0.01em;
-    color: var(--text);
+    letter-spacing: -0.015em;
+    color: var(--ctl-text-primary);
   }
 
   .card-subtitle {
     margin: 4px 0 0 0;
     font-size: 15px;
-    color: var(--muted);
+    color: var(--ctl-text-muted);
   }
 
   .pill {
     display: inline-flex;
     align-items: center;
     padding: 4px 11px;
-    border-radius: 999px;
+    border-radius: var(--ctl-card-radius, 2px);
+    font-family: var(--ctl-font-mono);
     font-size: 13px;
     font-weight: 700;
     letter-spacing: 0.04em;
@@ -188,43 +261,48 @@
   }
 
   .pill-pass, .pill-green {
-    background: var(--green);
-    color: var(--dark-ink);
+    background: var(--ctl-accent-positive);
+    color: var(--ctl-text-on-accent);
   }
   .pill-fail, .pill-red {
-    background: var(--red);
-    color: var(--dark-ink);
+    background: var(--ctl-accent-negative);
+    color: var(--ctl-text-on-accent);
   }
   .pill-warn, .pill-gold, .pill-yellow {
-    background: var(--gold);
-    color: var(--dark-ink);
+    background: var(--ctl-accent-warning-fill);
+    color: var(--ctl-text-on-accent);
+  }
+  [data-polarity="light_paper"] .pill-warn,
+  [data-polarity="light_paper"] .pill-gold,
+  [data-polarity="light_paper"] .pill-yellow {
+    color: var(--ctl-text-primary);
   }
   .pill-blue {
-    background: rgba(88, 196, 221, 0.16);
-    color: var(--blue);
-    border: 1px solid rgba(88, 196, 221, 0.45);
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-primary);
+    border: 1.5px solid var(--ctl-accent-primary);
   }
   .pill-purple {
-    background: rgba(154, 114, 172, 0.20);
-    color: #D4B5E8;
-    border: 1px solid rgba(154, 114, 172, 0.50);
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-accent-tertiary);
+    border: 1.5px solid var(--ctl-accent-tertiary);
   }
   .pill-muted {
-    background: var(--bg-elevated);
-    color: var(--muted);
-    border: 1px solid var(--border);
+    background: var(--ctl-surface-elevated);
+    color: var(--ctl-text-muted);
+    border: 1px solid var(--ctl-border);
   }
 
   .card-citation {
     margin-top: 14px;
     padding-top: 8px;
-    border-top: 1px solid rgba(48, 54, 61, 0.55);
+    border-top: 1px solid var(--ctl-border-soft);
     text-align: right;
-    font-family: var(--font-sans);
+    font-family: var(--ctl-font-sans);
     font-size: 12.5px;
     font-weight: 500;
     letter-spacing: 0.01em;
-    color: #6E7681;
+    color: var(--ctl-text-muted);
   }
 
   {% block extra_css %}{% endblock %}

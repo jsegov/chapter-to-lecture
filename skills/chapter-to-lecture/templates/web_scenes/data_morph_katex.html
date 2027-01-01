@@ -48,12 +48,12 @@
   }
 
   .dm-panel-label {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 18px;
     font-weight: 700;
     letter-spacing: 0.10em;
     text-transform: uppercase;
-    color: var(--ctl-blue, #58C4DD);
+    color: var(--ctl-accent-primary);
   }
 
   #morph-svg {
@@ -61,6 +61,13 @@
     height: 410px;
     display: block;
     overflow: visible;
+  }
+
+  #morph-shape {
+    fill: var(--ctl-accent-primary);
+    fill-opacity: 0.22;
+    stroke: var(--ctl-accent-primary);
+    stroke-width: 3.5;
   }
 
   #plot-strip {
@@ -75,7 +82,7 @@
     align-items: center;
     justify-content: center;
     font-size: 36px;
-    color: var(--ctl-text-primary, #F0F6FC);
+    color: var(--ctl-text-primary);
   }
 
   .dm-scalar-row {
@@ -86,21 +93,21 @@
   }
 
   .dm-scalar-val {
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 56px;
     font-weight: 700;
-    color: var(--ctl-yellow, #FFFF00);
+    color: var(--ctl-accent-warning);
   }
 
   .dm-band-track {
     position: relative;
     width: 100%;
     height: 42px;
-    border-radius: 10px;
+    border-radius: var(--ctl-card-radius, 2px);
     overflow: hidden;
     display: flex;
-    border: 1px solid var(--ctl-card-border, #30363D);
-    background: var(--ctl-card-bg, #0D1117);
+    border: 1px solid var(--ctl-border);
+    background: var(--ctl-surface);
   }
 
   .dm-band-seg {
@@ -108,10 +115,14 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    font-family: var(--ctl-font-mono);
     font-size: 17px;
     font-weight: 700;
-    color: var(--ctl-dark-ink, #010101);
+    color: var(--ctl-text-on-accent);
+  }
+
+  [data-polarity="light_paper"] .dm-band-seg.is-warning-fill {
+    color: var(--ctl-text-primary);
   }
 
   .dm-rail-wrap {
@@ -125,10 +136,9 @@
     left: 0;
     width: 8px;
     height: 68px;
-    border-radius: 4px;
-    background: var(--ctl-blue, #58C4DD);
-    border: 1.5px solid var(--ctl-text-primary, #F0F6FC);
-    box-shadow: 0 0 14px rgba(88, 196, 221, 0.85);
+    border-radius: var(--ctl-card-radius, 2px);
+    background: var(--ctl-accent-primary);
+    border: 1.5px solid var(--ctl-text-primary);
     transform: translateX(-4px);
   }
 
@@ -145,25 +155,25 @@
     align-items: center;
     gap: 8px;
     font-size: 24px;
-    color: var(--ctl-text-muted, #9BA3B0);
+    color: var(--ctl-text-muted);
   }
 
   .dm-legend-swatch {
     width: 14px;
     height: 14px;
-    border-radius: 4px;
+    border-radius: var(--ctl-card-radius, 2px);
     flex-shrink: 0;
   }
 
   .dm-slider-label {
     font-size: 20px;
-    color: var(--ctl-text-primary, #F0F6FC);
-    font-family: var(--ctl-font-mono, 'JetBrainsMonoNL', monospace);
+    color: var(--ctl-text-primary);
+    font-family: var(--ctl-font-mono);
   }
 
   .dm-slider-input {
     width: 240px;
-    accent-color: var(--ctl-blue, #58C4DD);
+    accent-color: var(--ctl-accent-primary);
   }
 {% endblock %}
 
@@ -173,7 +183,7 @@
       <div class="ctl-kicker" id="dm-kicker">{{ spec.kicker | default('DISTRIBUTION TO SCALAR') }}</div>
       <h1 class="ctl-title" id="dm-title">{{ spec.title | default('Metric Calibration Morph') }}</h1>
     </div>
-    <div class="ctl-pill" id="dm-phase-pill" style="background: rgba(88, 196, 221, 0.16); color: #58C4DD; border: 1px solid #58C4DD;">
+    <div class="ctl-pill ctl-pill-primary" id="dm-phase-pill">
       MORPHER
     </div>
   </div>
@@ -183,7 +193,7 @@
       <div class="dm-panel-label" id="dm-stage-label">DISTRIBUTION SHAPE</div>
       <svg id="morph-svg" viewBox="0 0 820 410" xmlns="http://www.w3.org/2000/svg">
         <g id="morph-grid-layer"></g>
-        <path id="morph-shape" fill="#58C4DD" fill-opacity="0.24" stroke="#58C4DD" stroke-width="3.5"></path>
+        <path id="morph-shape"></path>
         <g id="rough-highlight-layer"></g>
         <g id="morph-labels-layer"></g>
       </svg>
@@ -225,8 +235,19 @@
 <script>
   (function () {
     var ctl = window.ctl || window.WebLectureKit;
+    var T = window.__ctlTheme;
     var cfg = window.__ctlSceneData();
     var DURATION = Math.max(0.5, Number(cfg.duration_s || ctl.duration(window.__ctlDefaultDuration)) || 5.0);
+
+    var cPrimary = T.color('BLUE', '--ctl-accent-primary');
+    var cSecondary = T.color('TEAL', '--ctl-accent-secondary');
+    var cPositive = T.color('GREEN', '--ctl-accent-positive');
+    var cWarning = T.color('YELLOW', '--ctl-accent-warning');
+    var cWarningFill = T.color('GOLD', '--ctl-accent-warning-fill');
+    var cNegative = T.color('RED', '--ctl-accent-negative');
+    var cBorder = T.surface('border', '--ctl-border');
+    var cMuted = T.surface('text_muted', '--ctl-text-muted');
+    var monoFamily = T.fontMono();
 
     var titleEl = document.getElementById('dm-title');
     var kickerEl = document.getElementById('dm-kicker');
@@ -255,17 +276,20 @@
     var formulaTex = String(
       cfg.formula_tex ||
         '\\theta = \\frac{\\color{' +
-          '#58C4DD}{A} - \\color{' +
-          '#F0AC5F}{B}}{1 - \\color{' +
-          '#F0AC5F}{B}}'
+          cPrimary +
+          '}{A} - \\color{' +
+          cWarning +
+          '}{B}}{1 - \\color{' +
+          cWarning +
+          '}{B}}'
     );
     ctl.renderMath(katexHost, formulaTex, { displayMode: true });
 
     // Parameterized calibration bands strictly from JSON (generic normalized [0, 1] fallback only)
     var defaultBands = [
-      { label: 'Low', min: 0.0, max: 0.35, color: ctl.color('RED', '#FC6255') },
-      { label: 'Mid', min: 0.35, max: 0.70, color: ctl.color('GOLD', '#F0AC5F') },
-      { label: 'High', min: 0.70, max: 1.0, color: ctl.color('GREEN', '#83C167') },
+      { label: 'Low', min: 0.0, max: 0.35, color: cNegative },
+      { label: 'Mid', min: 0.35, max: 0.70, color: cWarningFill, isWarningFill: true },
+      { label: 'High', min: 0.70, max: 1.0, color: cPositive },
     ];
     var bands = Array.isArray(cfg.bands) && cfg.bands.length > 0 ? cfg.bands : defaultBands;
     var railMin = Number(cfg.rail_min != null ? cfg.rail_min : bands[0].min);
@@ -277,11 +301,12 @@
       bandLegendEl.innerHTML = '';
       for (var i = 0; i < activeBands.length; i++) {
         var b = activeBands[i];
+        var bCol = String(b.color || cPrimary);
         var widthPct = ((Number(b.max) - Number(b.min)) / railSpan) * 100;
         var seg = document.createElement('div');
-        seg.className = 'dm-band-seg';
+        seg.className = 'dm-band-seg' + (b.isWarningFill || bCol.toUpperCase() === cWarningFill.toUpperCase() ? ' is-warning-fill' : '');
         seg.style.width = widthPct.toFixed(3) + '%';
-        seg.style.background = String(b.color || ctl.color('BLUE', '#58C4DD'));
+        seg.style.background = bCol;
         seg.textContent = String(b.short_label || b.label || '');
         bandTrackEl.appendChild(seg);
 
@@ -289,7 +314,7 @@
         leg.className = 'dm-legend-item';
         var sw = document.createElement('span');
         sw.className = 'dm-legend-swatch';
-        sw.style.background = String(b.color || ctl.color('BLUE', '#58C4DD'));
+        sw.style.background = bCol;
         leg.appendChild(sw);
         var txt = document.createElement('span');
         txt.textContent = String(b.label || '') + ' (' + Number(b.min).toFixed(2) + '–' + Number(b.max).toFixed(2) + ')';
@@ -299,7 +324,7 @@
     }
     _renderBands(bands);
 
-    // Build source bar-silhouette polygon path & target diamond/badge polygon path for Flubber
+    // Build source bar-silhouette polygon path & target scalar gauge polygon path for Flubber
     var rawBars = Array.isArray(cfg.bars) && cfg.bars.length > 0 ? cfg.bars : [0.22, 0.54, 0.86, 0.61, 0.34];
     function _buildHistogramPath(values) {
       var n = Math.max(1, values.length);
@@ -351,7 +376,7 @@
       .attr('x2', 776)
       .attr('y1', function (d) { return d; })
       .attr('y2', function (d) { return d; })
-      .attr('stroke', '#30363D')
+      .attr('stroke', cBorder)
       .attr('stroke-width', 1)
       .attr('stroke-dasharray', '4 6');
 
@@ -369,16 +394,16 @@
         marginRight: 20,
         style: {
           background: 'transparent',
-          color: '#9BA3B0',
-          fontFamily: 'JetBrainsMonoNL, monospace',
+          color: cMuted,
+          fontFamily: monoFamily,
           fontSize: '15px',
         },
         x: { domain: [railMin, railMax], label: null },
         marks: [
-          window.Plot.ruleY([0], { stroke: '#30363D' }),
+          window.Plot.ruleY([0], { stroke: cBorder }),
           window.Plot.tickX(samples, {
             x: function (d) { return typeof d === 'number' ? d : Number(d.x); },
-            stroke: ctl.color('TEAL', '#5CD0B3'),
+            stroke: cSecondary,
             strokeWidth: 3,
           }),
         ],
@@ -397,7 +422,7 @@
       var cx = ctl.lerp(180, 640, ctl.clamp01(normVal));
       roughNode = rc.ellipse(cx, 205, 266, 266, {
         seed: roughSeed,
-        stroke: ctl.color('YELLOW', '#FFFF00'),
+        stroke: cWarning,
         strokeWidth: 3.0,
         roughness: 1.35,
       });
@@ -425,10 +450,8 @@
         ? window.flubber.interpolate(sourcePath, _buildScalarGaugePath(normVal), { maxSegmentLength: 6 })
         : morphInterp;
       morphPathEl.setAttribute('d', activeInterp(mP));
-      morphPathEl.setAttribute(
-        'stroke',
-        mP < 0.5 ? ctl.color('BLUE', '#58C4DD') : ctl.color('TEAL', '#5CD0B3')
-      );
+      morphPathEl.setAttribute('stroke', mP < 0.5 ? cPrimary : cSecondary);
+      morphPathEl.setAttribute('fill', mP < 0.5 ? cPrimary : cSecondary);
 
       scalarValEl.textContent = val.toFixed(decimals);
       railMarkerEl.style.left = (normVal * 100).toFixed(3) + '%';
