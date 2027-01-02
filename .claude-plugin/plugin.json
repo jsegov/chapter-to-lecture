@@ -1,6 +1,6 @@
 {
   "name": "chapter-to-lecture",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Turn textbook chapter photos or PDFs into standalone 18-26 minute 3Blue1Brown-style YouTube lecture videos locally.",
   "author": {
     "name": "jsegov",
