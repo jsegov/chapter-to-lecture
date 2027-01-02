@@ -1920,3 +1920,54 @@ def test_cli_supports_theme_uhd_legacy_2mb_and_video_path_flags(tmp_path: Path) 
         assert parsed_ed.theme_id == "editorial_broadsheet"
         assert parsed_ed.inline_preview_dsp.get("passed") is True
         assert all(c.file_size_bytes <= th.THUMB_LEGACY_2MB_BYTES for c in parsed_ed.candidates)
+
+
+def test_cross_theme_override_ignores_mismatched_visual_bible_and_normalizes_light_paper(
+    tmp_path: Path,
+) -> None:
+    """Overriding --theme on a warm_chalkboard book must not inject dark-slate bible prompts or plates."""
+    book_dir, _ws = _create_v6_workspace(tmp_path / "cross_theme", theme_id="warm_chalkboard")
+    vb = schemas.load_visual_bible(book_dir / "visual_bible.json")
+    assert vb.aesthetic_preset == "warm_chalkboard"
+
+    vellum = schemas.load_theme_manifest("engineering_vellum")
+    tokens = ctl_tokens.compile_tokens_dict(vellum.model_dump(mode="python"))
+    concept = _concept_for_layout("big_number_poster", concept_id="A")
+
+    prompt = th.build_thumbnail_nb3_prompt(
+        concept,
+        theme_manifest=vellum,
+        visual_bible=vb,
+        tokens=tokens,
+    )
+    assert "#19231F" not in prompt
+    assert "Hagoromo" not in prompt
+    assert "Engineering Vellum" in prompt
+
+    # Light-paper NB3 resize helper must normalize off-white paper edges to pure #FFFFFF for multiply
+    import io
+
+    buf = io.BytesIO()
+    Image.new("RGB", (640, 360), (240, 235, 224)).save(buf, format="PNG")
+    norm_bytes = th._resize_hero_bicubic(
+        buf.getvalue(),
+        target_size=(640, 360),
+        theme_manifest=vellum,
+    )
+    with Image.open(io.BytesIO(norm_bytes)) as norm_im:
+        arr = np.asarray(norm_im.convert("RGB"))
+        assert tuple(int(v) for v in arr[0, 0]) == (255, 255, 255)
+        assert tuple(int(v) for v in arr[-1, -1]) == (255, 255, 255)
+
+    # Dark-matte chalkboard calibration restores studio overhead pool without lifting outer perimeter
+    chalk = schemas.load_theme_manifest("warm_chalkboard")
+    dim_chalk = Image.new("RGB", (640, 360), (25, 35, 31))
+    draw = ImageDraw.Draw(dim_chalk)
+    draw.ellipse([260, 50, 590, 310], fill=(165, 160, 130))
+    cal_chalk = th.calibrate_warm_chalkboard_thumbnail_hero(dim_chalk, theme_manifest=chalk)
+    raw_y = float(th._srgb_u8_to_linear_y(np.asarray(dim_chalk, dtype=np.uint8)).mean())
+    cal_arr = np.asarray(cal_chalk, dtype=np.uint8)
+    cal_y = float(th._srgb_u8_to_linear_y(cal_arr).mean())
+    assert cal_y > raw_y + 0.04
+    cal_y_map = th._srgb_u8_to_linear_y(cal_arr)
+    assert float(cal_y_map[:6, :].mean()) <= th.CHALK_MAX_PERIMETER_MEAN_Y

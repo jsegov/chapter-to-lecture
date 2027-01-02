@@ -1246,3 +1246,68 @@ def test_stateless_generate_content_batch_routing_matrix_and_retry_fallback(
     retry_calls = [c for c in standard_calls if c["asset_id"] == "plate_single_1"]
     assert len(retry_calls) == 1
     assert retry_calls[0]["batch"] is False
+
+
+def test_resolve_web_scene_data_preserves_explicit_spec_title_over_experiment_ref(
+    tmp_path: Path,
+) -> None:
+    """Explicit web_scene_spec title/kicker must override experiment_ref metadata (WCTL006 hygiene)."""
+    import lint_web_scene
+    import schemas
+
+    exp_dir = tmp_path / "02_pedagogy" / "experiments"
+    exp_dir.mkdir(parents=True)
+    script_path = exp_dir / "ch4_eval_experiment.py"
+    script_path.write_text("def run_experiment(ctx):\n    return {}\n", encoding="utf-8")
+    base_fields: dict[str, Any] = {
+        "schema_version": "1.0",
+        "exp_id": "ch4_eval_experiment",
+        "title": "Chapter 4 Collaborative Eval: Skew Paradox",
+        "hypothesis": "Skew collapses kappa while precision/FPR preserve error direction.",
+        "domain": "ai_ml_evals",
+        "source_type": "deterministic_python_sim",
+        "epistemic_disclosure_required": False,
+        "disclosure_note": None,
+        "script_path": "02_pedagogy/experiments/ch4_eval_experiment.py",
+        "script_sha256": schemas.file_sha256(script_path),
+        "seed": 42,
+        "prompts_sha256": None,
+        "parameters": {"seed": 42},
+        "metrics": {"panel_precision_vs_gold": 0.75, "panel_fpr_vs_gold": 0.3333},
+        "traces": [],
+        "series": {},
+        "summary_tables": [],
+        "sanity_assertions": [],
+        "cost_ledger": {},
+        "created_at": "2027-01-01T00:00:00Z",
+    }
+    base_fields["artifact_sha256"] = schemas.compute_experiment_artifact_sha256(base_fields)
+    artifact = schemas.ExperimentArtifact.model_validate(base_fields)
+    schemas.save_json_atomic(exp_dir / "ch4_eval_experiment.json", artifact)
+
+    spec = {
+        "kicker": "JUDGE EVALUATION HARNESS",
+        "title": "Switch from Symmetric Kappa to Precision & FPR",
+        "data": {"kpis": [{"label": "Precision", "value": 0.75}]},
+    }
+    resolved = ra.resolve_web_scene_data(
+        spec,
+        workspace_dir=tmp_path,
+        experiment_ref="ch4_eval_experiment",
+    )
+    assert resolved["title"] == "Switch from Symmetric Kappa to Precision & FPR"
+    assert resolved["kicker"] == "JUDGE EVALUATION HARNESS"
+    assert resolved["metrics"]["panel_precision_vs_gold"] == pytest.approx(0.75)
+    assert resolved["experiment"]["title"] == "Chapter 4 Collaborative Eval: Skew Paradox"
+    assert resolved["kpis"] == [{"label": "Precision", "value": 0.75}]
+
+    compiled_html = ra.compile_web_scene_template(
+        "terminal_notebook_replay",
+        resolved,
+        width_px=1920,
+        height_px=1080,
+    )
+    html_path = tmp_path / "terminal_notebook_replay.html"
+    html_path.write_text(compiled_html, encoding="utf-8")
+    report = lint_web_scene.lint_web_file(html_path)
+    assert report.passed, f"Unexpected lint failures: {report.diagnostics}"

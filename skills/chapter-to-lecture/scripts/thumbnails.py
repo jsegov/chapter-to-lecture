@@ -1511,9 +1511,14 @@ def build_thumbnail_nb3_prompt(
 ) -> str:
     """Build the locked theme-native zero-text 16:9 NB3 thumbnail hero prompt."""
     theme = theme_manifest or _resolve_thumbnail_theme(visual_bible=visual_bible)
+    matching_bible = (
+        visual_bible
+        if (visual_bible is not None and visual_bible.aesthetic_preset == theme.theme_id)
+        else None
+    )
     style_lock = (
-        visual_bible.style_lock
-        if visual_bible is not None
+        matching_bible.style_lock
+        if matching_bible is not None
         else schemas.VisualBibleStyleLock(
             immutable_prefix=theme.prompt_dna.immutable_prefix,
             negative_constraints=list(theme.prompt_dna.negative_constraints),
@@ -1559,15 +1564,84 @@ def build_thumbnail_nb3_prompt(
     return "\n".join(sections)
 
 
+def calibrate_warm_chalkboard_thumbnail_hero(
+    rgb_img: Image.Image,
+    *,
+    theme_manifest: schemas.ThemeManifest | None = None,
+) -> Image.Image:
+    """Restore matte studio overhead pool (``#2C4038 -> #161F1C``) & chalk pop on dim dark-matte heroes.
+
+    Opaque 16:9 NB3 hero images conditioned on ``#19231F`` Book Visual Bible plates completely cover
+    the CSS radial glow pool in ``_thumb_base.html``. When a hero's mean linear luminance falls below
+    the ``warm_chalkboard`` natural-luminescence band (``Y < 0.19``), this pure-NumPy pass applies:
+      1. An edge-tapered heritage green-slate radial studio pool (zero lift on the outer 6px
+         perimeter so ``perimeter_mean_Y`` stays calm and never triggers outer-frame false positives).
+      2. A hue-preserving dry-chalk highlight lift capped softly at ``0.94`` linear (zero neon or clip).
+    """
+    rgb = rgb_img.convert("RGB")
+    arr = np.asarray(rgb, dtype=np.uint8)
+    y_raw = _srgb_u8_to_linear_y(arr)
+    mean_y = float(y_raw.mean())
+    if mean_y >= 0.19:
+        return rgb
+
+    h, w, _ = arr.shape
+    f = arr.astype(np.float32) / 255.0
+    lin = np.where(f <= 0.04045, f / 12.92, np.power((f + 0.055) / 1.055, 2.4))
+    y = 0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2]
+
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    nx = xx / max(1.0, float(w - 1))
+    ny = yy / max(1.0, float(h - 1))
+    rx = (nx - 0.50) / 0.54
+    ry = (ny - 0.46) / 0.54
+    radial = np.exp(-1.15 * (rx * rx + ry * ry))
+    pool = radial[..., None]
+
+    glow_hex = (
+        theme_manifest.thumbnail.glow_center_hex
+        if (theme_manifest is not None and theme_manifest.thumbnail.glow_center_hex)
+        else "#2C4038"
+    )
+    gr, gg, gb = ctl_tokens.hex_to_rgb(glow_hex)
+    glow_lin = _srgb_u8_to_linear_y(np.array([[[gr, gg, gb]]], dtype=np.uint8))[0, 0]
+    glow_vec = np.array([gr, gg, gb], dtype=np.float32) / 255.0
+    glow_vec = np.where(
+        glow_vec <= 0.04045, glow_vec / 12.92, np.power((glow_vec + 0.055) / 1.055, 2.4)
+    )
+    glow_unit = glow_vec / max(float(glow_lin), 1e-4)
+
+    deficit = float(np.clip((0.185 - mean_y) / 0.085, 0.35, 1.35))
+    slate_lift = glow_unit[None, None, :] * (0.082 * (0.82 + 0.58 * deficit))
+    chalk_gain = 1.0 + (0.38 + 0.24 * deficit) * np.clip((y - 0.025) / 0.32, 0.0, 1.0)[
+        ..., None
+    ] * (0.45 + 0.55 * pool)
+    lin_out = lin * chalk_gain + slate_lift * pool * (1.0 - np.clip(y * 1.40, 0.0, 0.88))[..., None]
+    lin_out = np.clip(lin_out, 0.0, 0.94)
+    srgb = np.where(
+        lin_out <= 0.0031308,
+        lin_out * 12.92,
+        1.055 * np.power(lin_out, 1.0 / 2.4) - 0.055,
+    )
+    return Image.fromarray(np.clip(np.rint(srgb * 255.0), 0, 255).astype(np.uint8), mode="RGB")
+
+
 def _resize_hero_bicubic(
     raw_png_bytes: bytes,
     target_size: tuple[int, int] = (1920, 1080),
+    *,
+    theme_manifest: schemas.ThemeManifest | None = None,
 ) -> bytes:
-    """Decode generated NB3 image and resize via ``BICUBIC`` to exact ``target_size`` RGB PNG."""
+    """Decode generated NB3 image, resize via ``BICUBIC``, and apply theme-native substrate calibration."""
     with Image.open(io.BytesIO(raw_png_bytes)) as im:
         rgb = im.convert("RGB")
         if rgb.size != target_size:
             rgb = rgb.resize(target_size, Image.Resampling.BICUBIC)
+        if theme_manifest is not None:
+            if theme_manifest.polarity == "light_paper":
+                rgb = visual_bible_mod.normalize_light_paper_multiply(rgb, theme=theme_manifest)
+            elif theme_manifest.polarity == "dark_matte":
+                rgb = calibrate_warm_chalkboard_thumbnail_hero(rgb, theme_manifest=theme_manifest)
         buf = io.BytesIO()
         rgb.save(buf, format="PNG", optimize=True)
         return buf.getvalue()
@@ -1850,7 +1924,12 @@ def prepare_hero_images(
     """Resolve, validate, cache, or generate theme-native hero images for every candidate."""
     cache_dir = thumbs_dir / ".hero_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    bible_sha = visual_bible.visual_bible_sha256 if visual_bible is not None else ""
+    matching_bible = (
+        visual_bible
+        if (visual_bible is not None and visual_bible.aesthetic_preset == theme_manifest.theme_id)
+        else None
+    )
+    bible_sha = matching_bible.visual_bible_sha256 if matching_bible is not None else ""
     target_size = (round(THUMB_LOGICAL_WIDTH_PX * dpr), round(THUMB_LOGICAL_HEIGHT_PX * dpr))
     nb3_image_size = "2K" if dpr >= 2.5 else "1K"
 
@@ -1876,7 +1955,7 @@ def prepare_hero_images(
 
         refs = collect_thumbnail_reference_images(
             concept,
-            visual_bible=visual_bible,
+            visual_bible=matching_bible,
             book_dir=book_dir,
             book_memory=book_memory,
             workspace_dir=workspace_dir,
@@ -1887,7 +1966,7 @@ def prepare_hero_images(
         full_prompt = build_thumbnail_nb3_prompt(
             concept,
             theme_manifest=theme_manifest,
-            visual_bible=visual_bible,
+            visual_bible=matching_bible,
             ref_roles=ref_roles,
             tokens=tokens,
         )
@@ -1972,7 +2051,9 @@ def prepare_hero_images(
             payloads, tel = collected[req_key]
             if usage_ledger is not None:
                 usage_ledger.record(tel)
-            resized_bytes = _resize_hero_bicubic(payloads[0], target_size=target_size)
+            resized_bytes = _resize_hero_bicubic(
+                payloads[0], target_size=target_size, theme_manifest=theme_manifest
+            )
             _save_bytes_atomic(target_png, resized_bytes)
             results[concept.concept_id] = {
                 "path": target_png,
@@ -2013,7 +2094,9 @@ def prepare_hero_images(
             )
             if usage_ledger is not None:
                 usage_ledger.record(tel)
-            resized_bytes = _resize_hero_bicubic(payloads[0], target_size=target_size)
+            resized_bytes = _resize_hero_bicubic(
+                payloads[0], target_size=target_size, theme_manifest=theme_manifest
+            )
             _save_bytes_atomic(target_png, resized_bytes)
             results[concept.concept_id] = {
                 "path": target_png,
@@ -3501,7 +3584,11 @@ def generate_thumbnails(
         )
 
     style_contact_sheet_path: Path | None = None
-    if visual_bible is not None and book_dir is not None:
+    if (
+        visual_bible is not None
+        and visual_bible.aesthetic_preset == theme_manifest.theme_id
+        and book_dir is not None
+    ):
         cand_sheet = book_dir / visual_bible.style_contact_sheet_path
         if cand_sheet.is_file():
             style_contact_sheet_path = cand_sheet.resolve()

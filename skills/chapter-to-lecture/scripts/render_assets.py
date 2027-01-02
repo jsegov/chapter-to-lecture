@@ -602,12 +602,15 @@ def resolve_web_scene_data(
     experiment_ref: str | None = None,
     data_ref: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve frozen Seam B ``window.__ctlData`` from spec, data_ref, and/or experiment_ref."""
+    """Resolve frozen Seam B ``window.__ctlData`` from spec, data_ref, and/or experiment_ref.
+
+    Precedence (lowest -> highest):
+      1. ``experiment_ref`` JSON payload (also mirrored under ``merged["experiment"]``)
+      2. ``data_ref`` JSON payload
+      3. Explicit top-level ``spec`` fields (e.g. ``title``, ``kicker``, ``cell_title``)
+      4. Explicit ``spec["data"]`` mapping
+    """
     merged: dict[str, Any] = {}
-    if isinstance(spec, Mapping):
-        for k, v in spec.items():
-            if k not in ("data", "data_ref", "experiment_ref"):
-                merged[k] = v
 
     eff_exp_ref = experiment_ref or (
         str(spec.get("experiment_ref"))
@@ -628,9 +631,13 @@ def resolve_web_scene_data(
         if "exp_id" in ref_payload and "artifact_sha256" in ref_payload:
             merged.setdefault("experiment", ref_payload)
 
-    if isinstance(spec, Mapping) and isinstance(spec.get("data"), Mapping):
-        merged.update(dict(spec["data"]))
-        merged["data"] = dict(spec["data"])
+    if isinstance(spec, Mapping):
+        for k, v in spec.items():
+            if k not in ("data", "data_ref", "experiment_ref"):
+                merged[k] = v
+        if isinstance(spec.get("data"), Mapping):
+            merged.update(dict(spec["data"]))
+            merged["data"] = dict(spec["data"])
 
     return merged
 
@@ -1482,7 +1489,7 @@ class PlaywrightCardRenderer:
             blocked_urls=blocked_urls_out,
         )
         try:
-            page.goto(f"{CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load")
+            page.goto(f"{CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load", timeout=120_000)
             page.evaluate("() => document.fonts.ready")
             page.evaluate(
                 """async () => {
@@ -1638,7 +1645,7 @@ class PlaywrightCardRenderer:
         gate_c_report: Any = None
 
         try:
-            page.goto(f"{CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load")
+            page.goto(f"{CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load", timeout=120_000)
             page.evaluate("() => document.fonts.ready")
             page.evaluate(
                 "async () => { if (window.__ctlReady) { await Promise.resolve(window.__ctlReady); } }"
@@ -2052,7 +2059,7 @@ def _inspect_web_scene_sidecars_and_gate_c(
             workspace_dir=workspace_dir,
         )
         try:
-            page.goto(f"{CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load")
+            page.goto(f"{CTL_VIRTUAL_ORIGIN}/index.html", wait_until="load", timeout=120_000)
             page.evaluate("() => document.fonts.ready")
             page.evaluate(
                 "async () => { if (window.__ctlReady) { await Promise.resolve(window.__ctlReady); } }"
